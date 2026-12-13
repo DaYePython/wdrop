@@ -1,0 +1,37 @@
+[package]
+name = "wdrop-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+native-smoke = ["objc2-core-graphics/CGWindow", "objc2-core-graphics/CGGeometry"]
+
+[[example]]
+name = "native_sheet"
+required-features = ["native-smoke"]
+
+[dependencies]
+async-channel = "2"
+url = "2"
+gpui.workspace = true
+wdrop-domain = { path = "../wdrop-domain" }
+wdrop-persistence = { path = "../wdrop-persistence" }
+wdrop-platform-macos = { path = "../wdrop-platform-macos" }
+chrono.workspace = true
+unicode-segmentation.workspace = true
+uuid.workspace = true
+rusqlite.workspace = true
+image = { version = "0.25", default-features = false }
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation = "0.3.2"
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+
+[build-dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile = "3"

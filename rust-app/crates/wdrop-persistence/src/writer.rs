@@ -1,0 +1,274 @@
+use crate::{PersistenceError, Representation};
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+use wdrop_domain::Zone;
+
+/// An explicit read/write connection. Selecting an imported copy for the Sheet only needs DatabaseReader.
+pub struct DatabaseWriter {
+    pub(crate) connection: Connection,
+    pub(crate) root: PathBuf,
+}
+
+pub(crate) fn timestamp(time: DateTime<Utc>) -> String {
+    time.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
+}
+
+impl DatabaseWriter {
+    pub fn open(database: &Path) -> Result<Self, PersistenceError> {
+        let root = database.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(root)?;
+        let mut connection = Connection::open(database)?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+        crate::migrations::migrate(&mut connection, database)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        Ok(Self {
+            connection,
+            root: root.to_owned(),
+        })
+    }
+
+    pub(crate) fn transaction(&self) -> Result<Transaction<'_>, PersistenceError> {
+        Ok(Transaction::new_unchecked(
+            &self.connection,
+            TransactionBehavior::Immediate,
+        )?)
+    }
+
+    pub fn save_clipboard_text(
+        &self,
+        text: &str,
+        source_app: Option<&str>,
+        source_app_name: Option<&str>,
+    ) -> Result<Option<i64>, PersistenceError> {
+        self.save_clipboard(
+            &[Representation::plain_text(text)],
+            source_app,
+            source_app_name,
+        )
+    }
+
+    pub fn save_clipboard(
+        &self,
+        formats: &[Representation],
+        source_app: Option<&str>,
+        source_app_name: Option<&str>,
+    ) -> Result<Option<i64>, PersistenceError> {
+        let Some(entry) = crate::representations::Entry::new(formats) else {
+            return Ok(None);
+        };
+        let db = self.transaction()?;
+        let duplicate = db
+            .query_row(
+                "SELECT rowID FROM item WHERE zone = 'clipboard' AND parentRowID IS NULL
+             AND deletedAt IS NULL AND storage = 'copy' AND isStack = 0 AND blobHash IS NULL
+             AND contentHash = ? ORDER BY createdAt DESC, rowID DESC LIMIT 1",
+                [&entry.hash],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        let id =
+            if let Some(id) = duplicate {
+                db.execute(
+                "UPDATE item SET createdAt = ?, addedAt = NULL, sourceApp = ?, sourceAppName = ?,
+                 isSensitive = COALESCE(sensitivityOverride, ?) WHERE rowID = ?",
+                params![timestamp(Utc::now()), source_app, source_app_name, entry.sensitive, id],
+            )?;
+                id
+            } else {
+                entry.insert(&db, Zone::Clipboard, source_app, source_app_name)?
+            };
+        db.commit()?;
+        Ok(Some(id))
+    }
+
+    pub fn add_text(&self, text: &str, collection: Option<Uuid>) -> Result<i64, PersistenceError> {
+        let formats = [Representation::plain_text(text)];
+        let entry = crate::representations::Entry::new(&formats)
+            .ok_or(PersistenceError::ItemUnavailable)?;
+        let db = self.transaction()?;
+        let id = entry.insert(&db, Zone::Library, None, None)?;
+        if let Some(collection) = collection {
+            crate::collections::add_items(&db, &[id], collection)?;
+        }
+        db.commit()?;
+        Ok(id)
+    }
+
+    pub fn pin(&self, row_ids: &[i64]) -> Result<(), PersistenceError> {
+        let db = self.transaction()?;
+        let now = timestamp(Utc::now());
+        for id in row_ids {
+            crate::files::detach_member(&db, *id)?;
+            let changed = db.execute(
+                "UPDATE item SET addedAt = COALESCE(addedAt, createdAt), createdAt = ?, zone = 'library'
+                 WHERE rowID = ? AND zone != 'library' AND deletedAt IS NULL",
+                params![now, id],
+            )?;
+            if changed > 0 {
+                db.execute(
+                    "UPDATE item SET zone = 'library' WHERE parentRowID = ?",
+                    [id],
+                )?;
+            }
+        }
+        db.commit()?;
+        Ok(())
+    }
+
+    pub fn mark_deleted(&self, row_ids: &[i64]) -> Result<(), PersistenceError> {
+        let db = self.transaction()?;
+        let now = timestamp(Utc::now());
+        for id in row_ids {
+            crate::files::detach_member(&db, *id)?;
+            db.execute("UPDATE item SET deletedAt = ?1 WHERE (rowID = ?2 OR parentRowID = ?2) AND deletedAt IS NULL", params![now, id])?;
+        }
+        db.commit()?;
+        Ok(())
+    }
+
+    pub fn restore(&self, row_ids: &[i64]) -> Result<(), PersistenceError> {
+        let db = self.transaction()?;
+        for id in row_ids {
+            db.execute(
+                "UPDATE item SET deletedAt = NULL WHERE rowID = ?1 OR parentRowID = ?1",
+                [id],
+            )?;
+        }
+        db.commit()?;
+        Ok(())
+    }
+
+    pub fn mark_used(
+        &self,
+        ids: &[Uuid],
+        moves_to_front: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(), PersistenceError> {
+        let db = self.transaction()?;
+        for (offset, id) in ids.iter().enumerate() {
+            let time = timestamp(now - chrono::Duration::milliseconds(offset as i64));
+            db.execute(
+                "UPDATE item SET lastUsedAt = MAX(lastUsedAt, ?1), useCount = useCount + 1,
+                 addedAt = CASE WHEN ?2 AND zone = 'clipboard' AND createdAt <= ?1 THEN COALESCE(addedAt, createdAt) ELSE addedAt END,
+                 createdAt = CASE WHEN ?2 AND zone = 'clipboard' THEN MAX(createdAt, ?1) ELSE createdAt END
+                 WHERE deletedAt IS NULL AND (id = ?3 OR rowID = (SELECT parentRowID FROM item WHERE id = ?3 AND deletedAt IS NULL))",
+                params![time, moves_to_front, id.as_bytes()],
+            )?;
+        }
+        db.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DatabaseReader, Representation};
+    use std::fs;
+    use tempfile::tempdir;
+    use wdrop_domain::{StorageMode, Zone};
+
+    #[test]
+    fn clipboard_text_is_deduplicated_and_round_trips_its_original_format() {
+        let database_dir = tempdir().unwrap();
+        let database = database_dir.path().join("wdrop.sqlite");
+        let writer = DatabaseWriter::open(&database).unwrap();
+        let first = writer
+            .save_clipboard_text("same text", Some("com.example.editor"), Some("Editor"))
+            .unwrap()
+            .unwrap();
+        let second = writer
+            .save_clipboard_text("same text", Some("com.example.editor"), Some("Editor"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, second);
+        drop(writer);
+
+        let reader = DatabaseReader::open(&database).unwrap();
+        let formats = reader.representations(first).unwrap();
+        assert_eq!(formats, vec![Representation::plain_text("same text")]);
+        assert_eq!(
+            reader
+                .recent_items(Zone::Clipboard.as_db_value(), 10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn file_reference_and_copy_paths_are_recoverable() {
+        let database_dir = tempdir().unwrap();
+        let source_dir = tempdir().unwrap();
+        let source = source_dir.path().join("fixture.txt");
+        fs::write(&source, b"fixture contents").unwrap();
+        let database = database_dir.path().join("wdrop.sqlite");
+        let writer = DatabaseWriter::open(&database).unwrap();
+        let reference = writer
+            .import_files(
+                std::slice::from_ref(&source),
+                Zone::Shelf,
+                StorageMode::Reference,
+                None,
+            )
+            .unwrap();
+        let copy = writer
+            .import_files(
+                std::slice::from_ref(&source),
+                Zone::Library,
+                StorageMode::Copy,
+                None,
+            )
+            .unwrap();
+        drop(writer);
+
+        let reader = DatabaseReader::open(&database).unwrap();
+        assert_eq!(
+            reader.file_paths(reference).unwrap(),
+            vec![source.canonicalize().unwrap()]
+        );
+        let copied = reader.file_paths(copy).unwrap();
+        assert_eq!(copied.len(), 1);
+        assert_eq!(fs::read(&copied[0]).unwrap(), b"fixture contents");
+        assert_eq!(
+            copied[0]
+                .parent()
+                .and_then(|directory| directory.parent())
+                .and_then(|directory| directory.file_name())
+                .and_then(|name| name.to_str()),
+            Some("outbox")
+        );
+    }
+
+    #[test]
+    fn deletion_can_be_restored_and_readers_observe_external_commits() {
+        let database_dir = tempdir().unwrap();
+        let database = database_dir.path().join("wdrop.sqlite");
+        let writer = DatabaseWriter::open(&database).unwrap();
+        let reader = DatabaseReader::open(&database).unwrap();
+        let before = reader.data_version().unwrap();
+        let id = writer
+            .save_clipboard_text("observe me", None, None)
+            .unwrap()
+            .unwrap();
+        assert!(reader.data_version().unwrap() > before);
+        writer.mark_deleted(&[id]).unwrap();
+        assert!(
+            reader
+                .recent_items(Zone::Clipboard.as_db_value(), 10)
+                .unwrap()
+                .is_empty()
+        );
+        writer.restore(&[id]).unwrap();
+        assert_eq!(
+            reader
+                .recent_items(Zone::Clipboard.as_db_value(), 10)
+                .unwrap()[0]
+                .row_id,
+            id
+        );
+    }
+}

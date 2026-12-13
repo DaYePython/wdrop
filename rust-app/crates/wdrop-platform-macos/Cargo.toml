@@ -1,0 +1,20 @@
+[package]
+name = "wdrop-platform-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+thiserror.workspace = true
+dispatch2 = "0.3.1"
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation = "0.3.2"
+gpui.workspace = true
+raw-window-handle.workspace = true
+wdrop-domain = { path = "../wdrop-domain" }
+wdrop-persistence = { path = "../wdrop-persistence" }
+objc2-core-graphics = { version = "0.3.2", features = ["CGEvent", "CGEventSource", "CGEventTypes"] }
+objc2-uniform-type-identifiers = "0.3.2"
+global-hotkey = "0.8.0"

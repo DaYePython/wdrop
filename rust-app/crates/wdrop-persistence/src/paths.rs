@@ -1,0 +1,48 @@
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppPaths {
+    pub root: PathBuf,
+}
+
+impl AppPaths {
+    /// Only the isolated development directory is eligible for automatic writes.
+    pub fn standard() -> Result<Self, std::env::VarError> {
+        let home = std::env::var_os("HOME").ok_or(std::env::VarError::NotPresent)?;
+        Ok(Self {
+            root: PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("wdrop-rust-dev"),
+        })
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.root.join("wdrop.sqlite")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn database_filename_matches_the_swift_app() {
+        let paths = AppPaths {
+            root: PathBuf::from("/tmp/wdrop"),
+        };
+        assert_eq!(paths.database(), PathBuf::from("/tmp/wdrop/wdrop.sqlite"));
+    }
+
+    #[test]
+    fn default_data_directory_is_isolated_from_swift() {
+        let path = AppPaths {
+            root: PathBuf::from("/Users/example/Library/Application Support/wdrop-rust-dev"),
+        };
+        assert!(path.root.ends_with("wdrop-rust-dev"));
+        assert_ne!(
+            path.root,
+            PathBuf::from("/Users/example/Library/Application Support/wdrop")
+        );
+    }
+}

@@ -1,0 +1,73 @@
+# Run the wdrop Rust development app
+
+The Rust app runs the Sheet on macOS with GPUI 0.2.2. The Swift app remains the reference for behavior, storage, and localization. See the [migration checklist](RUST_MIGRATION_ACCEPTANCE.md) for verified behavior and outstanding work.
+
+## Build and open the app
+
+Use macOS 14 or later, Xcode, and stable Rust. Run these commands at the repository root.
+
+```sh
+Scripts/build-rust-app.sh
+open .build/rust/wdrop-dev.app
+```
+
+On first launch, the app creates `~/Library/Application Support/wdrop-rust-dev/wdrop.sqlite`. It uses the `com.yepyeel.wdrop.rust.dev` preferences domain. The app records new clipboard changes by default, including while the Sheet is hidden. Right-click the menu bar icon to pause, resume, or quit. After a save failure, resume to retry the original copy before quitting. The pending copy stays in memory until you quit.
+
+The default history limits are 30 days, 5,000 entries, and 2,048 MB. Sensitive entries expire after 24 hours. The app checks these limits at startup, after saves, and every ten minutes. The limits apply to Clipboard history. Pinned Library items keep their contents.
+
+## Browse a copy of the Swift database
+
+Pass the directory that contains `wdrop.sqlite`. Include `blobs` if you want to preview or export stored file copies.
+
+```sh
+cargo run -p wdrop -- /path/to/copied-data
+```
+
+You can also set `WDROP_DATA_DIRECTORY`. A command-line path takes precedence. Both options open the database for reading only. The app skips schema changes, recording, retention cleanup, and usage updates for that directory. File exports go to a temporary outbox. A missing database produces an error in the Sheet.
+
+## Use the Sheet
+
+Click the menu bar icon or press `⌃⇧⌘V` to toggle the Sheet. The shortcut requires an available key combination. The Sheet opens at the bottom of the display under the pointer.
+
+| Action | Control |
+| --- | --- |
+| Search the current tab | Type or press `⌘F` |
+| Switch between Clipboard, Shelf, and Library | `Tab`, `⇧Tab`, or `⌘←` and `⌘→` |
+| Browse collections and recently deleted items | Open the menu beside **Library** |
+| Select cards in order | Left and right arrows, `⇧` with arrows, or `⌘` with a click |
+| Expand a file stack | Click the stack. Use the back button to return. |
+| Copy selected cards and keep the Sheet open | `⌘C` |
+| Copy and request a paste | Return, double-click, or `⌘1` through `⌘9` |
+| Request a plain text paste | `⇧Return` |
+| Close a menu, clear search, or dismiss the Sheet | `Esc` |
+
+For a mixed selection, wdrop joins text in selection order and skips images and files. For a selection of files and images, wdrop writes separate pasteboard items.
+
+If you switch apps or copy something else while wdrop loads your selection, wdrop cancels the request. It checks the foreground app and clipboard again after the Sheet closes. Reopening the Sheet cancels a pending paste.
+
+Automatic paste requires Accessibility access. Under secure input or without permission, wdrop copies the content and briefly shows **Copied. Press ⌘V to paste.** in the menu bar.
+
+## Run the checks
+
+Run the workspace checks and the Swift compatibility tests.
+
+```sh
+cargo fmt --all -- --check
+cargo build --workspace
+cargo test --workspace --all-features
+Scripts/test-rust-search-parity.sh
+Scripts/test-rust-storage-parity.sh
+```
+
+The search script compares Swift and Rust on the same queries and data. The storage script creates a temporary v19 database with Rust. Swift checks the schema, formats, bookmarks, and file hashes, then adds its own records. Rust reads those records and checks deduplication.
+
+In a logged-in macOS desktop session, keep another app in front and run the native checks.
+
+```sh
+cargo run -p wdrop-ui --features native-smoke --example native_sheet -- /tmp/wdrop-sheet.png
+Scripts/test-rust-bundle.sh
+```
+
+The native example uses a temporary database and a private `NSPasteboard`. It sends AppKit events to the test app and invokes its text input client for marked text. It deliberately causes one save failure to test retry. Omit the PNG path to skip window capture. The bundle test requires a fresh build from `Scripts/build-rust-app.sh` and Python 3. It launches the executable twice against a temporary store.
+
+The native checks do not send `⌘V` to another app. Physical keyboard input, interactive IME candidate selection, and the receiving app's paste behavior still need manual checks.

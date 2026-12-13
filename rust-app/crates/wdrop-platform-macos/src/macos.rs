@@ -1,0 +1,222 @@
+use dispatch2::{DispatchQueue, MainThreadBound};
+use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
+};
+use objc2_foundation::{
+    NSDate, NSLocale, NSMouseInRect, NSRect, NSRelativeDateTimeFormatter,
+    NSRelativeDateTimeFormatterStyle, NSRelativeDateTimeFormatterUnitsStyle, NSString, ns_string,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlatformCapabilities;
+
+impl PlatformCapabilities {
+    /// Full pointer screen in logical points relative to the primary screen's top left.
+    /// Use with GPUI 0.2.2's default `display_id: None` and anchor the Sheet at `bounds.bottom()`.
+    pub fn sheet_display_bounds() -> Option<gpui::Bounds<gpui::Pixels>> {
+        let (primary, target) = screen_frames()?;
+        Some(display_bounds(primary, target))
+    }
+
+    /// Present on the pointer screen at the next main-queue turn, including the first presentation.
+    pub fn show_sheet(window: &gpui::Window, height: f32) -> Result<(), String> {
+        let (_, screen) = screen_frames().ok_or("No display is available for the Sheet")?;
+        let frame = sheet_frame(screen, height);
+        update_sheet(window, move |panel, view| {
+            Self::configure_sheet_window(panel);
+            panel.setFrame_display(frame, false);
+            panel.makeKeyAndOrderFront(None);
+            // Changing the window style can leave the panel itself as first responder.
+            // GPUI's content view owns the NSTextInputClient for text and IME events.
+            panel.makeFirstResponder(Some(view));
+        })
+    }
+
+    /// Hide without disposing the GPUI view, so the same panel can be presented again.
+    pub fn hide_sheet(window: &gpui::Window) -> Result<(), String> {
+        update_sheet(window, |panel, _| panel.orderOut(None))
+    }
+
+    /// Swift ItemCard's `.relative(presentation: .named)`, with both dates in Unix seconds.
+    pub fn relative_time(created_at_seconds: f64, now_seconds: f64, chinese: bool) -> String {
+        thread_local! {
+            static ENGLISH: Retained<NSRelativeDateTimeFormatter> = relative_formatter(ns_string!("en"));
+            static CHINESE: Retained<NSRelativeDateTimeFormatter> = relative_formatter(ns_string!("zh-Hans"));
+        }
+        let formatter = if chinese { &CHINESE } else { &ENGLISH };
+        formatter.with(|formatter| {
+            let created = NSDate::dateWithTimeIntervalSince1970(created_at_seconds);
+            let now = NSDate::dateWithTimeIntervalSince1970(now_seconds);
+            formatter
+                .localizedStringForDate_relativeToDate(&created, &now)
+                .to_string()
+        })
+    }
+
+    /// Returns GPUI's backing NSWindow. Create the GPUI window with `WindowKind::PopUp`
+    /// so GPUI uses an NSPanel with AppKit's nonactivating style bit.
+    pub fn window(window: &gpui::Window) -> Result<Retained<NSWindow>, String> {
+        Self::view(window)?
+            .window()
+            .ok_or_else(|| "GPUI view is not attached to a window".to_owned())
+    }
+
+    fn view(window: &gpui::Window) -> Result<Retained<NSView>, String> {
+        let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
+        let view_ptr = match handle.as_raw() {
+            RawWindowHandle::AppKit(handle) => handle.ns_view,
+            other => return Err(format!("expected AppKit window handle, got {other:?}")),
+        };
+        let view_ptr = view_ptr.as_ptr().cast::<NSView>();
+
+        // SAFETY: GPUI owns this NSView for the lifetime of its window. Retain it while accessing
+        // its attached NSWindow.
+        let view: Retained<NSView> = unsafe { Retained::retain(view_ptr) }
+            .ok_or_else(|| "could not retain GPUI NSView".to_owned())?;
+        Ok(view)
+    }
+
+    /// Applies the floating Sheet's level and workspace behavior to the GPUI-created panel.
+    pub fn configure_sheet_window(window: &NSWindow) {
+        let panel_style = window.styleMask()
+            & !NSWindowStyleMask::Titled
+            & !NSWindowStyleMask::Closable
+            & !NSWindowStyleMask::FullSizeContentView;
+        window.setStyleMask(panel_style);
+        window.setLevel(NSStatusWindowLevel);
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        window.setHidesOnDeactivate(false);
+        window.setMovable(false);
+    }
+
+    /// Gives the panel keyboard focus without explicitly activating the application.
+    pub fn make_sheet_key(window: &NSWindow) {
+        window.makeKeyWindow();
+    }
+
+    pub fn is_application_active() -> bool {
+        let Some(main_thread) = MainThreadMarker::new() else {
+            return false;
+        };
+        NSApplication::sharedApplication(main_thread).isActive()
+    }
+}
+
+fn relative_formatter(language: &NSString) -> Retained<NSRelativeDateTimeFormatter> {
+    let formatter = NSRelativeDateTimeFormatter::new();
+    formatter.setDateTimeStyle(NSRelativeDateTimeFormatterStyle::Named);
+    formatter.setUnitsStyle(NSRelativeDateTimeFormatterUnitsStyle::Full);
+    formatter.setLocale(Some(&NSLocale::localeWithLocaleIdentifier(language)));
+    formatter
+}
+
+// AppKit can synchronously re-enter GPUI's resize and frame callbacks. Run after the
+// current window update releases its borrow, in the same FIFO queue for show and hide.
+fn update_sheet(
+    window: &gpui::Window,
+    update: impl FnOnce(&NSWindow, &NSView) + Send + 'static,
+) -> Result<(), String> {
+    let view = PlatformCapabilities::view(window)?;
+    let main_thread = view.mtm();
+    let view = MainThreadBound::new(view, main_thread);
+    DispatchQueue::main().exec_async(move || {
+        view.get_on_main(|view| {
+            // GPUI clears the delegate on window disposal before closing the native window.
+            if let Some(panel) = view.window()
+                && panel.delegate().is_some()
+            {
+                update(&panel, view);
+            }
+        });
+    });
+    Ok(())
+}
+
+fn screen_frames() -> Option<(NSRect, NSRect)> {
+    let main_thread = MainThreadMarker::new()?;
+    let screens = NSScreen::screens(main_thread);
+    let primary = screens.firstObject()?.frame();
+    let mouse = NSEvent::mouseLocation();
+    let target = screens
+        .iter()
+        .find(|screen| NSMouseInRect(mouse, screen.frame(), false))
+        .or_else(|| NSScreen::mainScreen(main_thread))?;
+    Some((primary, target.frame()))
+}
+
+fn sheet_frame(mut screen: NSRect, height: f32) -> NSRect {
+    // AppKit's bottom-left origin places the Sheet over the Dock on every display.
+    screen.size.height = f64::from(height);
+    screen
+}
+
+fn display_bounds(primary: NSRect, target: NSRect) -> gpui::Bounds<gpui::Pixels> {
+    use gpui::{Bounds, point, px, size};
+    let x = target.origin.x - primary.origin.x;
+    let y = primary.origin.y + primary.size.height - target.origin.y - target.size.height;
+    Bounds::new(
+        point(px(x as f32), px(y as f32)),
+        size(px(target.size.width as f32), px(target.size.height as f32)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px};
+    use objc2_foundation::{NSPoint, NSSize};
+
+    #[test]
+    fn native_sheet_uses_full_width_and_bottom_of_the_selected_screen() {
+        let screen = NSRect::new(NSPoint::new(-1440., -150.), NSSize::new(1440., 900.));
+        let frame = sheet_frame(screen, 316.);
+        assert_eq!(frame.origin, NSPoint::new(-1440., -150.));
+        assert_eq!(frame.size, NSSize::new(1440., 316.));
+    }
+
+    #[test]
+    fn relative_time_uses_named_dates_and_full_units_in_both_languages() {
+        let now = 1_800_000_000.;
+        for (offset, english, chinese) in [
+            (0., "now", "现在"),
+            (-22., "22 seconds ago", "22秒钟前"),
+            (-86_400., "yesterday", "昨天"),
+            (86_400., "tomorrow", "明天"),
+        ] {
+            assert_eq!(
+                PlatformCapabilities::relative_time(now + offset, now, false),
+                english
+            );
+            assert_eq!(
+                PlatformCapabilities::relative_time(now + offset, now, true),
+                chinese
+            );
+        }
+    }
+
+    #[test]
+    fn pointer_screen_bottom_edges_use_primary_top_left_coordinates() {
+        let primary = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1920., 1080.));
+        let secondary = NSSize::new(1440., 900.);
+        let upper = NSRect::new(NSPoint::new(320., 1080.), secondary);
+        let left = NSRect::new(NSPoint::new(-1440., -150.), secondary);
+        assert_eq!(display_bounds(primary, primary).bottom(), px(1080.));
+        assert_eq!(
+            display_bounds(primary, upper).origin,
+            point(px(320.), px(-900.))
+        );
+        assert_eq!(display_bounds(primary, upper).bottom(), px(0.));
+        assert_eq!(
+            display_bounds(primary, left).origin,
+            point(px(-1440.), px(330.))
+        );
+        assert_eq!(display_bounds(primary, left).bottom(), px(1230.));
+    }
+}

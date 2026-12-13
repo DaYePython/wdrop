@@ -1,0 +1,15 @@
+[package]
+name = "gpui-window-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit"] }
+raw-window-handle = "0.6.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", features = ["NSWindow", "NSView", "NSResponder", "NSApplication", "NSWorkspace", "NSRunningApplication"] }
+
+[workspace]

@@ -1,0 +1,33 @@
+//! Native macOS integration for the development application.
+//!
+//! Create and poll ClipboardMonitor on the main thread. Reset it on resume so copies
+//! made during a pause are ignored. Prepare a paste before loading the selection,
+//! write the formats, then finish after the Sheet gives up keyboard focus.
+
+#[cfg(target_os = "macos")]
+mod clipboard;
+#[cfg(target_os = "macos")]
+mod paste;
+#[cfg(target_os = "macos")]
+mod status;
+#[cfg(target_os = "macos")]
+pub use clipboard::{
+    ClipboardError, ClipboardMonitor, ClipboardSnapshot, write_clipboard, write_to_pasteboard,
+};
+#[cfg(target_os = "macos")]
+pub use paste::{PasteOutcome, PasteRequest};
+#[cfg(target_os = "macos")]
+pub use status::{StatusAction, StatusItem};
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+mod preferences;
+
+#[cfg(target_os = "macos")]
+pub use macos::PlatformCapabilities;
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlatformCapabilities;

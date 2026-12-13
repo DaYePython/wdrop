@@ -1,0 +1,415 @@
+use gpui::prelude::*;
+use gpui::{
+    App, Application, Bounds, Context, Entity, FocusHandle, KeyDownEvent, ScrollHandle, Task,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use wdrop_domain::{SearchHighlight, SheetCardSize, Zone};
+use wdrop_persistence::{AppPaths, CollectionSummary, ItemFacets, ItemSummary};
+use wdrop_platform_macos::PlatformCapabilities as Mac;
+
+mod actions;
+mod card_media;
+mod cards;
+mod loading;
+mod menus;
+#[cfg(feature = "native-smoke")]
+pub mod native_smoke;
+mod services;
+mod sheet_state;
+mod sheet_view;
+#[cfg(test)]
+mod tests;
+mod text_input;
+mod theme;
+
+use menus::Popup;
+use sheet_state::{Browse, CardLayout, Choice, Scope, Selection};
+use text_input::{TextChanged, TextInput, TextNavigation};
+use theme::*;
+include!(concat!(env!("OUT_DIR"), "/strings.rs"));
+
+fn prepare_store(
+    explicit_root: Option<PathBuf>,
+) -> Result<(AppPaths, bool), Box<dyn std::error::Error>> {
+    if let Some(root) = explicit_root {
+        return Ok((AppPaths { root }, false));
+    }
+    let paths = AppPaths::standard()?;
+    if paths.root.is_symlink() || paths.database().is_symlink() {
+        return Err(
+            "The development data directory and database must not be symbolic links".into(),
+        );
+    }
+    wdrop_persistence::DatabaseWriter::open(&paths.database())?;
+    Ok((paths, true))
+}
+
+pub fn run() {
+    let explicit_root = std::env::args_os()
+        .nth(1)
+        .or_else(|| std::env::var_os("WDROP_DATA_DIRECTORY"));
+    let (paths, writable) = match prepare_store(explicit_root.map(PathBuf::from)) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("Cannot initialize wdrop storage: {error}");
+            std::process::exit(1);
+        }
+    };
+    let app = Application::new();
+    app.on_reopen(|cx| {
+        if let Some(panel) = cx
+            .windows()
+            .into_iter()
+            .find_map(|handle| handle.downcast::<SheetWindow>())
+        {
+            let _ = panel.update(cx, |sheet, window, cx| {
+                sheet.show(Mac::opening_sheet_tab(), window, cx)
+            });
+        }
+    });
+    app.run(move |cx: &mut App| {
+        TextInput::bind_keys(cx);
+        let panel = open_sheet(
+            paths,
+            Mac::opening_sheet_tab(),
+            Mac::sheet_card_size(),
+            Mac::prefers_simplified_chinese(),
+            cx,
+        );
+        match panel {
+            Some(handle) => services::start(handle, writable, cx),
+            None => cx.quit(),
+        }
+    });
+}
+
+fn open_sheet(
+    paths: AppPaths,
+    tab: Zone,
+    card_size: SheetCardSize,
+    chinese: bool,
+    cx: &mut App,
+) -> Option<gpui::WindowHandle<SheetWindow>> {
+    let Some(screen) =
+        Mac::sheet_display_bounds().or_else(|| cx.primary_display().map(|d| d.bounds()))
+    else {
+        eprintln!("No display is available for the Sheet");
+        return None;
+    };
+
+    let height = px(CardLayout::from(card_size).window_height());
+    let bounds = Bounds::new(
+        point(screen.left(), screen.bottom() - height),
+        size(screen.size.width, height),
+    );
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        kind: WindowKind::PopUp,
+        focus: false,
+        show: false,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Blurred,
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| {
+            let mut sheet = SheetWindow::new(paths.database(), tab, card_size, chinese, window, cx);
+            sheet.native = true;
+            sheet.present(window);
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() && this.shown {
+                    this.hide(window, cx);
+                }
+            })
+            .detach();
+            sheet
+        })
+    })
+    .map_err(|error| eprintln!("Failed to open Sheet: {error}"))
+    .ok()
+}
+
+struct SheetWindow {
+    database: PathBuf,
+    native: bool,
+    shown: bool,
+    chinese: bool,
+    size: SheetCardSize,
+    layout: CardLayout,
+    focus_handle: FocusHandle,
+    search_input: Entity<TextInput>,
+    browse: Browse,
+    popup: Option<Popup>,
+    query: String,
+    generation: u64,
+    row_task: Option<Task<()>>,
+    menu_task: Option<Task<()>>,
+    preview_task: Option<Task<()>>,
+    media_task: Option<Task<()>>,
+    stack_task: Option<Task<()>>,
+    observation: Option<Task<()>>,
+    rows: Vec<ItemSummary>,
+    expanded: Option<(i64, Vec<ItemSummary>)>,
+    highlight: Option<SearchHighlight>,
+    previews: HashMap<i64, Option<String>>,
+    facets: ItemFacets,
+    collections: Vec<CollectionSummary>,
+    selection: Selection,
+    hovered: Option<i64>,
+    media: HashMap<i64, card_media::CardMedia>,
+    command_held: bool,
+    scroll: ScrollHandle,
+    loading: bool,
+    error: Option<String>,
+    status: Option<wdrop_platform_macos::StatusItem>,
+    writable: bool,
+    monitor: Option<wdrop_platform_macos::ClipboardMonitor>,
+    capture_task: Option<Task<()>>,
+    maintenance_task: Option<Task<()>>,
+    paused: bool,
+    resume_task: Option<Task<()>>,
+    notice: Option<String>,
+    notice_task: Option<Task<()>>,
+    export_task: Option<Task<()>>,
+    paste_task: Option<Task<()>>,
+    pasteboard: Option<objc2::rc::Retained<objc2_app_kit::NSPasteboard>>,
+}
+
+impl SheetWindow {
+    fn new(
+        database: PathBuf,
+        tab: Zone,
+        size: SheetCardSize,
+        chinese: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle);
+        let search_input = cx.new(|cx| TextInput::new(cx, localized("Search", chinese, false)));
+        let search_focus = search_input.read(cx).focus_handle().clone();
+        cx.on_focus(&search_focus, window, |_, _, cx| cx.notify())
+            .detach();
+        cx.on_blur(&search_focus, window, |_, _, cx| cx.notify())
+            .detach();
+        cx.subscribe(
+            &search_input,
+            |this: &mut Self, _, event: &TextChanged, cx| {
+                if this.query != event.text {
+                    this.query.clone_from(&event.text);
+                    if this.shown {
+                        this.refresh(false, cx);
+                    }
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &search_input,
+            |this: &mut Self, _, event: &TextNavigation, cx| {
+                this.step(event.delta, event.extend, cx);
+            },
+        )
+        .detach();
+        let mut sheet = Self {
+            database,
+            native: false,
+            shown: true,
+            chinese,
+            size,
+            layout: size.into(),
+            focus_handle,
+            search_input,
+            browse: Browse::new(tab.into()),
+            popup: None,
+            query: String::new(),
+            generation: 0,
+            row_task: None,
+            menu_task: None,
+            preview_task: None,
+            stack_task: None,
+            observation: None,
+            rows: Vec::new(),
+            expanded: None,
+            highlight: None,
+            previews: HashMap::new(),
+            facets: ItemFacets::default(),
+            collections: Vec::new(),
+            selection: Selection::default(),
+            hovered: None,
+            media: HashMap::new(),
+            media_task: None,
+            command_held: false,
+            scroll: ScrollHandle::new(),
+            loading: true,
+            error: None,
+            status: None,
+            writable: false,
+            monitor: None,
+            capture_task: None,
+            maintenance_task: None,
+            paused: false,
+            resume_task: None,
+            notice: None,
+            notice_task: None,
+            export_task: None,
+            paste_task: None,
+            pasteboard: None,
+        };
+        sheet.refresh(false, cx);
+        sheet.observe_database(cx);
+        sheet
+    }
+
+    fn t(&self, key: &'static str) -> &'static str {
+        localized(key, self.chinese, false)
+    }
+
+    fn present(&mut self, window: &Window) {
+        if self.native
+            && let Err(error) = Mac::show_sheet(window, self.layout.window_height())
+        {
+            self.shown = false;
+            eprintln!("Cannot present Sheet: {error}");
+        }
+    }
+
+    fn show(&mut self, tab: Zone, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown {
+            return;
+        }
+        if self.browse.scope.zone() != tab {
+            self.browse = Browse::new(tab.into());
+            self.query.clear();
+        }
+        if self.native {
+            self.size = Mac::sheet_card_size();
+            self.layout = self.size.into();
+        }
+        self.paste_task = None;
+        self.shown = true;
+        self.search_input
+            .update(cx, |input, cx| input.set_text(&self.query, cx));
+        window.focus(&self.focus_handle);
+        self.refresh(false, cx);
+        self.observe_database(cx);
+        self.present(window);
+    }
+
+    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shown {
+            return;
+        }
+        if self.native {
+            if let Err(error) = Mac::hide_sheet(window) {
+                eprintln!("Cannot hide Sheet: {error}");
+                return;
+            }
+            Mac::remember_sheet_tab(self.browse.scope.zone());
+        }
+        self.shown = false;
+        self.export_task = None;
+        self.cancel_queries();
+        self.observation = None;
+        self.popup = None;
+        self.expanded = None;
+        self.hovered = None;
+        self.command_held = false;
+        self.media.clear();
+        self.rows.clear();
+        self.previews.clear();
+        self.selection.reset(0);
+        window.focus(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.popup = None;
+        let previous = self.browse.clone();
+        self.browse.choose(choice);
+        if self.browse != previous {
+            self.refresh(false, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn items(&self) -> &[ItemSummary] {
+        self.expanded
+            .as_ref()
+            .map_or(&self.rows, |(_, members)| members)
+    }
+
+    fn step(&mut self, delta: i32, extend: bool, cx: &mut Context<Self>) {
+        if self.loading || self.items().is_empty() {
+            return;
+        }
+        self.selection.step(self.items().len(), delta, extend);
+        self.reveal_selection();
+        cx.notify();
+    }
+
+    fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(self.search_input.read(cx).focus_handle());
+        self.search_input
+            .update(cx, |input, cx| input.select_all_text(cx));
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shown || self.search_input.read(cx).is_composing() {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        let focused = self.search_input.read(cx).focus_handle().is_focused(window);
+        if self.popup.is_some() {
+            self.menu_key(key, cx);
+        } else if key == "escape" {
+            if focused || !self.query.is_empty() {
+                self.search_input
+                    .update(cx, |input, cx| input.set_text("", cx));
+                window.focus(&self.focus_handle);
+            } else {
+                self.hide(window, cx);
+            }
+        } else if mods.control || mods.alt {
+            return;
+        } else if mods.platform && !mods.shift {
+            match key {
+                "f" => self.focus_search(window, cx),
+                "c" if !focused || !self.search_input.read(cx).has_selection() => {
+                    self.export_selection(None, false, false, window, cx)
+                }
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => self.export_selection(
+                    Some((key.as_bytes()[0] - b'1') as usize),
+                    true,
+                    false,
+                    window,
+                    cx,
+                ),
+                "left" | "right" => {
+                    self.choose(Choice::View(self.browse.scope.adjacent(key == "right")), cx)
+                }
+                _ => return,
+            }
+        } else if !mods.platform {
+            match key {
+                "enter" => self.export_selection(None, true, mods.shift, window, cx),
+                "tab" => self.choose(Choice::View(self.browse.scope.adjacent(!mods.shift)), cx),
+                "left" | "right" if !focused => {
+                    self.step(if key == "left" { -1 } else { 1 }, mods.shift, cx)
+                }
+                "space" if !focused || self.query.is_empty() => {}
+                _ => return,
+            }
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+}

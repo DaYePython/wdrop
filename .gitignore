@@ -14,3 +14,7 @@ Config/Local.xcconfig
 .swiftpm/
 *.profraw
 output/
+
+# Rust build outputs
+/target/
+**/target/

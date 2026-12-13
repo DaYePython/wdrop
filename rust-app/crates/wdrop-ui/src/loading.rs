@@ -1,0 +1,322 @@
+use super::*;
+use chrono::Local;
+use std::path::Path;
+use std::time::Duration;
+use wdrop_persistence::{DatabaseReader, PersistenceError};
+
+pub(super) fn reader(path: &Path) -> Result<DatabaseReader, PersistenceError> {
+    let reader = DatabaseReader::open(path)?;
+    reader.ensure_supported_schema(19)?;
+    Ok(reader)
+}
+
+impl SheetWindow {
+    pub(super) fn cancel_queries(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.row_task = None;
+        self.menu_task = None;
+        self.preview_task = None;
+        self.media_task = None;
+        self.stack_task = None;
+    }
+
+    pub(super) fn refresh(&mut self, preserve_selection: bool, cx: &mut Context<Self>) {
+        self.cancel_queries();
+        let generation = self.generation;
+        let query = self.browse.query(&self.query, Local::now());
+        self.error = None;
+        if !preserve_selection {
+            self.loading = true;
+            self.popup = None;
+            self.selection.reset(0);
+            self.expanded = None;
+            self.hovered = None;
+            self.facets = ItemFacets::default();
+        }
+        let path = self.database.clone();
+        let request = query.clone();
+        let stack_id = self.expanded.as_ref().map(|(id, _)| *id);
+        let read = cx.background_spawn(async move {
+            let db = reader(&path)?;
+            let rows = db.query_items(&request)?.rows;
+            let stack = if let Some(id) = stack_id
+                && rows.iter().any(|item| item.row_id == id && item.is_stack)
+            {
+                let members = db.stack_members(id)?;
+                (!members.is_empty()).then_some((id, members))
+            } else {
+                None
+            };
+            Ok::<_, PersistenceError>((rows, stack))
+        });
+        self.row_task = Some(cx.spawn(async move |weak, cx| {
+            let result = read.await;
+            let _ = weak.update(cx, |sheet, cx| {
+                if generation != sheet.generation {
+                    return;
+                }
+                sheet.loading = false;
+                sheet.previews.clear();
+                sheet.media.clear();
+                match result {
+                    Ok((rows, stack)) => {
+                        let still_expanded = sheet.expanded.as_ref().map(|(id, _)| *id) == stack_id;
+                        if !preserve_selection {
+                            sheet.selection.reset(rows.len());
+                            sheet.scroll.set_offset(point(px(0.), px(0.)));
+                            sheet.scroll.scroll_to_item(0);
+                        } else if let Some((id, old)) = sheet.expanded.as_ref() {
+                            if let Some((_, members)) = stack.as_ref().filter(|_| still_expanded) {
+                                sheet.selection.reconcile(old, members);
+                            } else if still_expanded {
+                                sheet.selection.reset(rows.len());
+                                if let Some(index) = rows.iter().position(|item| item.row_id == *id)
+                                {
+                                    sheet.selection.select(index);
+                                }
+                            }
+                        } else {
+                            sheet.selection.reconcile(&sheet.rows, &rows);
+                        }
+                        if still_expanded {
+                            sheet.expanded = stack;
+                        }
+                        sheet.highlight = SearchHighlight::new(&sheet.query);
+                        sheet.rows = rows;
+                        if preserve_selection {
+                            sheet.reveal_selection();
+                        }
+                    }
+                    Err(error) => {
+                        sheet.error = Some(error.to_string());
+                        sheet.rows.clear();
+                        sheet.expanded = None;
+                        sheet.selection.reset(0);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        let path = self.database.clone();
+        let menus = cx.background_spawn(async move {
+            let db = reader(&path)?;
+            Ok::<_, PersistenceError>((db.facets(&query)?, db.collections()?))
+        });
+        self.menu_task = Some(cx.spawn(async move |weak, cx| {
+            let result = menus.await;
+            let _ = weak.update(cx, |sheet, cx| {
+                if generation != sheet.generation {
+                    return;
+                }
+                match result {
+                    Ok((facets, collections)) => {
+                        sheet.facets = facets;
+                        sheet.collections = collections;
+                        if let Scope::Collection(id) = sheet.browse.scope
+                            && !sheet
+                                .collections
+                                .iter()
+                                .any(|collection| collection.id == id)
+                        {
+                            sheet.choose(Choice::View(Scope::Library), cx);
+                            return;
+                        }
+                        sheet.refresh_popup();
+                    }
+                    Err(error) => {
+                        sheet.facets = ItemFacets::default();
+                        sheet.collections.clear();
+                        sheet.popup = None;
+                        eprintln!("Cannot load Sheet filters: {error}");
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    // data_version only compares values on the same connection. Keep this reader
+    // alive while the panel is visible, including across changes to the query.
+    pub(super) fn observe_database(&mut self, cx: &mut Context<Self>) {
+        let path = self.database.clone();
+        self.observation = Some(cx.spawn(async move |weak, cx| {
+            let initial = cx
+                .background_spawn(async move {
+                    let reader = reader(&path)?;
+                    let baseline = reader.data_version()?;
+                    Ok::<_, PersistenceError>((reader, baseline))
+                })
+                .await;
+            let Ok((mut db, mut version)) = initial else {
+                return;
+            };
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let (reader, changed) = cx
+                    .background_spawn(async move {
+                        let changed = db.data_version();
+                        (db, changed)
+                    })
+                    .await;
+                db = reader;
+                let Ok(current) = changed else { break };
+                if current != version {
+                    version = current;
+                    if weak
+                        .update(cx, |sheet, cx| sheet.refresh(!sheet.loading, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }));
+    }
+
+    pub(super) fn load_media(&mut self, visible: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        if self.media_task.is_some() || self.loading {
+            return;
+        }
+        let items = visible
+            .filter_map(|i| {
+                let item = self.items().get(i)?;
+                (card_media::needed(item)
+                    && !self.media.contains_key(&item.row_id)
+                    && (!item.is_sensitive
+                        || self.hovered == Some(item.row_id)
+                        || self.selection.ordered.contains(&i)))
+                .then(|| item.clone())
+            })
+            .collect::<Vec<_>>();
+        if items.is_empty() {
+            return;
+        }
+        let generation = self.generation;
+        let path = self.database.clone();
+        let read = cx.background_spawn(async move {
+            items
+                .iter()
+                .map(|item| (item.row_id, card_media::load(&path, item)))
+                .collect::<Vec<_>>()
+        });
+        self.media_task = Some(cx.spawn(async move |weak, cx| {
+            let media = read.await;
+            let _ = weak.update(cx, |sheet, cx| {
+                if generation != sheet.generation {
+                    return;
+                }
+                sheet.media_task = None;
+                sheet.media.extend(media);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn load_previews(
+        &mut self,
+        visible: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview_task.is_some() || self.loading {
+            return;
+        }
+        let Some(search) = self.highlight.as_ref() else {
+            return;
+        };
+        let ids = visible
+            .filter_map(|index| {
+                let item = self.items().get(index)?;
+                if item.is_text_truncated
+                    && matches!(item.kind.as_str(), "text" | "richText")
+                    && !item.is_file
+                    && !self.previews.contains_key(&item.row_id)
+                    && (!item.is_sensitive
+                        || self.hovered == Some(item.row_id)
+                        || self.selection.ordered.contains(&index))
+                    && search.first_range(&item.search_text).is_none()
+                {
+                    Some(item.row_id)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return;
+        }
+        let search = search.clone();
+        let size = self.size;
+        let generation = self.generation;
+        let path = self.database.clone();
+        let read = cx.background_spawn(async move {
+            let db = reader(&path).ok();
+            ids.into_iter()
+                .map(|id| {
+                    let full = db
+                        .as_ref()
+                        .and_then(|reader| reader.search_text(id).ok().flatten());
+                    let snippet = full.as_deref().map(|text| {
+                        let result = search.preview_for_card(text, size);
+                        if text.starts_with(result) {
+                            result.to_owned()
+                        } else {
+                            format!("…{result}")
+                        }
+                    });
+                    (id, snippet)
+                })
+                .collect::<Vec<_>>()
+        });
+        self.preview_task = Some(cx.spawn(async move |weak, cx| {
+            let previews = read.await;
+            let _ = weak.update(cx, |sheet, cx| {
+                if generation != sheet.generation {
+                    return;
+                }
+                sheet.preview_task = None;
+                sheet.previews.extend(previews);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn expand(&mut self, id: i64, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        let path = self.database.clone();
+        let read = cx.background_spawn(async move { reader(&path)?.stack_members(id) });
+        self.stack_task = Some(cx.spawn(async move |weak, cx| {
+            let result = read.await;
+            let _ = weak.update(cx, |sheet, cx| {
+                if generation != sheet.generation {
+                    return;
+                }
+                match result {
+                    Ok(members) if !members.is_empty() => {
+                        sheet.selection.reset(members.len());
+                        sheet.expanded = Some((id, members));
+                        sheet.scroll.set_offset(point(px(0.), px(0.)));
+                        sheet.hovered = None;
+                        cx.notify();
+                    }
+                    Err(error) => eprintln!("Cannot open file stack: {error}"),
+                    _ => {}
+                }
+            });
+        }));
+    }
+
+    pub(super) fn collapse(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, _)) = self.expanded.take() {
+            self.selection.reset(self.rows.len());
+            if let Some(index) = self.rows.iter().position(|item| item.row_id == id) {
+                self.selection.select(index);
+            }
+            self.hovered = None;
+            self.reveal_selection();
+            cx.notify();
+        }
+    }
+}
