@@ -34,6 +34,47 @@ pub(super) struct Card<'a> {
 
 impl Card<'_> {
     pub(super) fn render(self) -> Div {
+        let category = self
+            .item
+            .category
+            .as_deref()
+            .map(|key| category_title(key, self.chinese));
+        self.frame(
+            self.header(None, None),
+            self.body(),
+            self.footer(category, None),
+        )
+    }
+
+    pub(super) fn render_in_browser(
+        self,
+        category: Option<(&str, Div)>,
+        collection: Option<Rgba>,
+        expiry: Option<Div>,
+    ) -> Div {
+        // Selection and hover affect the frame. Only the inspector can reveal a sensitive item.
+        let masked = self.item.is_sensitive;
+        let content = Self {
+            selected: self.selected && !masked,
+            hovered: self.hovered && !masked,
+            media: self.media.filter(|_| !masked),
+            ..self
+        };
+        let (header, footer) = if masked {
+            (
+                content.header(None, None),
+                div().h(px(FOOTER)).flex_shrink_0(),
+            )
+        } else {
+            let (name, tag) = category.unzip();
+            (self.header(collection, expiry), self.footer(name, tag))
+        };
+        // GPUI clips children to a rectangle even when the parent has corner radii.
+        let header = header.rounded_tl(px(RADIUS)).rounded_tr(px(RADIUS));
+        self.frame(header, content.body(), footer)
+    }
+
+    fn frame(&self, header: Div, preview: Div, footer: Div) -> Div {
         let layout = CardLayout::from(self.size);
         let fill = card_fill_color(self.dark);
         let border = card_border_color(self.dark);
@@ -46,11 +87,11 @@ impl Card<'_> {
             .overflow_hidden()
             .rounded(px(RADIUS))
             .bg(fill)
-            .child(self.header())
+            .child(header)
             .child(separator())
-            .child(self.body(layout))
+            .child(preview)
             .child(separator())
-            .child(self.footer());
+            .child(footer);
         let mut card = div()
             .relative()
             .w(px(layout.width))
@@ -190,7 +231,7 @@ impl Card<'_> {
         }
     }
 
-    fn header(&self) -> Div {
+    fn header(&self, collection: Option<Rgba>, expiry: Option<Div>) -> Div {
         let item = self.item;
         let (name, searchable) = self.header_name();
         let title = if searchable {
@@ -198,7 +239,11 @@ impl Card<'_> {
         } else {
             StyledText::new(name.into_owned())
         };
-        let secondary = secondary_text_color(self.dark);
+        let secondary = if collection.is_some() {
+            rgba(0xffffffd9)
+        } else {
+            secondary_text_color(self.dark)
+        };
         let source = self.media.filter(|_| self.zone != Zone::Library);
         let icon = source.and_then(|media| media.app_icon.clone());
         let tint = source.and_then(|media| media.tint).map(|mut color| {
@@ -212,7 +257,10 @@ impl Card<'_> {
             .h(px(HEADER))
             .flex_shrink_0()
             .overflow_hidden()
-            .bg(tint.unwrap_or_else(|| card_header_color(self.dark)))
+            .bg(collection
+                .or(tint)
+                .unwrap_or_else(|| card_header_color(self.dark)))
+            .when(collection.is_some(), |el| el.text_color(rgb(0xffffff)))
             .gap(px(5.))
             .pl(px(11.))
             .pr(px(if icon.is_some() { 46. } else { 11. }))
@@ -260,6 +308,7 @@ impl Card<'_> {
                 )
             })
             .when(item.is_sensitive, |el| el.child(lock(secondary)))
+            .children(expiry)
             .when(item.is_file, |el| {
                 let badge = div()
                     .text_size(px(11.))
@@ -269,8 +318,16 @@ impl Card<'_> {
                     StorageMode::Moved => badge
                         .rounded(px(4.))
                         .px(px(4.))
-                        .bg(rgba(0xff95002e))
-                        .text_color(rgb(0xff9500))
+                        .bg(rgba(if collection.is_some() {
+                            0xffffff38
+                        } else {
+                            0xff95002e
+                        }))
+                        .text_color(rgb(if collection.is_some() {
+                            0xffffff
+                        } else {
+                            0xff9500
+                        }))
                         .child("✂"),
                     StorageMode::Copy => badge.child("⧉"),
                     StorageMode::Reference => badge.child("↱"),
@@ -306,7 +363,7 @@ impl Card<'_> {
         }
     }
 
-    fn footer(&self) -> Div {
+    fn footer(&self, category: Option<&str>, tag: Option<Div>) -> Div {
         let meta = self.metadata();
         div()
             .debug_selector(|| format!("card-footer-{}", self.item.row_id))
@@ -319,7 +376,7 @@ impl Card<'_> {
             .px(px(10.))
             .text_color(secondary_text_color(self.dark))
             .text_size(px(11.))
-            .when_some(self.item.category.as_deref(), |el, key| {
+            .when_some(category, |el, name| {
                 el.child(
                     div()
                         .flex()
@@ -331,11 +388,8 @@ impl Card<'_> {
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .bg(rgba(0x8e8e931f))
-                        .child(
-                            div()
-                                .truncate()
-                                .child(self.mark(category_title(key, self.chinese))),
-                        ),
+                        .when_some(tag, |el, tag| el.gap(px(6.)).child(tag))
+                        .child(div().truncate().child(self.mark(name))),
                 )
             })
             .when(!meta.is_empty(), |el| {
@@ -359,7 +413,8 @@ impl Card<'_> {
         }
     }
 
-    fn body(&self, layout: CardLayout) -> Div {
+    fn body(&self) -> Div {
+        let layout = CardLayout::from(self.size);
         let panel = div().flex().flex_col().flex_1().min_h_0().overflow_hidden();
         let secondary = secondary_text_color(self.dark);
         if self.masked() {
@@ -575,7 +630,7 @@ fn relative_time(created_at: &str, now: DateTime<Utc>, chinese: bool) -> String 
     )
 }
 
-fn file_size(bytes: i64, chinese: bool) -> String {
+pub(super) fn file_size(bytes: i64, chinese: bool) -> String {
     if bytes == 0 {
         return if chinese { "0 kB" } else { "Zero kB" }.to_owned();
     }

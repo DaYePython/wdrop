@@ -21,6 +21,14 @@ pub use status::{StatusAction, StatusItem};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod management;
+#[cfg(target_os = "macos")]
+pub use management::LoginItemStatus;
+#[cfg(target_os = "macos")]
+mod menu;
+#[cfg(target_os = "macos")]
+pub use menu::MenuEntry;
 
 #[cfg(target_os = "macos")]
 mod preferences;

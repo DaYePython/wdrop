@@ -1,0 +1,286 @@
+use crate::{PlatformCapabilities, paste};
+use dispatch2::DispatchQueue;
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSModalResponseOK, NSOpenPanel, NSSecureTextField,
+    NSTextField, NSWorkspace,
+};
+use objc2_foundation::{NSArray, NSBundle, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
+use objc2_service_management::{SMAppService, SMAppServiceStatus};
+use objc2_uniform_type_identifiers::UTTypeApplicationBundle;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginItemStatus {
+    Enabled,
+    RequiresApproval,
+    Disabled,
+}
+
+// A modal panel spins a nested event loop. Present it only once GPUI has released its window borrow.
+pub(super) async fn panel<T: Send + 'static>(
+    show: impl FnOnce(MainThreadMarker) -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = async_channel::bounded(1);
+    DispatchQueue::main().exec_async(move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            let _ = tx.try_send(show(mtm));
+        }
+    });
+    rx.recv().await.ok()
+}
+
+impl PlatformCapabilities {
+    pub async fn confirm_file_copy(
+        title: String,
+        message: String,
+        copy: String,
+        keep: String,
+        cancel: String,
+    ) -> Option<bool> {
+        panel(move |mtm| {
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str(&title));
+            alert.setInformativeText(&NSString::from_str(&message));
+            for label in [copy, keep, cancel] {
+                alert.addButtonWithTitle(&NSString::from_str(&label));
+            }
+            if let Some(button) = alert.buttons().lastObject() {
+                button.setKeyEquivalent(ns_string!("\u{1b}"));
+            }
+            match alert.runModal() {
+                value if value == NSAlertFirstButtonReturn => Some(true),
+                value if value == objc2_app_kit::NSAlertSecondButtonReturn => Some(false),
+                _ => None,
+            }
+        })
+        .await
+        .flatten()
+    }
+
+    pub async fn edit_text(title: String, initial: String, chinese: bool) -> Option<String> {
+        use objc2_app_kit::NSTextView;
+        panel(move |mtm| {
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str(&title));
+            let scroll = NSTextView::scrollableTextView(mtm);
+            scroll.setFrameSize(NSSize::new(440., 240.));
+            let editor = scroll.documentView()?.downcast::<NSTextView>().ok()?;
+            editor.setRichText(false);
+            editor.setAllowsUndo(true);
+            editor.setTextContainerInset(NSSize::new(8., 8.));
+            editor.setString(&NSString::from_str(&initial));
+            alert.setAccessoryView(Some(&scroll));
+            alert.addButtonWithTitle(&NSString::from_str(if chinese { "保存" } else { "Save" }));
+            alert.addButtonWithTitle(&NSString::from_str(if chinese {
+                "取消"
+            } else {
+                "Cancel"
+            }));
+            alert.window().setInitialFirstResponder(Some(&editor));
+            (alert.runModal() == NSAlertFirstButtonReturn).then(|| editor.string().to_string())
+        })
+        .await
+        .flatten()
+    }
+
+    pub fn symbol(name: &str, color: u32) -> Option<Vec<u8>> {
+        use objc2_app_kit::{NSColor, NSImage, NSImageSymbolConfiguration as Config};
+        let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(name),
+            None,
+        )?;
+        let channel = |offset: u32| f64::from((color >> offset) & 255) / 255.;
+        let tint =
+            NSColor::colorWithSRGBRed_green_blue_alpha(channel(16), channel(8), channel(0), 1.);
+        let config = Config::configurationWithPointSize_weight(32., 0.)
+            .configurationByApplyingConfiguration(&Config::configurationWithPaletteColors(
+                &NSArray::from_slice(&[&*tint]),
+            ));
+        symbol
+            .imageWithSymbolConfiguration(&config)?
+            .TIFFRepresentation()
+            .map(|data| data.to_vec())
+    }
+
+    pub fn present_manager(window: &gpui::Window) {
+        use dispatch2::MainThreadBound;
+        use objc2::MainThreadOnly;
+        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+        let Ok(window) = Self::window(window) else {
+            return;
+        };
+        let mtm = window.mtm();
+        let native = MainThreadBound::new(window, mtm);
+        DispatchQueue::main().exec_async(move || {
+            native.get_on_main(|window| {
+                if window.delegate().is_none() {
+                    return;
+                }
+                let app = NSApplication::sharedApplication(window.mtm());
+                app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+                // The Sheet is nonactivating. Its key status alone does not bring a regular
+                // window in front of the app that owned focus when the Sheet opened.
+                #[allow(deprecated)]
+                app.activateIgnoringOtherApps(true);
+                window.makeKeyAndOrderFront(None);
+                window.orderFrontRegardless();
+            });
+        });
+    }
+
+    pub fn dismiss_manager() {
+        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+        DispatchQueue::main().exec_async(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm)
+                    .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            }
+        });
+    }
+
+    pub fn remember_management_frame(window: &gpui::Window) {
+        #[cfg(feature = "native-smoke")]
+        if Self::smoke_preferences_isolated() {
+            return;
+        }
+        use dispatch2::MainThreadBound;
+        use objc2::MainThreadOnly;
+        if let Ok(window) = Self::window(window) {
+            let mtm = window.mtm();
+            let native = MainThreadBound::new(window, mtm);
+            DispatchQueue::main().exec_async(move || {
+                native.get_on_main(|window| {
+                    let name = ns_string!("ManagementWindow");
+                    window.setFrameUsingName(name);
+                    window.setFrameAutosaveName(name);
+                });
+            });
+        }
+    }
+
+    pub fn show_urls(urls: &[String], reveal: bool) -> bool {
+        let urls: Vec<_> = urls
+            .iter()
+            .filter_map(|url| NSURL::URLWithString(&NSString::from_str(url)))
+            .collect();
+        let workspace = NSWorkspace::sharedWorkspace();
+        if urls.is_empty() {
+            return false;
+        }
+        if reveal {
+            workspace.activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&urls));
+            true
+        } else {
+            urls.iter().all(|url| workspace.openURL(url))
+        }
+    }
+
+    pub async fn prompt_text(
+        title: &str,
+        initial: &str,
+        secure: bool,
+        chinese: bool,
+    ) -> Option<String> {
+        let title = title.to_owned();
+        let initial = initial.to_owned();
+        panel(move |mtm| {
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str(&title));
+            let frame = NSRect::new(NSPoint::ZERO, NSSize::new(340., 26.));
+            let field: Retained<NSTextField> = if secure {
+                let field = NSSecureTextField::new(mtm);
+                field.setFrame(frame);
+                field.into_super()
+            } else {
+                let field = NSTextField::new(mtm);
+                field.setFrame(frame);
+                field
+            };
+            field.setStringValue(&NSString::from_str(&initial));
+            alert.setAccessoryView(Some(&field));
+            alert.addButtonWithTitle(&NSString::from_str(if chinese { "保存" } else { "Save" }));
+            alert.addButtonWithTitle(&NSString::from_str(if chinese {
+                "取消"
+            } else {
+                "Cancel"
+            }));
+            alert.window().setInitialFirstResponder(Some(&field));
+            (alert.runModal() == NSAlertFirstButtonReturn).then(|| field.stringValue().to_string())
+        })
+        .await
+        .flatten()
+    }
+
+    pub async fn choose_apps(chinese: bool) -> Vec<String> {
+        panel(move |mtm| {
+            let picker = NSOpenPanel::openPanel(mtm);
+            picker.setDirectoryURL(Some(&NSURL::fileURLWithPath(ns_string!("/Applications"))));
+            picker.setAllowsMultipleSelection(true);
+            // SAFETY: This is the immutable AppKit application-bundle type constant.
+            picker.setAllowedContentTypes(&NSArray::from_slice(&[unsafe {
+                UTTypeApplicationBundle
+            }]));
+            picker.setPrompt(Some(&NSString::from_str(if chinese {
+                "忽略"
+            } else {
+                "Ignore"
+            })));
+            if picker.runModal() != NSModalResponseOK {
+                return Vec::new();
+            }
+            picker
+                .URLs()
+                .iter()
+                .filter_map(|url| {
+                    Some(
+                        NSBundle::bundleWithURL(&url)?
+                            .bundleIdentifier()?
+                            .to_string(),
+                    )
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    pub fn accessibility_is_trusted() -> bool {
+        paste::accessibility_trusted()
+    }
+
+    pub fn open_accessibility_settings() -> bool {
+        let Some(url) = NSURL::URLWithString(ns_string!(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        )) else {
+            return false;
+        };
+        NSWorkspace::sharedWorkspace().openURL(&url)
+    }
+
+    pub fn login_item_status() -> LoginItemStatus {
+        // SAFETY: This returns the ServiceManagement registration for the main app bundle.
+        match unsafe { SMAppService::mainAppService().status() } {
+            SMAppServiceStatus::Enabled => LoginItemStatus::Enabled,
+            SMAppServiceStatus::RequiresApproval => LoginItemStatus::RequiresApproval,
+            _ => LoginItemStatus::Disabled,
+        }
+    }
+
+    pub fn set_login_item_enabled(enabled: bool) -> Result<(), String> {
+        // SAFETY: Registration is scoped to this signed app bundle and uses Apple's public API.
+        let service = unsafe { SMAppService::mainAppService() };
+        let result = unsafe {
+            if enabled {
+                service.registerAndReturnError()
+            } else {
+                service.unregisterAndReturnError()
+            }
+        };
+        result.map_err(|error| error.localizedDescription().to_string())
+    }
+
+    pub fn open_login_items_settings() {
+        // SAFETY: This opens the public System Settings destination for login items.
+        unsafe { SMAppService::openSystemSettingsLoginItems() };
+    }
+}

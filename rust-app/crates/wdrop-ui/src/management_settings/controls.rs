@@ -1,0 +1,229 @@
+use crate::{primary_text_color, secondary_text_color};
+use gpui::{
+    AnyElement, Div, ElementId, FontWeight, Rgba, Stateful, div, prelude::*, px, rgb, rgba,
+};
+
+pub(super) fn accent(dark: bool) -> Rgba {
+    if dark { rgb(0x409cff) } else { rgb(0x007aff) }
+}
+
+pub(super) fn accent_fill(dark: bool) -> Rgba {
+    if dark {
+        rgba(0x409cff24)
+    } else {
+        rgba(0x007aff1f)
+    }
+}
+
+pub(crate) fn section(title: &str, rows: Vec<AnyElement>, dark: bool) -> AnyElement {
+    group(title, rows, None, None, dark)
+}
+
+pub(super) fn group(
+    title: &str,
+    rows: Vec<AnyElement>,
+    accessory: Option<AnyElement>,
+    footer: Option<AnyElement>,
+    dark: bool,
+) -> AnyElement {
+    let border = if dark {
+        rgba(0xffffff1a)
+    } else {
+        rgba(0x00000017)
+    };
+    let mut card = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .rounded(px(12.))
+        .border(px(0.5))
+        .border_color(border)
+        .bg(if dark { rgb(0x2d2d2d) } else { rgb(0xffffff) })
+        .px(px(12.));
+    for (index, row) in rows.into_iter().enumerate() {
+        card = card.child(
+            div()
+                .w_full()
+                .min_h(px(40.))
+                .py(px(9.))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .when(index > 0, |item| item.border_t_1().border_color(border))
+                .child(row),
+        );
+    }
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .when(!title.is_empty() || accessory.is_some(), |section| {
+            section.child(
+                div()
+                    .min_h(px(18.))
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(secondary_text_color(dark))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title.to_owned()),
+                    )
+                    .children(accessory),
+            )
+        })
+        .child(card)
+        .when_some(footer, |section, footer| {
+            section.child(
+                div()
+                    .px(px(4.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(secondary_text_color(dark))
+                    .child(footer),
+            )
+        })
+        .into_any_element()
+}
+
+pub(crate) fn row(
+    title: &str,
+    description: Option<&str>,
+    control: impl IntoElement,
+    dark: bool,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_grow()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(17.))
+                        .child(title.to_owned()),
+                )
+                .when_some(description, |label, description| {
+                    label.child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(secondary_text_color(dark))
+                            .child(description.to_owned()),
+                    )
+                }),
+        )
+        .child(control)
+        .into_any_element()
+}
+
+pub(crate) fn button(
+    id: impl Into<ElementId>,
+    title: impl Into<String>,
+    dark: bool,
+) -> Stateful<Div> {
+    let id = id.into();
+    div()
+        .debug_selector(|| id.to_string())
+        .id(id)
+        .min_h(px(23.))
+        .flex_shrink_0()
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .border(px(0.5))
+        .border_color(if dark {
+            rgba(0xffffff17)
+        } else {
+            rgba(0x00000024)
+        })
+        .cursor_pointer()
+        .bg(if dark { rgb(0x48484a) } else { rgb(0xfafafa) })
+        .hover(move |style| style.bg(if dark { rgb(0x555557) } else { rgb(0xeeeeef) }))
+        .active(move |style| style.bg(if dark { rgb(0x626264) } else { rgb(0xdedee0) }))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .text_color(primary_text_color(dark))
+        .child(title.into())
+}
+
+pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    let id = id.into();
+    div()
+        .debug_selector(|| id.to_string())
+        .id(id)
+        .w(px(32.))
+        .h(px(19.))
+        .flex_shrink_0()
+        .px(px(2.))
+        .flex()
+        .items_center()
+        .when(on, |track| track.justify_end())
+        .rounded_full()
+        .cursor_pointer()
+        .bg(if on { rgb(0x007aff) } else { rgba(0x85858980) })
+        .active(|track| track.opacity(0.8))
+        .child(
+            div()
+                .size(px(15.))
+                .rounded_full()
+                .bg(rgb(0xffffff))
+                .shadow_sm(),
+        )
+}
+
+struct Help {
+    text: String,
+    dark: bool,
+}
+
+impl Render for Help {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(7.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .shadow_sm()
+            .border_1()
+            .border_color(crate::card_border_color(self.dark))
+            .bg(if self.dark {
+                rgb(0x3b3b3d)
+            } else {
+                rgb(0xfafafa)
+            })
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(primary_text_color(self.dark))
+            .child(self.text.clone())
+    }
+}
+
+pub(super) fn help(
+    text: String,
+    dark: bool,
+) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView {
+    move |_, cx| {
+        cx.new(|_| Help {
+            text: text.clone(),
+            dark,
+        })
+        .into()
+    }
+}

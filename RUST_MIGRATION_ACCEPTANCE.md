@@ -6,6 +6,8 @@ Use the Swift app and `.github/assets/{en,zh}/` images as behavior and visual re
 
 The native checks ran on macOS 27.3, Apple silicon, Simplified Chinese, dark appearance, and a 2560 × 316 pt Sheet at 2× scale. The example uses five sample cards and a private pasteboard. It sends events within the test app. It does not require Accessibility access or send paste events to another process. See [Run the checks](README.rust.md#run-the-checks) for commands.
 
+The management checks ran on the same Mac in Chinese dark and English light appearance. They captured the manager and every settings route at 1120 × 720 pt, then checked the compact settings window at 760 × 480 pt. Native AppKit events ran inside the test app against temporary databases and isolated preferences.
+
 - [x] `cargo fmt --all -- --check`
 - [x] `cargo test --workspace --all-features`
 - [x] `cargo build --workspace`
@@ -31,7 +33,7 @@ The native checks ran on macOS 27.3, Apple silicon, Simplified Chinese, dark app
 
 - [x] Model all Swift UserDefaults key names and registered defaults without reading real user preferences.
 - [x] Read the development preferences for the opening tab, card size, language, recording policy, and paste ordering. Save the last tab on dismissal.
-- [ ] Observe preference changes while the app is running and connect the full settings UI.
+- [x] Observe clipboard policy changes while the app is running. Verify settings values and immediate recorder behavior in isolated preference tests.
 - [x] Read GRDB `grdb_migrations` identifiers and reject versions newer than v19.
 - [x] `Scripts/test-rust-storage-parity.sh` checks that Swift accepts a Rust database without a schema reset. Both apps read and deduplicate each other's data, including original file URL paths. Swift verifies bookmarks, file and directory hashes, and collection membership.
 - [x] Upgrade a v18 fixture to v19 with a backup of committed WAL data. Roll back a failed migration, retry, and reject future or invalid migration histories before writing.
@@ -71,20 +73,32 @@ The native checks ran on macOS 27.3, Apple silicon, Simplified Chinese, dark app
 
 - [x] Exercise Clipboard, Shelf, Library, collection filters, recently deleted items, stack navigation, and ordered selection in GPUI tests.
 - [x] Verify Command-C, Return, and Command-1 with the private pasteboard. Check mixed selection order, full text, and stale card IDs in the persistence tests.
+- [x] Open the independent management window from the Sheet shortcut and status menu. Switch between content and settings while preserving each area's navigation state.
+- [x] Exercise Library, collection, category, Recently Deleted, and Clipboard History routes. Verify grid and list layouts, filtering, inspection, restore, deletion, search, and selection.
+- [x] Exercise all ten settings routes in Chinese dark and English light appearances. Verify shortcut recording and duplicate rejection, preference changes, history-clear confirmation, storage totals, and last-page restoration after closing the window.
+- [x] Verify the largest-item storage row opens the item preview and a deleted item can be restored. The GPUI settings test uses a temporary database.
 - [ ] Verify all card sizes and last-tab behavior with the signed app on multiple displays.
 - [ ] Verify search focus, direct typing, IME, Tab and arrow navigation, selection and every Sheet shortcut in a live session.
 - [ ] Card menu, stacks, pinning, copy/paste, deletion, undo, Quick Look, text/rich-text editing and image zoom.
 - [ ] Drop Mode targets, copy/reference/cut semantics, progress, cancellation and collection assignment.
-- [ ] Management navigation, grid/list, sorting, filters, pagination, inspector, collection/category/history pages.
-- [ ] Every settings page, exact labels and defaults, redirects, inline status and immediate application.
+- [ ] Compare every management and settings label, default and redirect against the matching Swift screen. Native checks exercise routes and selected setting changes but do not compare every control contract.
 - [ ] Onboarding and Accessibility guide with exact localized strings and macOS permission routing.
-- [ ] Agent approval, access restrictions, session revocation, read/write tools and MCP client setup.
+- [ ] Agent approval, access restrictions, session revocation, read/write tools and MCP client setup against signed clients. The helper bundle smoke test checks only the isolated disabled and no-consent paths.
 
 ## Visual comparison
 
 - [ ] Sheet Clipboard, Shelf, Library and Drop Mode.
 - [ ] Management grid, list, sidebar, inspector and storage view.
-- [ ] General, Sheet, Clipboard, Privacy, Classification, Models and Agent Access settings.
+- [x] Capture General, Sheet, Clipboard, Shelf and Library, Storage, Privacy, Classification, Categories, Models and Agent Access settings in Chinese dark and English light appearances. Screenshots are in `.build/rust/management-zh/` and `.build/rust/management-en/`.
+- [ ] Compare every captured manager and settings screen pixel by pixel with matching Swift references. The current run checked that pages render distinctly and controls remain within the compact layout; it did not complete a full image-diff review.
 - [ ] Empty states, paused/error states, single/multiple selection, context menus and confirmation panels.
 - [ ] English and Simplified Chinese, dark and light appearances, reduced motion and larger text.
 - [ ] Multi-display placement, different menu bar/Dock geometry, full-screen apps and macOS 14/15/26.
+
+## Known differences and remaining platform checks
+
+- The development bundle uses ad-hoc signing because no Apple development identity is configured on this Mac. Swift Agent client-identity checks and Accessibility permission flows need a correctly signed build for acceptance.
+- Automatic paste into another app, physical keyboard input, and live IME candidate selection remain unverified. Native smoke tests send events to the test app and use a private pasteboard.
+- The About page disables update checks because the development build has no update feed. Sparkle installation and update verification remain on the checklist.
+- AI classification and category suggestions need provider credentials and explicit consent. UI routes and deterministic database eligibility are covered, but live provider requests are not.
+- The helper smoke test verifies the signed helper bundle, MCP ping, disabled Agent state, disabled link metadata, and EOF. It does not verify the full signed-client approval lifecycle.

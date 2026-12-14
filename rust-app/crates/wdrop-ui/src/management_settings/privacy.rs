@@ -1,0 +1,208 @@
+use super::*;
+use objc2_foundation::{NSDate, NSProcessInfo};
+
+impl Form<'_, '_> {
+    pub(super) fn privacy(&self) -> Vec<AnyElement> {
+        let sensitive = self.picker(
+            "eye.slash",
+            "Delete sensitive content after",
+            None,
+            Pref::CLIPBOARD_SENSITIVE_RETENTION_HOURS,
+            24,
+            &[
+                (1, "1 Hour"),
+                (24, "24 Hours"),
+                (168, "7 Days"),
+                (0, "Never"),
+            ],
+        );
+        vec![
+            self.permissions(),
+            group(&self.t("Sensitive Content"), vec![sensitive], None,
+                self.footer("Bank card numbers, API keys, tokens and private keys are hidden until you point at or select them, and are never sent for categorization. Right-click an item to change this."), self.dark),
+            self.ignored_apps(),
+            self.network(),
+        ]
+    }
+
+    fn permissions(&self) -> AnyElement {
+        let title = if NSProcessInfo::processInfo()
+            .operatingSystemVersion()
+            .majorVersion
+            >= 27
+        {
+            "Device Control and Data Access"
+        } else {
+            "Accessibility"
+        };
+        let trusted = Mac::accessibility_is_trusted();
+        let control = if trusted {
+            let green = if self.dark { 0x46cd67 } else { 0x208539 };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded_full()
+                .px(px(8.))
+                .py(px(3.))
+                .bg(rgba(0x34c7591f))
+                .text_color(rgb(green))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(symbol("checkmark.circle.fill", green, 13.))
+                .child(self.t("Allowed"))
+                .into_any_element()
+        } else {
+            button(
+                "open-accessibility",
+                self.t("Open System Settings"),
+                self.dark,
+            )
+            .on_click(
+                self.cx
+                    .listener(|manager, _, _, cx| manager.accessibility_settings(cx)),
+            )
+            .into_any_element()
+        };
+        let permission = self.labeled(
+            "accessibility",
+            title,
+            Some(&self.t(
+                "Lets wdrop paste into the app you're using when you press Return in the Sheet.",
+            )),
+            control,
+        );
+        let help = if trusted {
+            None
+        } else {
+            self.footer("Without it, pressing Return copies the item, and you press ⌘V to paste.")
+        };
+        group(
+            &self.t("Permissions"),
+            vec![permission],
+            None,
+            help,
+            self.dark,
+        )
+    }
+
+    fn ignored_apps(&self) -> AnyElement {
+        let add = self.action(
+            button("add-ignored-app", self.t("Add App"), self.dark),
+            self.manager.can_write(),
+            |manager, _, cx| {
+                let chinese = manager.chinese;
+                cx.spawn(async move |weak, cx| {
+                    let picked = Mac::choose_apps(chinese).await;
+                    if picked.is_empty() {
+                        return;
+                    }
+                    let _ = weak.update(cx, |manager, cx| {
+                        let mut apps = manager.preference_strings(Pref::CLIPBOARD_IGNORED_APPS);
+                        let before = apps.len();
+                        for id in picked {
+                            if !apps.contains(&id) {
+                                apps.push(id);
+                            }
+                        }
+                        if apps.len() != before {
+                            manager.set_preference_strings(Pref::CLIPBOARD_IGNORED_APPS, &apps, cx);
+                        }
+                    });
+                })
+                .detach();
+            },
+        );
+        let mut rows: Vec<_> = self
+            .manager
+            .preference_strings(Pref::CLIPBOARD_IGNORED_APPS)
+            .into_iter()
+            .map(|id| self.ignored_app(id))
+            .collect();
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_size(px(12.5))
+                    .text_color(secondary_text_color(self.dark))
+                    .child(self.t("No ignored apps yet"))
+                    .into_any_element(),
+            );
+        }
+        group(
+            &self.t("Ignored Apps"),
+            rows,
+            Some(add.into_any_element()),
+            self.footer("wdrop doesn't record anything you copy in these apps."),
+            self.dark,
+        )
+    }
+
+    fn ignored_app(&self, id: String) -> AnyElement {
+        let remove = div()
+            .id("remove")
+            .debug_selector(|| format!("remove-ignored-{id}"))
+            .tooltip(controls::help(self.t("Remove"), self.dark))
+            .size(px(22.))
+            .rounded_full()
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|el| el.bg(rgba(0xff453a1c)))
+            .child(symbol(
+                "minus.circle",
+                if self.dark { 0xff6961 } else { 0xd42d24 },
+                16.,
+            ));
+        div()
+            .id(ElementId::Name(format!("ignore-{id}").into()))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(icons::IgnoredApp {
+                bundle_id: id.clone(),
+                dark: self.dark,
+            })
+            .child(
+                self.action(remove, self.manager.can_write(), move |manager, _, cx| {
+                    let mut apps = manager.preference_strings(Pref::CLIPBOARD_IGNORED_APPS);
+                    apps.retain(|bundle| *bundle != id);
+                    manager.set_preference_strings(Pref::CLIPBOARD_IGNORED_APPS, &apps, cx);
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn network(&self) -> AnyElement {
+        let enabled = self
+            .manager
+            .preference_bool(Pref::FETCHES_LINK_TITLES, false);
+        let fetch = self.action(
+            switch(Pref::FETCHES_LINK_TITLES, enabled),
+            self.manager.can_write(),
+            move |manager, _, cx| {
+                // Persist the boundary before the boolean setter reconfigures the live service.
+                if !enabled {
+                    Mac::set_preference_double(
+                        Pref::FETCHES_LINK_TITLES_SINCE,
+                        NSDate::date().timeIntervalSince1970(),
+                    );
+                }
+                manager.set_preference_bool(Pref::FETCHES_LINK_TITLES, !enabled, cx);
+            },
+        );
+        let details = div().flex().flex_col().gap(px(4.))
+            .child(self.t("wdrop visits each new link to read its page title and site icon. Some one-time links, such as sign-in links, may stop working after they're visited. Sensitive links aren't visited."))
+            .child(self.t("Apart from this, wdrop only connects to the internet to check for updates, for Smart Categories after you turn them on, and when you start Suggest Categories."));
+        group(
+            &self.t("Network"),
+            vec![self.labeled("link", "Fetch titles and icons for links", None, fetch)],
+            None,
+            Some(details.into_any_element()),
+            self.dark,
+        )
+    }
+}

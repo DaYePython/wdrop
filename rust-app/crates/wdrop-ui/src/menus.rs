@@ -52,7 +52,7 @@ impl Entry {
     }
 }
 
-fn kind_key(kind: ItemKind) -> &'static str {
+pub(super) fn kind_key(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Image => "kind.image",
         ItemKind::Video => "kind.video",
@@ -74,7 +74,7 @@ fn kind_key(kind: ItemKind) -> &'static str {
     }
 }
 
-fn storage_key(storage: StorageMode) -> &'static str {
+pub(super) fn storage_key(storage: StorageMode) -> &'static str {
     match storage {
         StorageMode::Reference => "storage.reference",
         StorageMode::Copy => "storage.copy",

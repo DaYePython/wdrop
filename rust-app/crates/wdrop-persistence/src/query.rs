@@ -243,6 +243,17 @@ fn summary_columns(schema: &QuerySchema) -> String {
     )
 }
 
+impl crate::DatabaseReader {
+    pub fn item_summary(&self, row_id: i64, id: Uuid) -> Result<ItemSummary, PersistenceError> {
+        let columns = summary_columns(&self.query_schema);
+        Ok(self.connection.query_row(
+            &format!("SELECT {columns} FROM item WHERE rowID = ? AND id = ?"),
+            rusqlite::params![row_id, id.as_bytes()],
+            read_summary,
+        )?)
+    }
+}
+
 fn stored_enum<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
     let raw = row.get_ref(index)?.as_str()?;
     T::deserialize(StrDeserializer::<serde::de::value::Error>::new(raw)).map_err(|error| {

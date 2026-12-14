@@ -38,11 +38,47 @@ pub enum ClipboardError {
 
 pub struct ClipboardMonitor {
     pasteboard: Retained<NSPasteboard>,
-    change_count: isize,
     last_read: Instant,
+    recording: Recording,
+}
+
+#[derive(Default)]
+struct Recording {
+    change_count: Option<isize>,
     ignored_apps: BTreeSet<String>,
     records_auto_generated: bool,
     maximum_bytes: usize,
+}
+
+impl Recording {
+    fn configure(&mut self, prefs: &RegisteredPreferenceDefaults, current: impl FnOnce() -> isize) {
+        if !prefs.records_clipboard {
+            self.change_count = None;
+        } else {
+            // Baseline only when enabling. Ordinary settings edits must not swallow a new copy.
+            self.change_count.get_or_insert_with(current);
+        }
+        self.ignored_apps = prefs.clipboard_ignored_apps.iter().cloned().collect();
+        self.records_auto_generated = prefs.clipboard_records_auto_generated;
+        self.maximum_bytes =
+            (prefs.clipboard_maximum_item_size_mb.max(1) as usize).saturating_mul(1_048_576);
+    }
+
+    fn next_change(&mut self, current: impl FnOnce() -> isize) -> Option<isize> {
+        let previous = self.change_count.as_mut()?;
+        let count = current();
+        (std::mem::replace(previous, count) != count).then_some(count)
+    }
+
+    fn excludes_marker(&self, marker: &str) -> bool {
+        same_product(marker) || self.ignored_apps.contains(marker)
+    }
+
+    fn excludes_types(&self, types: &BTreeSet<String>) -> bool {
+        types.contains(CONCEALED)
+            || types.contains(TRANSIENT)
+            || (types.contains(AUTO_GENERATED) && !self.records_auto_generated)
+    }
 }
 
 impl ClipboardMonitor {
@@ -57,24 +93,25 @@ impl ClipboardMonitor {
         if MainThreadMarker::new().is_none() {
             return Err(ClipboardError::NotMainThread);
         }
-        let defaults = RegisteredPreferenceDefaults::default();
-        let change_count = pasteboard.changeCount();
-        Ok(Self {
+        let mut monitor = Self {
             pasteboard,
-            change_count,
             last_read: Instant::now(),
-            ignored_apps: defaults.clipboard_ignored_apps.into_iter().collect(),
-            records_auto_generated: defaults.clipboard_records_auto_generated,
-            maximum_bytes: defaults.clipboard_maximum_item_size_mb as usize * 1_048_576,
-        })
+            recording: Recording::default(),
+        };
+        monitor.apply_preferences(&RegisteredPreferenceDefaults::default());
+        Ok(monitor)
     }
 
     pub fn with_preferences(mut self, prefs: &RegisteredPreferenceDefaults) -> Self {
-        self.ignored_apps = prefs.clipboard_ignored_apps.iter().cloned().collect();
-        self.records_auto_generated = prefs.clipboard_records_auto_generated;
-        self.maximum_bytes =
-            (prefs.clipboard_maximum_item_size_mb.max(1) as usize).saturating_mul(1_048_576);
+        self.apply_preferences(prefs);
         self
+    }
+
+    pub fn apply_preferences(&mut self, prefs: &RegisteredPreferenceDefaults) {
+        self.recording.configure(prefs, || {
+            self.last_read = Instant::now();
+            self.pasteboard.changeCount()
+        });
     }
 
     /// Poll every 500 ms while active, then every two seconds after one minute idle.
@@ -88,20 +125,19 @@ impl ClipboardMonitor {
 
     /// Ignore clipboard changes that occurred while paused, matching the Swift recorder.
     pub fn reset(&mut self) {
-        self.change_count = self.pasteboard.changeCount();
+        if let Some(count) = &mut self.recording.change_count {
+            *count = self.pasteboard.changeCount();
+            self.last_read = Instant::now();
+        }
     }
 
     /// Read only after a change is noticed, because reading pasteboard contents may trigger
     /// the macOS privacy indicator. Call from the main thread every `interval()`.
     pub fn poll(&mut self) -> Option<ClipboardSnapshot> {
-        if MainThreadMarker::new().is_none() {
-            return None;
-        }
-        let change_count = self.pasteboard.changeCount();
-        if change_count == self.change_count {
-            return None;
-        }
-        self.change_count = change_count;
+        MainThreadMarker::new()?;
+        let change_count = self
+            .recording
+            .next_change(|| self.pasteboard.changeCount())?;
         self.last_read = Instant::now();
         let snapshot = self.read_snapshot()?;
         (self.pasteboard.changeCount() == change_count).then_some(snapshot)
@@ -128,7 +164,7 @@ impl ClipboardMonitor {
                 let name = ty.to_string();
                 if name == SOURCE_TYPE {
                     let marker = item.stringForType(&ty)?.to_string();
-                    if same_product(&marker) || self.ignored_apps.contains(&marker) {
+                    if self.recording.excludes_marker(&marker) {
                         return None;
                     }
                 }
@@ -136,10 +172,7 @@ impl ClipboardMonitor {
                 ordered.push((index, name));
             }
         }
-        if types.contains(CONCEALED)
-            || types.contains(TRANSIENT)
-            || (types.contains(AUTO_GENERATED) && !self.records_auto_generated)
-        {
+        if self.recording.excludes_types(&types) {
             return None;
         }
         let (source_app, source_app_name) = if types.contains(REMOTE) {
@@ -150,7 +183,10 @@ impl ClipboardMonitor {
                 .as_ref()
                 .and_then(|app| app.bundleIdentifier())
                 .map(|id| id.to_string());
-            if id.as_ref().is_some_and(|id| self.ignored_apps.contains(id)) {
+            if id
+                .as_ref()
+                .is_some_and(|id| self.recording.ignored_apps.contains(id))
+            {
                 return None;
             }
             (
@@ -170,7 +206,7 @@ impl ClipboardMonitor {
             });
         }
         // Reserve capacity for plain text first, then restore the original type order for replay.
-        let mut remaining = self.maximum_bytes;
+        let mut remaining = self.recording.maximum_bytes;
         let mut captured = BTreeMap::new();
         for plain in [true, false] {
             for (position, (index, name)) in ordered.iter().enumerate() {
@@ -290,6 +326,48 @@ pub fn write_to_pasteboard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enabling_at_launch_or_after_a_break_only_observes_subsequent_copies() {
+        let mut recording = Recording::default();
+        let mut prefs = RegisteredPreferenceDefaults {
+            records_clipboard: false,
+            ..Default::default()
+        };
+        for count in [20, 30] {
+            recording.configure(&prefs, || panic!("disabled"));
+            assert_eq!(recording.next_change(|| panic!("disabled")), None);
+            prefs.records_clipboard = true;
+            recording.configure(&prefs, || count);
+            assert_eq!(recording.next_change(|| count), None);
+            recording.configure(&prefs, || count + 1);
+            assert_eq!(recording.next_change(|| count + 1), Some(count + 1));
+            assert_eq!(recording.next_change(|| count + 1), None);
+            prefs.records_clipboard = false;
+        }
+    }
+
+    #[test]
+    fn privacy_and_size_limits_change_on_an_existing_monitor() {
+        let mut recording = Recording::default();
+        let mut prefs = RegisteredPreferenceDefaults::default();
+        let generated = BTreeSet::from([AUTO_GENERATED.to_owned()]);
+        recording.configure(&prefs, || 1);
+        assert!(recording.excludes_marker("com.apple.Passwords"));
+        assert!(recording.excludes_types(&generated));
+        prefs.clipboard_ignored_apps = vec!["com.example.Private".into()];
+        prefs.clipboard_records_auto_generated = true;
+        prefs.clipboard_maximum_item_size_mb = 5;
+        recording.configure(&prefs, || 2);
+        assert_eq!(recording.maximum_bytes, 5 * 1_048_576);
+        assert!(!recording.excludes_marker("com.apple.Passwords"));
+        assert!(recording.excludes_marker("com.example.Private"));
+        assert!(recording.excludes_marker(OWN_BUNDLE_ID));
+        assert!(!recording.excludes_types(&generated));
+        for marker in [TRANSIENT, CONCEALED] {
+            assert!(recording.excludes_types(&BTreeSet::from([marker.to_owned()])));
+        }
+    }
 
     #[test]
     fn product_variants_share_privacy_identity() {

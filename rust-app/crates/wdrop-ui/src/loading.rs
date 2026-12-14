@@ -136,43 +136,9 @@ impl SheetWindow {
         cx.notify();
     }
 
-    // data_version only compares values on the same connection. Keep this reader
-    // alive while the panel is visible, including across changes to the query.
     pub(super) fn observe_database(&mut self, cx: &mut Context<Self>) {
-        let path = self.database.clone();
-        self.observation = Some(cx.spawn(async move |weak, cx| {
-            let initial = cx
-                .background_spawn(async move {
-                    let reader = reader(&path)?;
-                    let baseline = reader.data_version()?;
-                    Ok::<_, PersistenceError>((reader, baseline))
-                })
-                .await;
-            let Ok((mut db, mut version)) = initial else {
-                return;
-            };
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(500))
-                    .await;
-                let (reader, changed) = cx
-                    .background_spawn(async move {
-                        let changed = db.data_version();
-                        (db, changed)
-                    })
-                    .await;
-                db = reader;
-                let Ok(current) = changed else { break };
-                if current != version {
-                    version = current;
-                    if weak
-                        .update(cx, |sheet, cx| sheet.refresh(!sheet.loading, cx))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            }
+        self.observation = Some(observe_changes(self.database.clone(), cx, |sheet, cx| {
+            sheet.refresh(!sheet.loading, cx);
         }));
     }
 
@@ -318,5 +284,55 @@ impl SheetWindow {
             self.reveal_selection();
             cx.notify();
         }
+    }
+}
+
+// data_version only compares values on the same connection. Keep this reader
+// alive while the panel is visible, including across changes to the query.
+pub(super) fn observe_changes<T: 'static>(
+    path: PathBuf,
+    cx: &mut Context<T>,
+    refresh: fn(&mut T, &mut Context<T>),
+) -> Task<()> {
+    cx.spawn(async move |weak, cx| {
+        let initial = cx
+            .background_spawn(async move {
+                let reader = reader(&path)?;
+                let baseline = reader.data_version()?;
+                Ok::<_, PersistenceError>((reader, baseline))
+            })
+            .await;
+        let Ok((mut db, mut version)) = initial else {
+            return;
+        };
+        while let Some(changed) = next_change(db, version, cx).await {
+            (db, version) = changed;
+            if weak.update(cx, refresh).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+pub(super) async fn next_change(
+    mut db: DatabaseReader,
+    version: i64,
+    cx: &gpui::AsyncApp,
+) -> Option<(DatabaseReader, i64)> {
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(500))
+            .await;
+        let (reader, changed) = cx
+            .background_spawn(async move {
+                let changed = db.data_version();
+                (db, changed)
+            })
+            .await;
+        let current = changed.ok()?;
+        if current != version {
+            return Some((reader, current));
+        }
+        db = reader;
     }
 }

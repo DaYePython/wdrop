@@ -17,6 +17,8 @@ use std::time::Duration;
 use wdrop_persistence::{DatabaseReader, Representation};
 use wdrop_platform_macos::{ClipboardMonitor, PasteOutcome, PasteRequest, StatusItem};
 
+pub use crate::management::smoke::run as run_management;
+
 // GPUI 0.2.2 registers its NSTextInputClient ranges as {NSRange=QQ}.
 // Foundation's binding spells the same struct _NSRange. Keep objc2's ABI checks on.
 #[repr(C)]
@@ -34,7 +36,7 @@ fn frontmost() -> Option<i32> {
         .map(|app| app.processIdentifier())
 }
 
-fn key(panel: &NSWindow, text: &str, code: u16, cmd: bool) {
+pub(crate) fn key(panel: &NSWindow, text: &str, code: u16, cmd: bool) {
     let flags = if cmd {
         NSEventModifierFlags::Command
     } else {
@@ -51,7 +53,7 @@ fn key(panel: &NSWindow, text: &str, code: u16, cmd: bool) {
 }
 
 #[allow(deprecated)]
-fn capture(panel: &NSWindow, destination: PathBuf) {
+pub(crate) fn capture(panel: &NSWindow, destination: PathBuf) {
     use objc2_core_graphics::{
         CGRectNull, CGWindowImageOption, CGWindowListCreateImage, CGWindowListOption,
     };
@@ -316,13 +318,20 @@ async fn test_clipboard(
         "a new copy after dismissal cancels the pending paste",
     );
     board.clearContents();
-    Timer::after(Duration::from_millis(3100)).await;
+    Timer::after(Duration::from_millis(2700)).await;
     check(
         handle
             .read_with(cx, |s, _| {
-                s.status.as_ref().unwrap().displayed_notice().is_none()
+                s.status.as_ref().unwrap().displayed_notice().is_some()
             })
             .unwrap(),
+        "guidance stays visible before timeout",
+    );
+    check(
+        wait_until(&handle, cx, |s| {
+            s.status.as_ref().unwrap().displayed_notice().is_none()
+        })
+        .await,
         "temporary menu bar guidance clears",
     );
     let source = paths.root.parent().unwrap().join("files");
@@ -499,6 +508,20 @@ async fn test_input(handle: WindowHandle<SheetWindow>, panel: &NSWindow, cx: &mu
 }
 
 pub fn run(paths: AppPaths, destination: Option<PathBuf>, cleanup: impl FnOnce() + 'static) {
+    run_checks(paths, destination, true, cleanup);
+}
+
+pub fn run_clipboard(paths: AppPaths, cleanup: impl FnOnce() + 'static) {
+    run_checks(paths, None, false, cleanup);
+}
+
+fn run_checks(
+    paths: AppPaths,
+    destination: Option<PathBuf>,
+    check_focus: bool,
+    cleanup: impl FnOnce() + 'static,
+) {
+    Mac::isolate_smoke_preferences();
     Application::new().run(move |cx: &mut App| {
         TextInput::bind_keys(cx);
         let prior = frontmost();
@@ -526,6 +549,7 @@ pub fn run(paths: AppPaths, destination: Option<PathBuf>, cleanup: impl FnOnce()
                 "load seeded cards",
             );
             Timer::after(Duration::from_millis(500)).await;
+            if check_focus {
             let frame = panel.frame();
             let visible = panel.isVisible()
                 && panel.isKeyWindow()
@@ -534,6 +558,7 @@ pub fn run(paths: AppPaths, destination: Option<PathBuf>, cleanup: impl FnOnce()
                     .contains(NSWindowStyleMask::NonactivatingPanel);
             let external =
                 prior.is_some() && prior == frontmost() && prior != Some(std::process::id() as i32);
+            println!("Sheet visible={} key={} nonactivating={} external={} height={}", panel.isVisible(),panel.isKeyWindow(),panel.styleMask().contains(NSWindowStyleMask::NonactivatingPanel),external,frame.size.height);
             check(
                 visible && external && frame.size.height == 316.,
                 "nonactivating key panel preserves foreground",
@@ -542,8 +567,11 @@ pub fn run(paths: AppPaths, destination: Option<PathBuf>, cleanup: impl FnOnce()
                 capture(&panel, path);
             }
             test_input(handle, &panel, cx).await;
+            } else {
+                println!("Clipboard-only run. Foreground focus and IME checks require an unlocked desktop.");
+            }
             test_clipboard(handle, &panel, &paths, cx).await;
-            check(prior == frontmost(), "foreground preserved after dismissal");
+            if check_focus { check(prior == frontmost(), "foreground preserved after dismissal"); }
             handle
                 .update(cx, |sheet, _, _| {
                     sheet.capture_task = None;
@@ -552,6 +580,7 @@ pub fn run(paths: AppPaths, destination: Option<PathBuf>, cleanup: impl FnOnce()
                     sheet.status = None;
                 })
                 .unwrap();
+            Mac::clear_smoke_preferences();
             cleanup();
             let _ = cx.update(|cx| cx.quit());
         })

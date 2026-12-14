@@ -1,6 +1,6 @@
 # Run the wdrop Rust development app
 
-The Rust app runs the Sheet on macOS with GPUI 0.2.2. The Swift app remains the reference for behavior, storage, and localization. See the [migration checklist](RUST_MIGRATION_ACCEPTANCE.md) for verified behavior and outstanding work.
+The Rust app runs the Sheet, management window, and settings pages on macOS with GPUI 0.2.2. The Swift app remains the reference for behavior, storage, and localization. See the [migration checklist](RUST_MIGRATION_ACCEPTANCE.md) for verified behavior and outstanding work.
 
 ## Build and open the app
 
@@ -14,6 +14,12 @@ open .build/rust/wdrop-dev.app
 On first launch, the app creates `~/Library/Application Support/wdrop-rust-dev/wdrop.sqlite`. It uses the `com.yepyeel.wdrop.rust.dev` preferences domain. The app records new clipboard changes by default, including while the Sheet is hidden. Right-click the menu bar icon to pause, resume, or quit. After a save failure, resume to retry the original copy before quitting. The pending copy stays in memory until you quit.
 
 The default history limits are 30 days, 5,000 entries, and 2,048 MB. Sensitive entries expire after 24 hours. The app checks these limits at startup, after saves, and every ten minutes. The limits apply to Clipboard history. Pinned Library items keep their contents.
+
+## Open management and settings
+
+Choose **Manager & Settings** from the status item menu to open the management window. The Sheet also opens General Settings with `⌘,`. The manager contains Library, Recently Deleted, collection, category, and Clipboard History routes. Use the area picker to switch between content and the ten settings pages.
+
+The manager and settings window are read-only when you launch the app with a copied data directory. Preference controls and destructive actions are disabled for that store.
 
 ## Browse a copy of the Swift database
 
@@ -57,6 +63,8 @@ cargo build --workspace
 cargo test --workspace --all-features
 Scripts/test-rust-search-parity.sh
 Scripts/test-rust-storage-parity.sh
+Scripts/test-rust-bundle.sh
+Scripts/test-rust-agent.sh
 ```
 
 The search script compares Swift and Rust on the same queries and data. The storage script creates a temporary v19 database with Rust. Swift checks the schema, formats, bookmarks, and file hashes, then adds its own records. Rust reads those records and checks deduplication.
@@ -71,3 +79,12 @@ Scripts/test-rust-bundle.sh
 The native example uses a temporary database and a private `NSPasteboard`. It sends AppKit events to the test app and invokes its text input client for marked text. It deliberately causes one save failure to test retry. Omit the PNG path to skip window capture. The bundle test requires a fresh build from `Scripts/build-rust-app.sh` and Python 3. It launches the executable twice against a temporary store.
 
 The native checks do not send `⌘V` to another app. Physical keyboard input, interactive IME candidate selection, and the receiving app's paste behavior still need manual checks.
+
+To exercise the management window and settings pages against temporary data and isolated preferences, run both appearance cases:
+
+```sh
+cargo run --locked -p wdrop-ui --features native-smoke --example native_management -- .build/rust/management-zh
+cargo run --locked -p wdrop-ui --features native-smoke --example native_management -- .build/rust/management-en en
+```
+
+The example exercises management navigation, filters, selection, Recently Deleted actions, all ten settings routes, selected preference changes, the history-clear confirmation, and reopening at the last settings page. It writes screenshots to the supplied directory. It does not compare every control with a Swift screenshot or exercise a real Agent client. See the [migration checklist](RUST_MIGRATION_ACCEPTANCE.md) for the remaining visual and platform checks.

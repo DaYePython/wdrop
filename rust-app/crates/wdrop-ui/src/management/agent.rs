@@ -1,0 +1,889 @@
+use super::{
+    ManagementWindow,
+    settings::{button, row, section, switch},
+};
+use bridge::{Activity, Bridge, Client, Preview, Scope, Session, Setup, Status};
+use gpui::{AnyElement, App, Context, ElementId, div, prelude::*, px};
+use serde_json::json;
+use std::{collections::HashSet, path::Path};
+use wdrop_domain::PreferenceKey as Pref;
+use wdrop_platform_macos::PlatformCapabilities as Mac;
+
+mod bridge;
+
+const ENABLED: &str = Pref::AGENT_ACCESS_ENABLED;
+const EXPLAINED: &str = Pref::AGENT_ACCESS_EXPLAINED;
+const READS_SHELF: &str = Pref::AGENT_READS_SHELF;
+const READS_LIBRARY: &str = Pref::AGENT_READS_LIBRARY;
+const READS_CLIPBOARD: &str = Pref::AGENT_READS_CLIPBOARD;
+const CLIPBOARD_HOURS: &str = Pref::AGENT_CLIPBOARD_HOURS;
+const MAY_WRITE: &str = Pref::AGENT_MAY_WRITE;
+const EXCLUDED_APPS: &str = Pref::AGENT_EXCLUDED_APPS;
+const EXCLUDED_COLLECTIONS: &str = Pref::AGENT_EXCLUDED_COLLECTIONS;
+
+#[derive(Default)]
+pub(super) struct Agent {
+    database: std::path::PathBuf,
+    writable: bool,
+    observing: bool,
+    enabled: bool,
+    explained: bool,
+    reads_shelf: bool,
+    reads_library: bool,
+    reads_clipboard: bool,
+    clipboard_hours: i64,
+    may_write: bool,
+    excluded_apps: Vec<String>,
+    excluded_collections: HashSet<String>,
+    status: Status,
+    clients: Vec<Client>,
+    sessions: Vec<Session>,
+    activity: Vec<Activity>,
+    setups: Vec<Setup>,
+    preview: Option<Preview>,
+    notice: Option<String>,
+    expanded: HashSet<String>,
+    disclosure: bool,
+    show_apps: bool,
+    show_collections: bool,
+    helper_available: bool,
+}
+
+impl Agent {
+    pub(super) fn refresh(
+        &mut self,
+        database: &Path,
+        writable: bool,
+        cx: &mut Context<ManagementWindow>,
+    ) {
+        self.database = database.to_owned();
+        self.writable = writable;
+        self.enabled =
+            Mac::preference_bool(ENABLED, false) && Mac::preference_bool(EXPLAINED, false);
+        self.explained = Mac::preference_bool(EXPLAINED, false);
+        self.reads_shelf = Mac::preference_bool(READS_SHELF, true);
+        self.reads_library = Mac::preference_bool(READS_LIBRARY, true);
+        self.reads_clipboard = Mac::preference_bool(READS_CLIPBOARD, false);
+        self.clipboard_hours = Mac::preference_integer(CLIPBOARD_HOURS, 24);
+        self.may_write = Mac::preference_bool(MAY_WRITE, false);
+        self.excluded_apps = Mac::preference_strings(EXCLUDED_APPS);
+        self.excluded_collections = Mac::preference_strings(EXCLUDED_COLLECTIONS)
+            .into_iter()
+            .map(|id| id.to_ascii_uppercase())
+            .collect();
+        let connected = writable && cx.has_global::<Bridge>();
+        if connected {
+            cx.read_global::<Bridge, _>(|bridge, _| self.sync(bridge));
+        } else {
+            self.helper_available = false;
+            self.clients.clear();
+            self.sessions.clear();
+            self.activity.clear();
+        }
+        if connected && !self.observing {
+            cx.observe_global::<Bridge>(|manager, cx| {
+                cx.read_global::<Bridge, _>(|bridge, _| manager.agent.sync(bridge));
+                cx.notify();
+            })
+            .detach();
+            self.observing = true;
+        }
+        if connected {
+            cx.update_global::<Bridge, _>(|bridge, _| {
+                if bridge.available(database, writable) {
+                    bridge.send(json!({"action":"apply"}));
+                    bridge.refresh();
+                }
+            });
+        }
+    }
+
+    fn sync(&mut self, bridge: &Bridge) {
+        self.helper_available =
+            bridge.available(&self.database, self.writable) && !bridge.status.helper.is_empty();
+        self.status = bridge.status.clone();
+        self.clients = bridge.clients.clone();
+        self.sessions = bridge.status.sessions.clone();
+        self.activity = bridge.activity.clone();
+        self.preview = bridge.preview.clone();
+        self.setups = bridge.setups.values().cloned().collect();
+        self.notice = bridge.notice.map(str::to_owned);
+    }
+
+    fn send(&mut self, command: serde_json::Value, cx: &mut Context<ManagementWindow>) {
+        if !self.helper_available {
+            return;
+        }
+        cx.update_global::<Bridge, _>(|bridge, _| {
+            if bridge.available(&self.database, self.writable) {
+                bridge.send(command);
+            }
+        });
+    }
+
+    fn set_bool(&mut self, key: &'static str, value: bool, cx: &mut Context<ManagementWindow>) {
+        Mac::set_preference_bool(key, value);
+        if key == ENABLED {
+            self.enabled = value;
+        }
+        if key == READS_SHELF {
+            self.reads_shelf = value;
+        }
+        if key == READS_LIBRARY {
+            self.reads_library = value;
+        }
+        if key == READS_CLIPBOARD {
+            self.reads_clipboard = value;
+        }
+        if key == MAY_WRITE {
+            self.may_write = value;
+        }
+        self.send(json!({"action":"apply"}), cx);
+        cx.notify();
+    }
+
+    fn toggle_excluded_collection(&mut self, id: String, excluded: bool) {
+        if excluded {
+            self.excluded_collections.insert(id);
+        } else {
+            self.excluded_collections.remove(&id);
+        }
+        let mut values: Vec<_> = self.excluded_collections.iter().cloned().collect();
+        values.sort();
+        Mac::set_preference_strings(EXCLUDED_COLLECTIONS, &values);
+    }
+}
+
+pub(crate) fn start(database: &Path, cx: &mut App) {
+    bridge::start(database, cx);
+}
+
+pub(super) fn apply_preferences(cx: &mut App) {
+    if cx.has_global::<Bridge>() {
+        cx.update_global::<Bridge, _>(|bridge, _| bridge.send(json!({"action":"apply"})));
+    }
+}
+
+pub(super) fn sections(
+    manager: &ManagementWindow,
+    dark: bool,
+    cx: &mut Context<ManagementWindow>,
+) -> Vec<AnyElement> {
+    let agent = &manager.agent;
+    let mut sections = vec![section(
+        "",
+        vec![
+            row(
+                &manager.t("Enable Agent Access"),
+                Some(&manager.t("Sensitive items stay private")),
+                switch("agent-access-enabled", agent.enabled)
+                    .when(!agent.helper_available, |control| {
+                        control.opacity(0.45).cursor_default()
+                    })
+                    .on_click(cx.listener(|manager, _, _, cx| {
+                        if !manager.writable || !manager.agent.helper_available {
+                            return;
+                        }
+                        if !manager.agent.enabled && !manager.agent.explained {
+                            manager.agent.disclosure = true;
+                        } else {
+                            let next = !manager.agent.enabled;
+                            manager.agent.set_bool(ENABLED, next, cx);
+                        }
+                        cx.notify();
+                    })),
+                dark,
+            ),
+            status_row(manager, dark),
+        ],
+        dark,
+    )];
+
+    if agent.disclosure {
+        sections.push(disclosure(manager, dark, cx));
+    }
+    let mut read_access = vec![
+        preference_switch(manager, "Shelf", READS_SHELF, agent.reads_shelf, dark, cx),
+        preference_switch(
+            manager,
+            "Library",
+            READS_LIBRARY,
+            agent.reads_library,
+            dark,
+            cx,
+        ),
+        preference_switch(
+            manager,
+            "Clipboard History",
+            READS_CLIPBOARD,
+            agent.reads_clipboard,
+            dark,
+            cx,
+        ),
+    ];
+    if agent.reads_clipboard {
+        read_access.push(choice_row(
+            manager,
+            "Clipboard History Range",
+            agent.clipboard_hours,
+            dark,
+            cx,
+        ));
+        read_access.push(
+            value_label(
+                &manager.t("Screenshots aren’t checked for sensitive content."),
+                dark,
+            )
+            .into_any_element(),
+        );
+    }
+    sections.push(section(&manager.t("Read Access"), read_access, dark));
+    sections.push(section(
+        &manager.t("Write Access"),
+        vec![preference_switch(
+            manager,
+            "Allow Agents to Add and Organize Items",
+            MAY_WRITE,
+            agent.may_write,
+            dark,
+            cx,
+        )],
+        dark,
+    ));
+    sections.push(exclusions(manager, dark, cx));
+    sections.push(connection(manager, dark, cx));
+    sections.push(clients(manager, dark, cx));
+    sections.push(activities(manager, dark, cx));
+
+    sections
+}
+
+fn status_row(manager: &ManagementWindow, dark: bool) -> AnyElement {
+    let agent = &manager.agent;
+    let label = if !agent.writable {
+        manager.t("Read-only (cannot add or edit)")
+    } else if !agent.helper_available {
+        manager.t("Unavailable")
+    } else if !agent.enabled {
+        manager.t("Off")
+    } else if agent.status.failed || !agent.status.enabled {
+        manager.t("Couldn’t Start Agent Access")
+    } else if agent.status.connections == 0 {
+        manager.t("Waiting for an Agent")
+    } else {
+        manager
+            .t("%lld Connected")
+            .replace("%lld", &agent.status.connections.to_string())
+    };
+    row(&manager.t("Status"), None, value_label(&label, dark), dark)
+}
+
+fn preference_switch(
+    manager: &ManagementWindow,
+    title: &str,
+    key: &'static str,
+    current: bool,
+    dark: bool,
+    cx: &mut Context<ManagementWindow>,
+) -> AnyElement {
+    row(
+        &manager.t(title),
+        None,
+        switch(key, current)
+            .when(
+                !manager.agent.enabled || !manager.agent.helper_available,
+                |el| el.opacity(0.45).cursor_default(),
+            )
+            .on_click(cx.listener(move |manager, _, _, cx| {
+                if !manager.writable || !manager.agent.helper_available || !manager.agent.enabled {
+                    return;
+                }
+                let value = !Mac::preference_bool(key, current);
+                manager.agent.set_bool(key, value, cx);
+            })),
+        dark,
+    )
+}
+
+fn choice_row(
+    manager: &ManagementWindow,
+    title: &str,
+    value: i64,
+    dark: bool,
+    cx: &mut Context<ManagementWindow>,
+) -> AnyElement {
+    let options = [
+        (1, "1 Hour"),
+        (24, "24 Hours"),
+        (168, "7 Days"),
+        (0, "All History"),
+    ];
+    let selected = options.iter().position(|(hours, _)| *hours == value);
+    let labels = options.map(|(_, label)| manager.t(label));
+    let control = button(
+        "agent-hours",
+        format!("{}   ⌄", labels[selected.unwrap_or(1)]),
+        dark,
+    )
+    .when(
+        !manager.agent.enabled || !manager.agent.helper_available,
+        |el| el.opacity(0.45).cursor_default(),
+    )
+    .on_click(cx.listener(move |m, _, window, cx| {
+        if m.agent.enabled && m.agent.helper_available {
+            m.show_picker(
+                labels.to_vec(),
+                selected,
+                window,
+                cx,
+                move |m, index, cx| {
+                    if !m.agent.enabled || !m.agent.helper_available {
+                        return;
+                    }
+                    let hours = options[index].0;
+                    Mac::set_preference_integer(CLIPBOARD_HOURS, hours);
+                    m.agent.clipboard_hours = hours;
+                    m.agent.send(json!({"action":"apply"}), cx);
+                    cx.notify();
+                },
+            );
+        }
+    }));
+    row(&manager.t(title), None, control, dark)
+}
+
+fn exclusions(
+    manager: &ManagementWindow,
+    dark: bool,
+    cx: &mut Context<ManagementWindow>,
+) -> AnyElement {
+    let mut rows = Vec::new();
+    let add = button("agent-add-app", manager.t("Add App"), dark).on_click(cx.listener(
+        |manager, _, _, cx| {
+            if !manager.writable {
+                return;
+            }
+            let chinese = manager.chinese;
+            cx.spawn(async move |weak, cx| {
+                let picked = Mac::choose_apps(chinese).await;
+                let _ = weak.update(cx, |manager, cx| {
+                    let mut apps: HashSet<_> = manager.agent.excluded_apps.drain(..).collect();
+                    apps.extend(picked);
+                    manager.agent.excluded_apps = apps.into_iter().collect();
+                    manager.agent.excluded_apps.sort();
+                    Mac::set_preference_strings(EXCLUDED_APPS, &manager.agent.excluded_apps);
+                    apply_preferences(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        },
+    ));
+    let expand = |id: &'static str, open: bool| button(id, if open { "⌃" } else { "⌄" }, dark);
+    let show_apps =
+        expand("toggle-apps", manager.agent.show_apps).on_click(cx.listener(|m, _, _, cx| {
+            m.agent.show_apps = !m.agent.show_apps;
+            cx.notify();
+        }));
+    rows.push(row(&manager.t("Excluded Apps"), None, show_apps, dark));
+    if manager.agent.show_apps {
+        rows.push(row("", None, add, dark));
+        for (index, app) in manager.agent.excluded_apps.iter().enumerate() {
+            let app_id = app.clone();
+            let display = app.rsplit('.').next().unwrap_or(app);
+            let remove = button(
+                ElementId::Name(format!("remove-app-{index}").into()),
+                manager.t("Remove"),
+                dark,
+            )
+            .on_click(cx.listener(move |manager, _, _, cx| {
+                if !manager.writable {
+                    return;
+                }
+                manager.agent.excluded_apps.retain(|entry| entry != &app_id);
+                Mac::set_preference_strings(EXCLUDED_APPS, &manager.agent.excluded_apps);
+                apply_preferences(cx);
+                cx.notify();
+            }));
+            rows.push(row(display, Some(app), remove, dark));
+        }
+    }
+    if !manager.collections.is_empty() {
+        let show = expand("toggle-collections", manager.agent.show_collections).on_click(
+            cx.listener(|m, _, _, cx| {
+                m.agent.show_collections = !m.agent.show_collections;
+                cx.notify();
+            }),
+        );
+        rows.push(row(&manager.t("Excluded Collections"), None, show, dark));
+    }
+    if manager.agent.show_collections {
+        for collection in &manager.collections {
+            let id = collection.id.to_string().to_ascii_uppercase();
+            let excluded = manager.agent.excluded_collections.contains(&id);
+            let collection_id = id.clone();
+            let control = switch(
+                ElementId::Name(format!("exclude-collection-{id}").into()),
+                excluded,
+            )
+            .on_click(cx.listener(move |manager, _, _, cx| {
+                if !manager.writable {
+                    return;
+                }
+                manager
+                    .agent
+                    .toggle_excluded_collection(collection_id.clone(), !excluded);
+                apply_preferences(cx);
+                cx.notify();
+            }));
+            rows.push(row(&collection.name, None, control, dark));
+        }
+    }
+    section(&manager.t("Agent Exclusions"), rows, dark)
+}
+
+fn connection(
+    manager: &ManagementWindow,
+    dark: bool,
+    cx: &mut Context<ManagementWindow>,
+) -> AnyElement {
+    let available = manager.agent.helper_available;
+    if !available {
+        return section(
+            &manager.t("Connect via MCP"),
+            vec![value_label(&manager.t("Unavailable"), dark).into_any_element()],
+            dark,
+        );
+    }
+    let mut rows = Vec::new();
+    for (id, label) in [("claude", "Claude Code"), ("codex", "Codex")] {
+        let status = manager.agent.setups.iter().find(|setup| setup.id == id);
+        let state =
+            status.map_or(
+                if !available { "Unavailable" } else { "…" },
+                |setup| match setup.state.as_str() {
+                    "configured" => "Configured",
+                    "moved" => "Update Configuration",
+                    "conflict" => "Different Configuration",
+                    "missingCLI" => "CLI Not Found",
+                    "failed" => "Couldn’t Configure",
+                    _ => "One-Click Setup",
+                },
+            );
+        let setup_id = id.to_owned();
+        let action = button(
+            ElementId::Name(format!("agent-configure-{id}").into()),
+            manager.t(state),
+            dark,
+        )
+        .on_click(cx.listener(move |manager, _, _, cx| {
+            if !manager.writable || !manager.agent.helper_available {
+                return;
+            }
+            let Some(status) = manager.agent.setups.iter().find(|item| item.id == setup_id) else {
+                return;
+            };
+            if !matches!(status.state.as_str(), "moved" | "unconfigured" | "failed") {
+                return;
+            }
+            let update = status.state == "moved";
+            manager.agent.send(
+                json!({"action":"configure", "id":setup_id, "value":update}),
+                cx,
+            );
+        }));
+        let copy_id = id.to_owned();
+        let copy = button(
+            ElementId::Name(format!("agent-copy-{id}").into()),
+            manager.t("Copy"),
+            dark,
+        )
+        .on_click(cx.listener(move |manager, _, _, cx| {
+            if manager.agent.helper_available {
+                manager
+                    .agent
+                    .send(json!({"action":"copy", "id":copy_id}), cx);
+            }
+        }));
+        let can_configure = status.is_some_and(|setup| {
+            matches!(setup.state.as_str(), "moved" | "unconfigured" | "failed")
+        });
+        let action = if can_configure {
+            action.into_any_element()
+        } else {
+            value_label(&manager.t(state), dark).into_any_element()
+        };
+        let notice = if status.is_some_and(|setup| setup.project) {
+            Some(manager.t("A project-specific entry may take precedence."))
+        } else if id == "claude" {
+            Some(manager.t("All Projects for This User"))
+        } else {
+            None
+        };
+        rows.push(row(
+            label,
+            notice.as_deref(),
+            div().flex().gap(px(6.)).child(copy).child(action),
+            dark,
+        ));
+    }
+    let json_copy = button("agent-copy-json", manager.t("Copy"), dark).on_click(cx.listener(
+        |manager, _, _, cx| {
+            if manager.agent.helper_available {
+                manager
+                    .agent
+                    .send(json!({"action":"copy", "id":"json"}), cx);
+            }
+        },
+    ));
+    rows.push(row(
+        &manager.t("Generic MCP Configuration"),
+        None,
+        json_copy,
+        dark,
+    ));
+    let desktop = button("agent-installer", manager.t("Save Installer"), dark).on_click(
+        cx.listener(|manager, _, _, cx| {
+            if manager.agent.helper_available {
+                manager.agent.send(json!({"action":"installer"}), cx);
+            }
+        }),
+    );
+    rows.push(row(
+        "Claude Desktop",
+        Some(&manager.t("Connect Claude Desktop to wdrop over a local MCP connection.")),
+        desktop,
+        dark,
+    ));
+    let previous = Mac::preference_string(bridge::LAST_COPY, "");
+    if available && !previous.is_empty() && previous != manager.agent.status.helper {
+        rows.push(row(
+            &manager.t("Update Configuration"),
+            Some(if manager.chinese {
+                "wdrop 的路径已变更，请重新复制配置或保存安装包。"
+            } else {
+                "wdrop moved. Copy the configuration or save the installer again."
+            }),
+            value_label("", dark),
+            dark,
+        ));
+    }
+    if let Some(notice) = &manager.agent.notice {
+        rows.push(row(&manager.t(notice), None, value_label("", dark), dark));
+    }
+    section(&manager.t("Connect via MCP"), rows, dark)
+}
+
+fn clients(
+    manager: &ManagementWindow,
+    dark: bool,
+    cx: &mut Context<ManagementWindow>,
+) -> AnyElement {
+    let mut rows = Vec::new();
+    if manager.agent.clients.is_empty() && manager.agent.sessions.is_empty() {
+        rows.push(row(
+            &manager.t("No Agents Yet"),
+            None,
+            value_label("", dark),
+            dark,
+        ));
+    }
+    for client in &manager.agent.clients {
+        let key = client.client_key.clone();
+        let allowed = client.decision.as_deref() == Some("allowed");
+        let label = match client.decision.as_deref() {
+            Some("allowed") => "Allowed",
+            Some("denied") => "Denied",
+            _ => "Needs Approval",
+        };
+        let action_key = key.clone();
+        let action_label = if allowed {
+            "Revoke Access"
+        } else if client.decision.as_deref() == Some("denied") {
+            "Restore Access"
+        } else {
+            "Allow"
+        };
+        let action = button(
+            ElementId::Name(format!("agent-decision-{}", rows.len()).into()),
+            manager.t(action_label),
+            dark,
+        )
+        .on_click(cx.listener(move |manager, _, _, cx| {
+            manager.agent.send(
+                json!({"action":"decision", "id":action_key, "value":!allowed}),
+                cx,
+            );
+            manager.agent.send(json!({"action":"refresh"}), cx);
+        }));
+        let age = relative(client.last_call_at, manager.chinese);
+        rows.push(row(
+            &client.display_name,
+            Some(&age),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .child(value_label(&manager.t(label), dark))
+                .child(action),
+            dark,
+        ));
+        if allowed {
+            let open = manager.agent.expanded.contains(&key);
+            let disclosure_key = key.clone();
+            let disclosure_title = if open {
+                manager
+                    .t("Hide %@")
+                    .replace("%@", &manager.t("Permissions"))
+            } else {
+                manager.t("Show More")
+            };
+            let disclosure = button(
+                ElementId::Name(format!("agent-scope-{key}").into()),
+                disclosure_title,
+                dark,
+            )
+            .on_click(cx.listener(move |manager, _, _, cx| {
+                if !manager.agent.expanded.insert(disclosure_key.clone()) {
+                    manager.agent.expanded.remove(&disclosure_key);
+                }
+                cx.notify();
+            }));
+            rows.push(row(
+                &manager
+                    .t("Permissions for %@")
+                    .replace("%@", &client.display_name),
+                None,
+                disclosure,
+                dark,
+            ));
+            if open {
+                for (zone, title, globally_allowed) in [
+                    ("shelf", "Shelf", manager.agent.reads_shelf),
+                    ("library", "Library", manager.agent.reads_library),
+                    (
+                        "clipboard",
+                        "Clipboard History",
+                        manager.agent.reads_clipboard,
+                    ),
+                ] {
+                    let default = zone_scope(client.access.as_ref(), zone);
+                    let value = globally_allowed && default;
+                    let target = key.clone();
+                    let action = switch(
+                        ElementId::Name(format!("client-{}-{zone}", rows.len()).into()),
+                        value,
+                    )
+                    .opacity(if globally_allowed { 1. } else { 0.45 })
+                    .on_click(cx.listener(move |manager, _, _, cx| {
+                        if globally_allowed && manager.writable {
+                            manager.agent.send(
+                                json!({"action":"scope","id":target,"scope":zone,"value":!value}),
+                                cx,
+                            );
+                        }
+                    }));
+                    rows.push(row(&manager.t(title), None, action, dark));
+                }
+                let target = key.clone();
+                let value = manager.agent.may_write
+                    && client.access.as_ref().is_none_or(|scope| scope.may_write);
+                let action = switch(
+                    ElementId::Name(format!("client-{}-write", rows.len()).into()),
+                    value,
+                )
+                .opacity(if manager.agent.may_write { 1. } else { 0.45 })
+                .on_click(cx.listener(move |manager, _, _, cx| {
+                    if manager.agent.may_write && manager.writable {
+                        manager.agent.send(
+                            json!({"action":"scope","id":target,"scope":"write","value":!value}),
+                            cx,
+                        );
+                    }
+                }));
+                rows.push(row(&manager.t("Write Access"), None, action, dark));
+            }
+            let identity = client
+                .signing_identifier
+                .as_deref()
+                .or(client.executable_path.as_deref())
+                .unwrap_or(&client.display_name);
+            rows.push(row(
+                &manager.t("Permissions"),
+                Some(identity),
+                value_label("", dark),
+                dark,
+            ));
+        }
+    }
+    for session in &manager.agent.sessions {
+        let session_id = session.id.clone();
+        let revoke = button(
+            ElementId::Name(format!("agent-session-{}", session.pid).into()),
+            manager.t("Revoke Access"),
+            dark,
+        )
+        .on_click(cx.listener(move |manager, _, _, cx| {
+            manager
+                .agent
+                .send(json!({"action":"revoke","id":session_id}), cx)
+        }));
+        rows.push(row(
+            &session.name,
+            Some(
+                &manager
+                    .t("Current Session · PID %lld")
+                    .replace("%lld", &session.pid.to_string()),
+            ),
+            revoke,
+            dark,
+        ));
+    }
+    section(&manager.t("Agents"), rows, dark)
+}
+
+fn activities(
+    manager: &ManagementWindow,
+    dark: bool,
+    cx: &mut Context<ManagementWindow>,
+) -> AnyElement {
+    let mut rows = Vec::new();
+    if manager.agent.activity.is_empty() {
+        rows.push(row(
+            &manager.t("No Activity Yet"),
+            None,
+            value_label("", dark),
+            dark,
+        ));
+    }
+    for activity in &manager.agent.activity {
+        let name = if activity.name.is_empty() {
+            manager
+                .agent
+                .clients
+                .iter()
+                .find(|client| client.client_key == activity.key)
+                .map_or("", |client| client.display_name.as_str())
+        } else {
+            &activity.name
+        };
+        let title = tool_title(&activity.tool);
+        let detail = format!("{}  {}", name, relative(activity.time, manager.chinese));
+        let outcome = activity_label(&activity.outcome);
+        rows.push(row(
+            &manager.t(title),
+            Some(&detail),
+            value_label(&manager.t(outcome), dark),
+            dark,
+        ));
+        for (index, item) in activity.items.iter().enumerate() {
+            let target = item.id.clone();
+            if let Some(status) = &item.status {
+                rows.push(row("", None, value_label(&manager.t(status), dark), dark));
+            } else if let Some(title) = &item.title {
+                let view = button(
+                    ElementId::Name(format!("agent-activity-item-{}-{index}", activity.id).into()),
+                    title.clone(),
+                    dark,
+                )
+                .on_click(cx.listener(move |manager, _, _, cx| {
+                    manager.agent.send(json!({"action":"view","id":target}), cx)
+                }));
+                rows.push(row("", None, view, dark));
+            }
+        }
+    }
+    if let Some(preview) = &manager.agent.preview {
+        rows.push(row(
+            &preview.title,
+            Some(&preview.source),
+            div()
+                .id(ElementId::Name(
+                    format!("agent-preview-{}", preview.id).into(),
+                ))
+                .max_w(px(300.))
+                .text_size(px(11.))
+                .child(preview.text.clone()),
+            dark,
+        ));
+    }
+    let clear = button("agent-clear-activity", manager.t("Clear Activity"), dark).on_click(
+        cx.listener(|manager, _, _, cx| {
+            manager.agent.send(json!({"action":"clear"}), cx);
+        }),
+    );
+    if !manager.agent.activity.is_empty() {
+        rows.push(row("", None, clear, dark));
+    }
+    section(&manager.t("Recent Agent Activity"), rows, dark)
+}
+
+fn disclosure(
+    manager: &ManagementWindow,
+    dark: bool,
+    cx: &mut Context<ManagementWindow>,
+) -> AnyElement {
+    let accept = button("agent-disclosure-enable", manager.t("Enable"), dark).on_click(
+        cx.listener(|manager, _, _, cx| {
+            manager.agent.disclosure = false;
+            Mac::set_preference_bool(EXPLAINED, true);
+            manager.agent.explained = true;
+            manager.agent.set_bool(ENABLED, true, cx);
+        }),
+    );
+    let cancel = button("agent-disclosure-cancel", manager.t("Cancel"), dark).on_click(
+        cx.listener(|manager, _, _, cx| {
+            manager.agent.disclosure = false;
+            cx.notify();
+        }),
+    );
+    section(&manager.t("Allow Agent Access?"), vec![
+        row(&manager.t("wdrop shares data over a local connection. Agents may send what they read to their model services. By default they can read the Shelf and Library. Sensitive items stay private."),
+            None, div().flex().gap(px(7.)).child(cancel).child(accept), dark),
+    ], dark)
+}
+
+fn value_label(value: &str, dark: bool) -> gpui::Div {
+    div()
+        .text_size(px(12.))
+        .text_color(if dark {
+            gpui::rgb(0xa9a9ae)
+        } else {
+            gpui::rgb(0x68686e)
+        })
+        .child(value.to_owned())
+}
+
+fn zone_scope(scope: Option<&Scope>, zone: &str) -> bool {
+    scope.is_none_or(|scope| scope.read_zones.iter().any(|item| item == zone))
+}
+
+fn relative(timestamp: f64, chinese: bool) -> String {
+    Mac::relative_time(timestamp, chrono::Utc::now().timestamp() as f64, chinese)
+}
+
+fn tool_title(tool: &str) -> &'static str {
+    match tool {
+        "search_items" => "Search Items",
+        "get_item" => "Read Item",
+        "export_item_file" => "Export File",
+        "list_collections" => "List Collections",
+        "add_to_shelf" => "Add to Shelf",
+        "pin_to_library" => "Pin to Library",
+        "add_to_collection" => "Add to Collection",
+        "set_category" => "Set Category",
+        _ => "Agent Tool",
+    }
+}
+
+fn activity_label(outcome: &str) -> &'static str {
+    match outcome {
+        "ok" => "Completed",
+        "approval_required" => "Needs Approval",
+        "access_denied" | "write_not_allowed" | "zone_not_allowed" => "Denied",
+        "not_found" | "file_unavailable" => "Unavailable",
+        "rate_limited" => "Rate Limited",
+        "needs_user" => "Needs Your Input",
+        _ => "Failed",
+    }
+}

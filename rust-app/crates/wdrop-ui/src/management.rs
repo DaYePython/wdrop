@@ -1,0 +1,864 @@
+use super::*;
+use chrono::{DateTime, Utc};
+use gpui::{
+    AnyElement, FontWeight, MouseButton, MouseDownEvent, Window, WindowAppearance, WindowBounds,
+    WindowOptions, div, rgb, rgba, size,
+};
+use std::{collections::HashSet, path::Path};
+use wdrop_persistence::{
+    DatabaseWriter, ItemQuery, ManagementAction, QueryScope, QuerySort, QuerySortField,
+    StorageUsage,
+};
+use wdrop_platform_macos::MenuEntry;
+
+mod agent;
+mod browser;
+mod commands;
+mod controls;
+mod intelligence;
+mod navigation;
+mod preview;
+mod settings;
+#[cfg(feature = "native-smoke")]
+pub(super) mod smoke;
+
+const PAGE_SIZE: u32 = 1_000;
+const SETTINGS_GROUPS: [(&str, &[SettingsPage]); 4] = [
+    (
+        "settings.group.application",
+        &[SettingsPage::General, SettingsPage::Sheet],
+    ),
+    (
+        "settings.group.content",
+        &[
+            SettingsPage::Clipboard,
+            SettingsPage::ShelfAndLibrary,
+            SettingsPage::Storage,
+        ],
+    ),
+    ("settings.group.privacy", &[SettingsPage::Privacy]),
+    (
+        "settings.group.ai",
+        &[
+            SettingsPage::Classification,
+            SettingsPage::Categories,
+            SettingsPage::Models,
+            SettingsPage::AgentAccess,
+        ],
+    ),
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Area {
+    Manage,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Layout {
+    Grid,
+    List,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Section {
+    Library,
+    Collection(uuid::Uuid),
+    Category(String),
+    RecentlyDeleted,
+    Clipboard,
+    Settings(SettingsPage),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Destination {
+    LastViewed,
+    Manage,
+    Settings,
+    General,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum StorageAction {
+    ClearCache,
+    RemoveIdleShelf,
+    EmptyRecentlyDeleted,
+}
+
+enum ConfirmationAction {
+    ClearClipboardHistory(Option<DateTime<Utc>>),
+    EmptyRecentlyDeleted,
+    DeleteItems(Vec<(i64, uuid::Uuid)>),
+    DeleteCollection(uuid::Uuid),
+}
+
+struct Confirmation {
+    title: String,
+    message: String,
+    confirm_title: String,
+    action: ConfirmationAction,
+}
+
+#[derive(Default)]
+struct SidebarCounts {
+    library: u64,
+    recently_deleted: u64,
+    clipboard: u64,
+}
+
+struct Snapshot {
+    facets: ItemFacets,
+    colors: HashMap<uuid::Uuid, String>,
+    rows: Vec<ItemSummary>,
+    total: u64,
+    collections: Vec<CollectionSummary>,
+    categories: Vec<(String, u64)>,
+    counts: SidebarCounts,
+}
+
+pub(super) struct ManagementWindow {
+    database: PathBuf,
+    writable: bool,
+    pub(super) chinese: bool,
+    focus: FocusHandle,
+    search_input: Entity<TextInput>,
+    area: Area,
+    section: Section,
+    last_manage_section: Section,
+    last_settings_page: SettingsPage,
+    query: String,
+    rows: Vec<ItemSummary>,
+    total: u64,
+    collections: Vec<CollectionSummary>,
+    categories: Vec<(String, u64)>,
+    counts: SidebarCounts,
+    selected: HashSet<i64>,
+    layout: Layout,
+    sort: QuerySort,
+    limit: u32,
+    loading: bool,
+    error: Option<String>,
+    generation: u64,
+    row_task: Option<Task<()>>,
+    scroll: ScrollHandle,
+    shows_inspector: bool,
+    intelligence: intelligence::Intelligence,
+    agent: agent::Agent,
+    storage_usage: Option<StorageUsage>,
+    storage_error: Option<String>,
+    storage_task: Option<Task<()>>,
+    storage_busy: bool,
+    confirmation: Option<Confirmation>,
+    shortcut_recording: Option<usize>,
+    shortcuts: [String; 3],
+    pub(super) login_error: Option<String>,
+    anchor: Option<i64>,
+    sidebar_focus: FocusHandle,
+    browser: browser::Browser,
+    browse: Browse,
+    facets: ItemFacets,
+    filter_date: DateTime<chrono::Local>,
+    collection_colors: HashMap<uuid::Uuid, String>,
+    categories_expanded: bool,
+    observation: Option<Task<()>>,
+    mutation_busy: bool,
+    notice: Option<String>,
+    notice_task: Option<Task<()>>,
+    export_task: Option<Task<()>>,
+    preview_generation: u64,
+    scroll_top: bool,
+    shortcut_feedback: Option<String>,
+}
+
+impl ManagementWindow {
+    fn new(
+        database: PathBuf,
+        writable: bool,
+        chinese: bool,
+        destination: Destination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let search_input = cx.new(|cx| TextInput::new(cx, localized("Search", chinese, false)));
+        cx.subscribe(
+            &search_input,
+            |this: &mut Self, _, event: &TextChanged, cx| {
+                if this.query != event.text {
+                    this.query.clone_from(&event.text);
+                    this.limit = PAGE_SIZE;
+                    this.scroll_top = true;
+                    this.refresh(cx);
+                }
+            },
+        )
+        .detach();
+
+        let mut manager = Self {
+            database,
+            writable,
+            chinese,
+            focus,
+            search_input,
+            area: Area::Manage,
+            section: Section::Library,
+            last_manage_section: Section::Library,
+            last_settings_page: SettingsPage::General,
+            query: String::new(),
+            rows: Vec::new(),
+            total: 0,
+            collections: Vec::new(),
+            categories: Vec::new(),
+            counts: SidebarCounts::default(),
+            selected: HashSet::new(),
+            layout: Layout::load(false),
+            sort: QuerySort {
+                field: QuerySortField::Date,
+                ascending: false,
+            },
+            limit: PAGE_SIZE,
+            loading: true,
+            error: None,
+            generation: 0,
+            row_task: None,
+            scroll: ScrollHandle::new(),
+            shows_inspector: Mac::preference_bool("management.showsInspector", false),
+            intelligence: intelligence::Intelligence::default(),
+            agent: agent::Agent::default(),
+            storage_usage: None,
+            storage_error: None,
+            storage_task: None,
+            storage_busy: false,
+            confirmation: None,
+            shortcut_recording: None,
+            shortcuts: Self::shortcut_labels(cx),
+            login_error: None,
+            anchor: None,
+            sidebar_focus: cx.focus_handle(),
+            browser: browser::Browser::default(),
+            browse: Browse::new(Scope::Library),
+            facets: ItemFacets::default(),
+            filter_date: chrono::Local::now(),
+            collection_colors: HashMap::new(),
+            categories_expanded: Mac::preference_bool("management.categoriesExpanded", true),
+            observation: None,
+            mutation_busy: false,
+            notice: None,
+            notice_task: None,
+            export_task: None,
+            preview_generation: 0,
+            scroll_top: true,
+            shortcut_feedback: None,
+        };
+        if let Some(previous) = cx
+            .try_global::<LastLocation>()
+            .filter(|last| last.database == manager.database)
+            .cloned()
+        {
+            manager.last_manage_section = previous.content;
+            manager.last_settings_page = previous.settings;
+            manager.section = manager.last_manage_section.clone();
+            manager.layout = Layout::load(manager.section == Section::Clipboard);
+            manager.browse = previous.browse;
+            manager.sort = previous.sort;
+            manager.filter_date = previous.filter_date;
+            manager.query = previous.query;
+            manager
+                .search_input
+                .update(cx, |input, cx| input.set_text(&manager.query, cx));
+            manager.limit = previous.limit;
+            if previous.area == Area::Settings && destination == Destination::LastViewed {
+                manager.set_area(Area::Settings, cx);
+            }
+        }
+        manager.open_destination(destination, cx);
+        manager.refresh(cx);
+        manager.observe_changes(cx);
+        window.focus(&manager.focus);
+        cx.observe_window_activation(window, |manager, window, cx| {
+            if !window.is_window_active() {
+                manager.shortcut_recording = None;
+            } else {
+                manager.shortcuts = Self::shortcut_labels(cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        if let Some(handle) = cx.try_global::<Runtime>().map(|runtime| runtime.0)
+            && let Ok(sheet) = handle.update(cx, |_, _, cx| cx.entity())
+        {
+            cx.observe(&sheet, |m, _, cx| {
+                if m.section == Section::Settings(SettingsPage::Clipboard) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        cx.on_release(|m, cx| {
+            cx.set_global(LastLocation {
+                database: m.database.clone(),
+                area: m.area,
+                content: m.last_manage_section.clone(),
+                settings: m.last_settings_page,
+                query: m.query.clone(),
+                browse: m.browse.clone(),
+                sort: m.sort,
+                limit: m.limit,
+                filter_date: m.filter_date,
+            });
+        })
+        .detach();
+        manager
+    }
+}
+
+#[derive(Clone)]
+struct LastLocation {
+    database: PathBuf,
+    area: Area,
+    content: Section,
+    settings: SettingsPage,
+    browse: Browse,
+    query: String,
+    sort: QuerySort,
+    limit: u32,
+    filter_date: DateTime<chrono::Local>,
+}
+impl Global for LastLocation {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SettingsPage {
+    General,
+    Sheet,
+    Clipboard,
+    ShelfAndLibrary,
+    Storage,
+    Privacy,
+    Classification,
+    Categories,
+    Models,
+    AgentAccess,
+}
+
+impl SettingsPage {
+    pub(super) fn title(self, chinese: bool) -> String {
+        let key = match self {
+            Self::General => "General",
+            Self::Sheet => "Sheet",
+            Self::Clipboard => "Clipboard",
+            Self::ShelfAndLibrary => "Shelf & Library",
+            Self::Storage => "sidebar.storage",
+            Self::Privacy => "Privacy & Permissions",
+            Self::Classification => "Smart Categories",
+            Self::Categories => "settings.page.categories",
+            Self::Models => "Models",
+            Self::AgentAccess => "Agent Access",
+        };
+        localized(key, chinese, false).to_owned()
+    }
+
+    pub(super) fn summary(self, chinese: bool) -> String {
+        let key = match self {
+            Self::General => "Startup, the menu bar icon and updates.",
+            Self::Sheet => "Shortcuts, how the Sheet opens and when it closes.",
+            Self::Clipboard => "What gets recorded and how long it's kept.",
+            Self::ShelfAndLibrary => "Cleanup rules for the Shelf and how the Library keeps items.",
+            Self::Storage => "The space wdrop uses on this Mac.",
+            Self::Privacy => {
+                "Permissions, sensitive content and when wdrop connects to the internet."
+            }
+            Self::Classification => "Let a decision model sort new items into categories.",
+            Self::Categories => "The categories items can be sorted into.",
+            Self::Models => "The services behind Smart Categories and Suggest Categories.",
+            Self::AgentAccess => "Let AI agents on this Mac read and organize your items over MCP.",
+        };
+        localized(key, chinese, false).to_owned()
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::General => "gearshape",
+            Self::Sheet => "menubar.dock.rectangle",
+            Self::Clipboard => "doc.on.clipboard",
+            Self::ShelfAndLibrary => "tray.full",
+            Self::Storage => "internaldrive",
+            Self::Privacy => "hand.raised",
+            Self::Classification => "sparkles",
+            Self::Categories => "list.bullet.rectangle",
+            Self::Models => "cpu",
+            Self::AgentAccess => "app.connected.to.app.below.fill",
+        }
+    }
+}
+
+impl Layout {
+    fn key(clipboard: bool) -> &'static str {
+        if clipboard {
+            "management.clipboardLayout"
+        } else {
+            "management.libraryLayout"
+        }
+    }
+
+    fn load(clipboard: bool) -> Self {
+        match Mac::preference_string(Self::key(clipboard), "").as_str() {
+            "grid" => Self::Grid,
+            "list" => Self::List,
+            _ if clipboard => Self::List,
+            _ => Self::Grid,
+        }
+    }
+}
+
+impl ManagementWindow {
+    fn open_destination(&mut self, destination: Destination, cx: &mut Context<Self>) {
+        match destination {
+            Destination::LastViewed => {}
+            Destination::Manage => self.set_section(self.last_manage_section.clone(), cx),
+            Destination::Settings => self.settings_page(self.last_settings_page, cx),
+            Destination::General => self.settings_page(SettingsPage::General, cx),
+        }
+    }
+
+    fn set_area(&mut self, area: Area, cx: &mut Context<Self>) {
+        self.open_destination(
+            match area {
+                Area::Manage => Destination::Manage,
+                Area::Settings => Destination::Settings,
+            },
+            cx,
+        );
+    }
+
+    fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.section == section || self.confirmation.is_some() {
+            return;
+        }
+        self.shortcut_recording = None;
+        self.shortcut_feedback = None;
+        self.notice = None;
+        let previous_area = self.area;
+        self.section = section.clone();
+        if let Section::Settings(page) = section {
+            self.area = Area::Settings;
+            self.last_settings_page = page;
+            match page {
+                SettingsPage::Classification | SettingsPage::Categories | SettingsPage::Models => {
+                    self.intelligence.apply(&self.database, self.writable, cx);
+                }
+                SettingsPage::AgentAccess => self.agent.refresh(&self.database, self.writable, cx),
+                SettingsPage::Storage | SettingsPage::Clipboard => self.refresh_storage(cx),
+                SettingsPage::Sheet => self.shortcuts = Self::shortcut_labels(cx),
+                _ => {}
+            }
+        } else {
+            self.area = Area::Manage;
+            if section != self.last_manage_section {
+                self.layout = Layout::load(section == Section::Clipboard);
+                self.browse = Browse::new(match &section {
+                    Section::Clipboard => Scope::Clipboard,
+                    Section::Collection(id) => Scope::Collection(*id),
+                    Section::RecentlyDeleted => Scope::RecentlyDeleted,
+                    _ => Scope::Library,
+                });
+                self.last_manage_section = section;
+                self.selected.clear();
+                self.anchor = None;
+                self.rows.clear();
+                self.total = 0;
+                self.query.clear();
+                self.search_input
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.limit = PAGE_SIZE;
+                self.scroll_top = true;
+            }
+            self.refresh(cx);
+        }
+        if previous_area != self.area {
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        self.reveal_sidebar();
+        cx.notify();
+    }
+
+    pub(super) fn settings_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.set_section(Section::Settings(page), cx);
+    }
+
+    fn t(&self, key: &str) -> String {
+        localized(key, self.chinese, false).to_owned()
+    }
+
+    fn current_query(&self) -> ItemQuery {
+        let mut query = self.browse.query(&self.query, self.filter_date);
+        query.limit = self.limit;
+        query.sort = Some(self.sort);
+        if let Section::Category(key) = &self.last_manage_section {
+            query.filter.category = Some(key.clone());
+        }
+        intelligence::add_category_matches(&mut query);
+        query
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let database = self.database.clone();
+        let query = self.current_query();
+        self.loading = true;
+        self.error = None;
+        self.row_task = Some(cx.spawn(async move |weak, cx| {
+            let result = cx
+                .background_spawn(async move { read_snapshot(&database, &query) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.loading = false;
+                match result {
+                    Ok(snapshot) => {
+                        this.collections = snapshot.collections;
+                        this.collection_colors = snapshot.colors;
+                        this.facets = snapshot.facets;
+                        this.categories = snapshot.categories;
+                        this.counts = snapshot.counts;
+                        if let Section::Collection(id) = this.last_manage_section
+                            && !this.collections.iter().any(|c| c.id == id)
+                        {
+                            if this.area == Area::Manage {
+                                this.set_section(Section::Library, cx);
+                                return;
+                            }
+                            this.last_manage_section = Section::Library;
+                            this.browse = Browse::new(Scope::Library);
+                            this.query.clear();
+                            this.search_input
+                                .update(cx, |input, cx| input.set_text("", cx));
+                            this.limit = PAGE_SIZE;
+                        }
+                        let old: HashSet<_> = this
+                            .rows
+                            .iter()
+                            .filter(|row| this.selected.contains(&row.row_id))
+                            .map(|row| (row.row_id, row.id))
+                            .collect();
+                        this.rows = snapshot.rows;
+                        this.total = snapshot.total;
+                        this.selected = this
+                            .rows
+                            .iter()
+                            .filter(|row| old.contains(&(row.row_id, row.id)))
+                            .map(|row| row.row_id)
+                            .collect();
+                    }
+                    Err(error) => {
+                        this.error = Some(error.to_string());
+                        this.selected.clear();
+                        this.rows.clear();
+                        this.total = 0;
+                    }
+                }
+                let scroll_top = std::mem::take(&mut this.scroll_top);
+                this.reset_browser(scroll_top, cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn observe_changes(&mut self, cx: &mut Context<Self>) {
+        let path = self.database.clone();
+        self.observation = Some(loading::observe_changes(path, cx, |this, cx| {
+            this.refresh(cx);
+            if matches!(
+                this.section,
+                Section::Settings(SettingsPage::Storage | SettingsPage::Clipboard)
+            ) {
+                this.refresh_storage(cx);
+            }
+        }));
+    }
+
+    fn select(&mut self, row_id: i64, command: bool, shift: bool, cx: &mut Context<Self>) {
+        if command {
+            if !self.selected.insert(row_id) {
+                self.selected.remove(&row_id);
+            }
+            self.anchor = Some(row_id);
+        } else if shift
+            && let Some(anchor) = self.anchor
+            && let Some(a) = self.rows.iter().position(|row| row.row_id == anchor)
+            && let Some(b) = self.rows.iter().position(|row| row.row_id == row_id)
+        {
+            self.selected
+                .extend(self.rows[a.min(b)..=a.max(b)].iter().map(|row| row.row_id));
+        } else {
+            self.selected = HashSet::from([row_id]);
+            self.anchor = Some(row_id);
+        }
+        cx.notify();
+    }
+
+    fn show_more(&mut self, cx: &mut Context<Self>) {
+        self.limit = self.limit.saturating_add(PAGE_SIZE);
+        self.refresh(cx);
+    }
+
+    fn sort_by(&mut self, field: QuerySortField, cx: &mut Context<Self>) {
+        let ascending = if self.sort.field == field {
+            !self.sort.ascending
+        } else {
+            field != QuerySortField::Date
+        };
+        self.sort = QuerySort { field, ascending };
+        self.restart_query(cx);
+    }
+
+    fn restart_query(&mut self, cx: &mut Context<Self>) {
+        self.limit = PAGE_SIZE;
+        self.scroll_top = true;
+        self.refresh(cx);
+    }
+}
+
+fn read_snapshot(
+    database: &Path,
+    query: &ItemQuery,
+) -> Result<Snapshot, wdrop_persistence::PersistenceError> {
+    let reader = loading::reader(database)?;
+    let page = reader.query_items(query)?;
+    let library = ItemQuery::new(QueryScope::Zone(Zone::Library), "", 0);
+    let counts = SidebarCounts {
+        library: reader.query_items(&library)?.total_count,
+        recently_deleted: reader
+            .query_items(&ItemQuery::new(QueryScope::RecentlyDeleted, "", 0))?
+            .total_count,
+        clipboard: reader
+            .query_items(&ItemQuery::new(QueryScope::Zone(Zone::Clipboard), "", 0))?
+            .total_count,
+    };
+    Ok(Snapshot {
+        rows: page.rows,
+        total: page.total_count,
+        collections: reader.collections()?,
+        colors: reader.collection_colors()?,
+        categories: reader.facets(&library)?.categories,
+        facets: reader.facets(query)?,
+        counts,
+    })
+}
+
+pub(crate) fn symbol(name: &'static str, color: u32, edge: f32) -> gpui::Div {
+    use std::{cell::RefCell, sync::Arc};
+    type Symbols = HashMap<(&'static str, u32), Option<Arc<gpui::RenderImage>>>;
+    thread_local! { static CACHE: RefCell<Symbols> = RefCell::default(); }
+    let image = CACHE.with_borrow_mut(|cache| {
+        cache
+            .entry((name, color))
+            .or_insert_with(|| {
+                Mac::symbol(name, color)
+                    .and_then(|data| card_media::decode(data, 56))
+                    .map(|(image, _)| image)
+            })
+            .clone()
+    });
+    div()
+        .size(px(edge))
+        .flex_shrink_0()
+        .when_some(image, |el, image| {
+            el.child(
+                gpui::img(image)
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+        })
+}
+
+impl Render for ManagementWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let content = match self.section {
+            Section::Settings(page) => div()
+                .size_full()
+                .pt(px(36.))
+                .bg(rgb(if dark { 0x1d1d1d } else { 0xf5f5f5 }))
+                .child(super::management_settings::render(self, page, dark, cx))
+                .into_any_element(),
+            _ => div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(self.toolbar(dark, cx))
+                .when(self.browse.filtered(), |body| {
+                    body.child(self.active_filters(cx))
+                })
+                .child(self.browser_content(dark, cx))
+                .when(!self.selected.is_empty(), |body| {
+                    body.child(self.selection_bar(dark, cx))
+                })
+                .child(self.status_bar(dark, cx))
+                .into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .relative()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .text_size(px(13.))
+            .text_color(primary_text_color(dark))
+            .bg(rgb(if dark { 0x242426 } else { 0xffffff }))
+            .child(self.sidebar(dark, cx))
+            .child(div().flex_1().min_w_0().h_full().child(content))
+            .when_some(self.notice.clone(), |el, notice| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(px(42.))
+                        .left(px(240.))
+                        .right(px(10.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w_full()
+                                .rounded(px(12.))
+                                .shadow_lg()
+                                .px(px(15.))
+                                .py(px(9.))
+                                .bg(rgb(if dark { 0x414144 } else { 0xf0f0f2 }))
+                                .child(notice),
+                        ),
+                )
+            })
+            .when(self.confirmation.is_some(), |root| {
+                root.child(self.confirmation_overlay(dark, cx))
+            })
+    }
+}
+
+pub(super) fn open_or_focus(
+    database: PathBuf,
+    writable: bool,
+    chinese: bool,
+    destination: Destination,
+    app: &mut App,
+) {
+    if let Some(handle) = app
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<ManagementWindow>())
+    {
+        let _ = handle.update(app, |manager, window, cx| {
+            manager.open_destination(destination, cx);
+            manager.refresh(cx);
+            Mac::present_manager(window);
+        });
+        return;
+    }
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(size(px(1_040.), px(680.)), app)),
+        window_min_size: Some(size(px(760.), px(480.))),
+        // AppKit may synchronously resign the Sheet during creation. Present only
+        // after GPUI finishes the key event and the Sheet's queued dismissal.
+        focus: false,
+        show: false,
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("wdrop-dev".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(12.), px(13.))),
+        }),
+        ..Default::default()
+    };
+    if let Err(error) = app.open_window(options, move |window, cx| {
+        Mac::remember_management_frame(window);
+        Mac::present_manager(window);
+        cx.new(|cx| {
+            cx.on_release(|_, _| Mac::dismiss_manager()).detach();
+            ManagementWindow::new(database, writable, chinese, destination, window, cx)
+        })
+    }) {
+        eprintln!("Could not open the management window: {error}");
+    }
+}
+
+pub(crate) fn start_services(database: &Path, writable: bool, cx: &mut App) {
+    if writable {
+        agent::start(database, cx);
+        intelligence::service(database.to_owned(), cx);
+    }
+}
+
+impl SheetWindow {
+    pub(super) fn open_manager(
+        &mut self,
+        destination: Destination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hide(window, cx);
+        let database = self.database.clone();
+        let writable = self.writable;
+        let chinese = self.chinese;
+        cx.spawn(async move |_, app| {
+            let _ =
+                app.update(move |app| open_or_focus(database, writable, chinese, destination, app));
+        })
+        .detach();
+    }
+
+    pub(super) fn more_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use wdrop_platform_macos::StatusAction;
+        let mut entries = vec![];
+        if self.writable && Mac::clipboard_preferences().records_clipboard {
+            if self.paused {
+                let label = if self.pending_save_failure() {
+                    "Retry Saving"
+                } else {
+                    "Resume Recording"
+                };
+                entries.push(MenuEntry::Item(
+                    self.t(label).into(),
+                    StatusAction::Resume,
+                    false,
+                ));
+            } else {
+                for (label, seconds) in [
+                    ("Pause for 5 Minutes", Some(300)),
+                    ("Pause for 1 Hour", Some(3600)),
+                    ("Pause Until Resumed", None),
+                ] {
+                    entries.push(MenuEntry::Item(
+                        self.t(label).into(),
+                        StatusAction::Pause(seconds.map(std::time::Duration::from_secs)),
+                        false,
+                    ));
+                }
+            }
+            entries.push(MenuEntry::Separator);
+        }
+        entries.push(MenuEntry::Item(
+            self.t("Manager & Settings").into(),
+            StatusAction::OpenManagement,
+            false,
+        ));
+        cx.spawn_in(window, async move |weak, cx| {
+            if let Some(action) = Mac::popup(entries).await {
+                let _ = weak.update_in(cx, |sheet, window, cx| match action {
+                    StatusAction::OpenManagement => {
+                        sheet.open_manager(Destination::LastViewed, window, cx)
+                    }
+                    StatusAction::Pause(duration) => sheet.pause(duration, cx),
+                    StatusAction::Resume => sheet.resume(cx),
+                    _ => {}
+                });
+            }
+        })
+        .detach();
+    }
+}

@@ -9,6 +9,11 @@ if [[ ! -x "$app/Contents/MacOS/wdrop" ]]; then
     exit 1
 fi
 codesign --verify --deep --strict "$app"
+for helper in wdrop-agent wdrop-mcp; do
+    test -x "$app/Contents/MacOS/$helper"
+    codesign --verify --strict "$app/Contents/MacOS/$helper"
+done
+test -s "$app/Contents/Resources/AppIcon.icns"
 test_dir="$(mktemp -d "${TMPDIR:-/tmp}/wdrop-bundle-test.XXXXXX")"
 trap 'rm -rf "$test_dir"' EXIT
 xcrun swiftc Scripts/RegressionTests/RustBundleWindow.swift -o "$test_dir/check-window"
@@ -37,13 +42,15 @@ if info.get('CFBundleIdentifier') != 'com.yepyeel.wdrop.rust.dev' or not info.ge
 def verify(mode, connection, version, digest):
     ignored = root / 'ignored'
     env = os.environ.copy()
-    env['WDROP_DATA_DIRECTORY'] = str(store if mode == 'environment' else ignored)
+    env['WDROP_DATA_DIRECTORY'] = str(ignored if mode == 'argument' else store)
+    target = mode if mode in ('management', 'settings') else 'sheet'
+    env['WDROP_OPEN_WINDOW'] = target
     args = [str(app / 'Contents/MacOS/wdrop')]
     if mode == 'argument':
         args.append(str(store))
     process = subprocess.Popen(args, env=env)
     try:
-        subprocess.run([str(root / 'check-window'), str(process.pid)], check=True, timeout=10)
+        subprocess.run([str(root / 'check-window'), str(process.pid), target], check=True, timeout=10)
         # Allow at least two active polling intervals and the initial cleanup to run.
         time.sleep(1.3)
         records = subprocess.check_output(
@@ -75,6 +82,6 @@ with closing(sqlite3.connect(database)) as connection:
     connection.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
     digest = hashlib.sha256(database.read_bytes()).digest()
     version = connection.execute('PRAGMA data_version').fetchone()
-    for mode in ['argument', 'environment']:
+    for mode in ['argument', 'environment', 'management', 'settings']:
         verify(mode, connection, version, digest)
 PY

@@ -1,7 +1,8 @@
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Context, Entity, FocusHandle, KeyDownEvent, ScrollHandle, Task,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size,
+    App, Application, Bounds, Context, Entity, FocusHandle, Global, KeyDownEvent, ScrollHandle,
+    Task, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px,
+    size,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,6 +14,8 @@ mod actions;
 mod card_media;
 mod cards;
 mod loading;
+mod management;
+mod management_settings;
 mod menus;
 #[cfg(feature = "native-smoke")]
 pub mod native_smoke;
@@ -29,6 +32,9 @@ use sheet_state::{Browse, CardLayout, Choice, Scope, Selection};
 use text_input::{TextChanged, TextInput, TextNavigation};
 use theme::*;
 include!(concat!(env!("OUT_DIR"), "/strings.rs"));
+
+struct Runtime(gpui::WindowHandle<SheetWindow>);
+impl Global for Runtime {}
 
 fn prepare_store(
     explicit_root: Option<PathBuf>,
@@ -65,7 +71,16 @@ pub fn run() {
             .find_map(|handle| handle.downcast::<SheetWindow>())
         {
             let _ = panel.update(cx, |sheet, window, cx| {
-                sheet.show(Mac::opening_sheet_tab(), window, cx)
+                if !sheet.shown
+                    && sheet
+                        .status
+                        .as_ref()
+                        .is_some_and(|status| !status.is_visible())
+                {
+                    sheet.open_manager(management::Destination::General, window, cx);
+                } else {
+                    sheet.show(Mac::opening_sheet_tab(), window, cx);
+                }
             });
         }
     });
@@ -79,7 +94,19 @@ pub fn run() {
             cx,
         );
         match panel {
-            Some(handle) => services::start(handle, writable, cx),
+            Some(handle) => {
+                services::start(handle, writable, cx);
+                let destination = match std::env::var("WDROP_OPEN_WINDOW").as_deref() {
+                    Ok("management") => Some(management::Destination::Manage),
+                    Ok("settings") => Some(management::Destination::Settings),
+                    _ => None,
+                };
+                if let Some(destination) = destination {
+                    let _ = handle.update(cx, |sheet, window, cx| {
+                        sheet.open_manager(destination, window, cx)
+                    });
+                }
+            }
             None => cx.quit(),
         }
     });
@@ -169,6 +196,7 @@ struct SheetWindow {
     status: Option<wdrop_platform_macos::StatusItem>,
     writable: bool,
     monitor: Option<wdrop_platform_macos::ClipboardMonitor>,
+    recorder: services::Recorder,
     capture_task: Option<Task<()>>,
     maintenance_task: Option<Task<()>>,
     paused: bool,
@@ -251,6 +279,7 @@ impl SheetWindow {
             status: None,
             writable: false,
             monitor: None,
+            recorder: services::Recorder::default(),
             capture_task: None,
             maintenance_task: None,
             paused: false,
@@ -381,6 +410,7 @@ impl SheetWindow {
             return;
         } else if mods.platform && !mods.shift {
             match key {
+                "," => self.open_manager(management::Destination::Settings, window, cx),
                 "f" => self.focus_search(window, cx),
                 "c" if !focused || !self.search_input.read(cx).has_selection() => {
                     self.export_selection(None, false, false, window, cx)

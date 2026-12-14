@@ -1,0 +1,254 @@
+use super::{Context, ManagementAction, ManagementWindow};
+
+pub(super) use crate::management_settings::controls::{button, row, section, switch};
+
+impl ManagementWindow {
+    pub(crate) fn settings_database(&self) -> &std::path::Path {
+        &self.database
+    }
+
+    pub(crate) fn reload_usage(&mut self, cx: &mut Context<Self>) {
+        self.refresh_storage(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn restore_storage_item(
+        &mut self,
+        row_id: i64,
+        id: uuid::Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.storage_busy && self.confirmation.is_none() {
+            self.manage(vec![(row_id, id)], ManagementAction::Restore, cx);
+        }
+    }
+
+    pub(crate) fn accessibility_settings(&mut self, cx: &mut Context<Self>) {
+        if !super::Mac::open_accessibility_settings() {
+            self.show_notice(self.t_value("Couldn't change this setting. Try again."), cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Destination, ManagementWindow};
+    use gpui::{
+        Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px,
+        size,
+    };
+    use wdrop_persistence::{DatabaseReader, DatabaseWriter, ItemQuery, QueryScope};
+
+    fn click(cx: &mut VisualTestContext, name: &'static str) {
+        let bounds = cx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("Missing {name}"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn settings_routes_scroll_and_preview(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        let writer = DatabaseWriter::open(&database).unwrap();
+        let item = writer.add_text("Storage preview fixture", None).unwrap();
+        writer.mark_deleted(&[item]).unwrap();
+        let reader = DatabaseReader::open(&database).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(database, true, false, Destination::Settings, window, cx)
+        });
+        cx.simulate_resize(size(px(1040.), px(680.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("check-for-updates").is_some());
+        assert_eq!(
+            cx.debug_bounds("settings-form").unwrap().size.width,
+            px(600.)
+        );
+        click(cx, "nav-Settings(Sheet)");
+        for (index, selector) in [
+            "record-shortcut-0",
+            "record-shortcut-1",
+            "record-shortcut-2",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            click(cx, selector);
+            assert!(view.read_with(cx, |manager, _| manager.shortcut_is_recording(index)));
+            cx.simulate_keystrokes("escape");
+            assert!(!view.read_with(cx, |manager, _| manager.shortcut_is_recording(index)));
+        }
+        assert_eq!(
+            cx.debug_bounds("large").unwrap().size,
+            size(px(52.), px(67.))
+        );
+        click(cx, "nav-Settings(Clipboard)");
+        cx.simulate_resize(size(px(760.), px(480.)));
+        cx.run_until_parked();
+        let title = cx.debug_bounds("settings-title").unwrap();
+        let history = cx.debug_bounds("clear-history").unwrap();
+        assert!(history.bottom() > px(480.));
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(420.), px(275.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-600.))),
+            ..Default::default()
+        });
+        assert!(cx.debug_bounds("clear-history").unwrap().bottom() <= px(480.));
+        assert!(cx.debug_bounds("settings-title").unwrap().top() < title.top());
+        click(cx, "nav-Settings(Privacy)");
+        assert_eq!(
+            cx.debug_bounds("settings-title").unwrap().top(),
+            title.top()
+        );
+        assert!(cx.debug_bounds("add-ignored-app").is_some());
+        click(cx, "nav-Settings(Clipboard)");
+        assert_eq!(
+            cx.debug_bounds("clear-history").unwrap().top(),
+            history.top()
+        );
+        cx.simulate_resize(size(px(1040.), px(900.)));
+        cx.run_until_parked();
+        click(cx, "nav-Settings(ShelfAndLibrary)");
+        click(cx, "show-storage");
+        click(cx, "cleanup-rules");
+        assert!(cx.debug_bounds("reset-cut").is_some());
+        click(cx, "show-storage");
+        let before = cx.windows().len();
+        click(cx, "restore-storage-0");
+        assert_eq!(cx.windows().len(), before);
+        assert_eq!(reader.recent_items("library", 10).unwrap()[0].row_id, item);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        click(cx, "largest-item-0");
+        assert_eq!(cx.windows().len(), before + 1);
+    }
+
+    #[gpui::test]
+    fn cleanup_preserves_active_items_and_waits_for_confirmation(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        let writer = DatabaseWriter::open(&database).unwrap();
+        writer.add_text("Keep this note", None).unwrap();
+        let deleted = writer.add_text("Discarded note", None).unwrap();
+        writer.mark_deleted(&[deleted]).unwrap();
+        let idle = writer.add_text("Idle item", None).unwrap();
+        let active = writer.add_text("Active item", None).unwrap();
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute(
+            "UPDATE item SET zone = 'shelf' WHERE rowID IN (?, ?)",
+            [idle, active],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE item SET lastUsedAt = '2000-01-01 00:00:00.000' WHERE rowID = ?",
+            [idle],
+        )
+        .unwrap();
+        let thumbnails = directory.path().join("thumbnails");
+        std::fs::create_dir_all(&thumbnails).unwrap();
+        let thumbnail = thumbnails.join("cached.png");
+        std::fs::write(&thumbnail, vec![1; 8192]).unwrap();
+        let reader = DatabaseReader::open(&database).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(database, true, false, Destination::Settings, window, cx)
+        });
+        cx.simulate_resize(size(px(1040.), px(900.)));
+        cx.run_until_parked();
+        click(cx, "nav-Settings(Storage)");
+        click(cx, "Cache");
+        assert!(!thumbnail.exists());
+        click(cx, "Idle Shelf Items");
+        let shelf = reader.recent_items("shelf", 10).unwrap();
+        assert_eq!(shelf.len(), 1);
+        assert_eq!(shelf[0].row_id, active);
+        click(cx, "Recently Deleted");
+        assert!(view.read_with(cx, |manager, _| manager.confirmation.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |manager, _| manager.confirmation.is_none()));
+        let trash = ItemQuery::new(QueryScope::RecentlyDeleted, "", 10);
+        assert_eq!(reader.query_items(&trash).unwrap().rows[0].row_id, deleted);
+        click(cx, "Recently Deleted");
+        assert!(view.read_with(cx, |manager, _| manager.confirmation.is_some()));
+        view.update(cx, |manager, cx| manager.resolve_confirmation(true, cx));
+        cx.run_until_parked();
+        assert_eq!(reader.query_items(&trash).unwrap().total_count, 0);
+        assert!(cx.debug_bounds("nothing-to-clean").is_some());
+        assert_eq!(
+            reader.recent_items("library", 10).unwrap()[0].title,
+            "Keep this note"
+        );
+    }
+
+    #[cfg(feature = "native-smoke")]
+    #[gpui::test]
+    fn sheet_clipboard_shelf_and_privacy_preferences(cx: &mut TestAppContext) {
+        use super::super::Mac;
+        use wdrop_domain::{DEFAULT_IGNORED_APPS, PreferenceKey as Pref, SheetCardSize};
+
+        struct SmokePreferences;
+        impl Drop for SmokePreferences {
+            fn drop(&mut self) {
+                Mac::clear_smoke_preferences();
+            }
+        }
+        Mac::isolate_smoke_preferences();
+        let _preferences = SmokePreferences;
+        Mac::set_preference_bool(Pref::HAS_EXPLAINED_CUT, true);
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        DatabaseWriter::open(&database).unwrap();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(database, true, true, Destination::Settings, window, cx)
+        });
+        cx.simulate_resize(size(px(1040.), px(1080.)));
+        cx.run_until_parked();
+        click(cx, "nav-Settings(Sheet)");
+        click(cx, "lastUsed");
+        assert_eq!(
+            Mac::preference_string(Pref::SHEET_DEFAULT_TAB, ""),
+            "lastUsed"
+        );
+        click(cx, "large");
+        assert_eq!(Mac::sheet_card_size(), SheetCardSize::Large);
+        click(cx, Pref::SHEET_HIDES_AFTER_DRAG);
+        assert!(!Mac::preference_bool(Pref::SHEET_HIDES_AFTER_DRAG, true));
+        click(cx, "nav-Settings(Clipboard)");
+        click(cx, Pref::CLIPBOARD_RECORDS_AUTO_GENERATED);
+        assert!(Mac::clipboard_preferences().clipboard_records_auto_generated);
+        click(cx, "nav-Settings(ShelfAndLibrary)");
+        click(cx, "reset-cut");
+        assert!(!Mac::preference_bool(Pref::HAS_EXPLAINED_CUT, true));
+        click(cx, "nav-Settings(Privacy)");
+        assert_eq!(
+            Mac::clipboard_preferences().clipboard_ignored_apps,
+            DEFAULT_IGNORED_APPS
+        );
+        click(cx, "remove-ignored-com.apple.Passwords");
+        assert!(
+            !Mac::clipboard_preferences()
+                .clipboard_ignored_apps
+                .iter()
+                .any(|id| id == "com.apple.Passwords")
+        );
+        click(cx, Pref::FETCHES_LINK_TITLES);
+        let since = Mac::preference_double(Pref::FETCHES_LINK_TITLES_SINCE, 0.);
+        assert!(since > 0. && Mac::clipboard_preferences().fetches_link_titles);
+        click(cx, Pref::FETCHES_LINK_TITLES);
+        assert!(!Mac::clipboard_preferences().fetches_link_titles);
+        assert_eq!(
+            Mac::preference_double(Pref::FETCHES_LINK_TITLES_SINCE, 0.),
+            since
+        );
+        click(cx, "nav-Settings(Sheet)");
+        Mac::set_preference_strings(Pref::CLIPBOARD_IGNORED_APPS, &["org.example.App".into()]);
+        click(cx, "nav-Settings(Privacy)");
+        click(cx, "remove-ignored-org.example.App");
+        assert!(
+            Mac::clipboard_preferences()
+                .clipboard_ignored_apps
+                .is_empty()
+        );
+    }
+}

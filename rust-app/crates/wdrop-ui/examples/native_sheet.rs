@@ -39,6 +39,12 @@ fn main() {
     }
     db.add_text("Library text", None).unwrap();
     drop(db);
-    let destination = std::env::args_os().nth(1).map(std::path::PathBuf::from);
-    wdrop_ui::native_smoke::run(paths, destination, move || drop(directory));
+    let argument = std::env::args_os().nth(1);
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--clipboard-only")) {
+        wdrop_ui::native_smoke::run_clipboard(paths, move || drop(directory));
+    } else {
+        wdrop_ui::native_smoke::run(paths, argument.map(std::path::PathBuf::from), move || {
+            drop(directory)
+        });
+    }
 }

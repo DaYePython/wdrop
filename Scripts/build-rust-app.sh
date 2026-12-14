@@ -3,16 +3,16 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 output_root="${1:-$repo_root/.build/rust}"
-app="$output_root/wdrop-dev.app"
 
 mkdir -p "$output_root"
 output_root="$(cd "$output_root" && pwd)"
-app="$output_root/wdrop-dev.app"
 
 cd "$repo_root"
-MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p wdrop
+MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked --release -p wdrop
 
-rm -rf "$app"
+stage="$(mktemp -d "$output_root/.wdrop.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+app="$stage/wdrop-dev.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$repo_root/target/release/wdrop" "$app/Contents/MacOS/wdrop"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -26,6 +26,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 	<string>wdrop</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.yepyeel.wdrop.rust.dev</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -44,5 +46,32 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$app"
-echo "Built $app"
+Scripts/build-rust-agent.sh "$app"
+icons="$stage/AppIcon.iconset"
+mkdir -p "$icons"
+for points in 16 32 128 256 512; do
+    for scale in 1 2; do
+        suffix=""
+        if [[ $scale == 2 ]]; then suffix="@2x"; fi
+        sips -Z "$((points * scale))" Design/Icons/app-icon-1024-masked.png \
+            --out "$icons/icon_${points}x${points}${suffix}.png" >/dev/null
+    done
+done
+iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
+identity="${WDROP_SIGN_IDENTITY:--}"
+for helper in wdrop-agent wdrop-mcp; do
+    codesign --force --identifier "$helper" --sign "$identity" "$app/Contents/MacOS/$helper"
+done
+codesign --force --sign "$identity" "$app"
+codesign --verify --strict --deep "$app"
+destination="$output_root/wdrop-dev.app"
+if [[ -d "$destination" ]]; then
+    mv "$destination" "$stage/previous.app"
+fi
+if ! mv "$app" "$destination"; then
+    if [[ -d "$stage/previous.app" ]]; then
+        mv "$stage/previous.app" "$destination"
+    fi
+    exit 1
+fi
+echo "Built $destination"

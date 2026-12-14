@@ -1,4 +1,4 @@
-//! Background-only Sheet media reads. Only owned Rust values cross into GPUI.
+//! Background-only card media reads. Only owned Rust values cross into GPUI.
 use gpui::{
     FontStyle, FontWeight, HighlightStyle, RenderImage, Rgba, StrikethroughStyle, UnderlineStyle,
     http_client::Url, px,
@@ -24,6 +24,7 @@ use std::{
     sync::Arc,
 };
 use unicode_segmentation::UnicodeSegmentation;
+use wdrop_domain::Zone;
 use wdrop_persistence::ItemSummary;
 
 #[derive(Clone, Debug, Default)]
@@ -56,32 +57,53 @@ pub(super) fn needed(item: &ItemSummary) -> bool {
 }
 
 pub(super) fn load(database: &Path, item: &ItemSummary) -> CardMedia {
+    load_media(database, item, MediaTarget::Sheet)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum MediaTarget {
+    Sheet,
+    Grid(Zone),
+    List,
+    Inspector,
+}
+
+pub(super) fn load_media(database: &Path, item: &ItemSummary, target: MediaTarget) -> CardMedia {
+    use MediaTarget::*;
     objc2::rc::autoreleasepool(|_| {
         let mut media = CardMedia::default();
-        if let Some(icon) = app_id(item).and_then(app_icon) {
+        if item.is_sensitive && matches!(target, Grid(_) | List) {
+            return media;
+        }
+        if matches!(target, Sheet | Grid(Zone::Clipboard) | List)
+            && let Some(icon) = app_id(item).and_then(app_icon)
+        {
             media.tint = average_color(&icon);
             media.app_icon = Some(icon);
         }
         if item.is_file
             || item.is_stack
-            || matches!(item.kind.as_str(), "image" | "link" | "richText")
+            || item.kind == "image"
+            || (matches!(target, Sheet | Grid(_))
+                && matches!(item.kind.as_str(), "link" | "richText"))
         {
-            read_preview(database, item, &mut media);
+            read_preview(database, item, &mut media, target);
         }
         media
     })
 }
 
-fn read_preview(database: &Path, item: &ItemSummary, media: &mut CardMedia) -> Option<()> {
-    let mut db = Connection::open_with_flags(
-        database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    let db = db.transaction().ok()?;
-    // A query refresh can race with an edit or deletion and SQLite may reuse a row ID.
+// Always check within the same read transaction as the preview. Older databases lack UUIDs.
+pub(super) fn matches_item(db: &Connection, item: &ItemSummary) -> bool {
+    if let Some(id) = item.id {
+        return db.query_row(
+            "SELECT 1 FROM item WHERE rowID=? AND id=? AND isSensitive=? AND CAST(createdAt AS TEXT)=? AND kind=? AND title=?",
+            rusqlite::params![item.row_id, id.as_bytes(), item.is_sensitive, item.created_at, item.kind, item.title],
+            |_| Ok(()),
+        ).is_ok();
+    }
     db.query_row(
-        "SELECT 1 FROM item WHERE rowID=? AND createdAt=? AND kind=? AND title=? AND isSensitive=?",
+        "SELECT 1 FROM item WHERE rowID=? AND CAST(createdAt AS TEXT)=? AND kind=? AND title=? AND isSensitive=?",
         rusqlite::params![
             item.row_id,
             item.created_at,
@@ -91,15 +113,33 @@ fn read_preview(database: &Path, item: &ItemSummary, media: &mut CardMedia) -> O
         ],
         |_| Ok(()),
     )
+    .is_ok()
+}
+
+fn read_preview(
+    database: &Path,
+    item: &ItemSummary,
+    media: &mut CardMedia,
+    target: MediaTarget,
+) -> Option<()> {
+    let mut db = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
     .ok()?;
+    let db = db.transaction().ok()?;
+    if !matches_item(&db, item) {
+        return None;
+    }
     if item.is_file || item.is_stack {
         let id = if item.is_stack {
+            let members = if target == MediaTarget::Sheet {
+                "SELECT count(*),min(rowID) FROM item WHERE parentRowID=?"
+            } else {
+                "SELECT count(*),min(CASE WHEN isSensitive=0 THEN rowID END) FROM item WHERE parentRowID=?"
+            };
             let (count, first): (i64, Option<i64>) = db
-                .query_row(
-                    "SELECT count(*),min(rowID) FROM item WHERE parentRowID=?",
-                    [item.row_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
+                .query_row(members, [item.row_id], |row| Ok((row.get(0)?, row.get(1)?)))
                 .ok()?;
             media.file_count = usize::try_from(count).ok()?;
             first?
@@ -122,7 +162,8 @@ fn read_preview(database: &Path, item: &ItemSummary, media: &mut CardMedia) -> O
         media.thumbnail = decode(bytes, 52).map(|(image, _)| image);
     } else if item.kind == "image" {
         let bytes:Vec<u8>=db.query_row("SELECT data FROM representation WHERE itemRowID=? AND type IN ('public.png','public.jpeg','public.tiff','public.heic','public.heif','public.webp','org.webmproject.webp','com.compuserve.gif','com.microsoft.bmp','public.avif','public.image') ORDER BY itemIndex,position LIMIT 1",[item.row_id],|row|row.get(0)).ok()?;
-        let (image, pixels) = decode(bytes, 480)?;
+        let edge = if target == MediaTarget::List { 64 } else { 480 };
+        let (image, pixels) = decode(bytes, edge)?;
         media.thumbnail = Some(image);
         media.pixels = Some(pixels);
     }
@@ -175,7 +216,7 @@ fn native_image(image: &NSImage, edge: usize) -> Option<Arc<RenderImage>> {
     rasterize(&cg, edge)
 }
 
-fn decode(data: Vec<u8>, edge: usize) -> Option<(Arc<RenderImage>, (usize, usize))> {
+pub(super) fn decode(data: Vec<u8>, edge: usize) -> Option<(Arc<RenderImage>, (usize, usize))> {
     let rep = NSBitmapImageRep::imageRepWithData(&NSData::from_vec(data))?;
     let image = rep.CGImage()?;
     let pixels = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));

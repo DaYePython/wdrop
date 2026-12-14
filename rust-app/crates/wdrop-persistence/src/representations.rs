@@ -29,9 +29,9 @@ impl Representation {
 pub(crate) struct Entry<'a> {
     pub hash: String,
     pub sensitive: bool,
-    kind: &'static str,
-    title: String,
-    search: String,
+    pub(crate) kind: &'static str,
+    pub(crate) title: String,
+    pub(crate) search: String,
     formats: Vec<&'a Representation>,
 }
 

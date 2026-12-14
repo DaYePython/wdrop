@@ -3,7 +3,8 @@ import CoreGraphics
 import Foundation
 
 // Inspect only the process that the bundle test launched.
-guard CommandLine.arguments.count == 2, let pid = Int(CommandLine.arguments[1]) else { exit(2) }
+guard (2...3).contains(CommandLine.arguments.count), let pid = Int(CommandLine.arguments[1]) else { exit(2) }
+let target = CommandLine.arguments.dropFirst(2).first ?? "sheet"
 let deadline = Date().addingTimeInterval(5)
 while Date() < deadline {
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
@@ -11,13 +12,17 @@ while Date() < deadline {
     for row in windows where row[kCGWindowOwnerPID as String] as? Int == pid {
         guard let bounds = row[kCGWindowBounds as String] as? [String: Double],
             let width = bounds["Width"], let height = bounds["Height"],
-            width > 500, [280, 316, 362].contains(Int(height)),
-            let level = row[kCGWindowLayer as String] as? Int, level == NSWindow.Level.statusBar.rawValue
+            let level = row[kCGWindowLayer as String] as? Int
         else { continue }
-        print("Visible Sheet \(Int(width)) × \(Int(height)) pt, level \(level)")
+        if target == "sheet" {
+            guard width > 500, [280, 316, 362].contains(Int(height)), level == NSWindow.Level.statusBar.rawValue else { continue }
+        } else {
+            guard width >= 760, height >= 480, level == NSWindow.Level.normal.rawValue else { continue }
+        }
+        print("Visible \(target) window \(Int(width)) × \(Int(height)) pt, level \(level)")
         exit(0)
     }
     Thread.sleep(forTimeInterval: 0.05)
 }
-FileHandle.standardError.write(Data("No visible status-level Sheet for the test process\n".utf8))
+FileHandle.standardError.write(Data("No visible \(target) window for the test process\n".utf8))
 exit(1)

@@ -1,16 +1,16 @@
+mod shortcuts;
+
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    ffi::c_void,
     rc::{Rc, Weak},
     time::Duration,
 };
 
-use global_hotkey::{
-    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
-    hotkey::{Code, HotKey, Modifiers},
-};
+use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
-    rc::Retained, sel,
+    rc::Retained, runtime::AnyObject, sel,
 };
 use objc2_app_kit::{
     NSApplication, NSCellImagePosition, NSEventMask, NSEventModifierFlags, NSEventType, NSImage,
@@ -18,11 +18,20 @@ use objc2_app_kit::{
     NSStatusItemBehavior, NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSData, NSObject, NSPoint, NSSize, NSString, ns_string};
+use shortcuts::Shortcuts;
+
+use crate::PlatformCapabilities;
+
+const STATUS_ITEM_VISIBLE: &str = "general.statusItemVisible";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusAction {
     ToggleSheet,
     OpenSheet,
+    OpenShelf,
+    OpenLibrary,
+    OpenManagement,
+    OpenSettings,
     Pause(Option<Duration>),
     Resume,
     Quit,
@@ -32,40 +41,26 @@ struct StatusState {
     callback: Box<dyn Fn(StatusAction)>,
     paused: Cell<bool>,
     can_record: bool,
+    recording: Cell<bool>,
     chinese: bool,
-    hotkey: Option<GlobalHotKeyManager>,
+    shortcuts: RefCell<Shortcuts>,
 }
 
 // Carbon dispatches keyboard shortcuts on the application's main event loop.
 // The global-hotkey handler can only be installed once, while the UI may be recreated.
 thread_local! {
-    static CURRENT: Cell<Weak<StatusState>> = const { Cell::new(Weak::new()) };
+    static CURRENT: RefCell<Weak<StatusState>> = const { RefCell::new(Weak::new()) };
 }
 
-fn shortcut() -> HotKey {
-    HotKey::new(
-        Some(Modifiers::SUPER | Modifiers::CONTROL | Modifiers::SHIFT),
-        Code::KeyV,
-    )
-}
-
-fn install_shortcut() -> Result<GlobalHotKeyManager, global_hotkey::Error> {
-    let manager = GlobalHotKeyManager::new()?;
-    GlobalHotKeyEvent::set_event_handler(Some(|event: GlobalHotKeyEvent| {
-        if event.state() != HotKeyState::Pressed || event.id() != shortcut().id() {
-            return;
+fn handle_shortcut(event: GlobalHotKeyEvent) {
+    if event.state() == HotKeyState::Pressed
+        && let Some(state) = CURRENT.with_borrow(Weak::upgrade)
+    {
+        let action = state.shortcuts.borrow().action(event.id());
+        if let Some(action) = action {
+            (state.callback)(action);
         }
-        CURRENT.with(|slot| {
-            let weak = slot.take();
-            let current = weak.upgrade();
-            slot.set(weak);
-            if let Some(state) = current {
-                (state.callback)(StatusAction::ToggleSheet);
-            }
-        });
-    }));
-    manager.register(shortcut())?;
-    Ok(manager)
+    }
 }
 
 define_class!(
@@ -89,13 +84,10 @@ define_class!(
                 return;
             }
             let menu = self.menu();
-            let suspended = state.hotkey.as_ref().filter(|manager| manager.unregister(shortcut()).is_ok());
+            // AppKit runs a nested event loop while tracking the menu.
+            state.shortcuts.borrow_mut().suspend();
             menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::ZERO, Some(sender));
-            if let Some(manager) = suspended {
-                if let Err(error) = manager.register(shortcut()) {
-                    eprintln!("Could not restore Sheet shortcut: {error}");
-                }
-            }
+            state.shortcuts.borrow_mut().restore();
         }
 
         #[unsafe(method(chooseAction:))]
@@ -107,9 +99,26 @@ define_class!(
                 4 => StatusAction::Pause(None),
                 5 => StatusAction::Resume,
                 6 => StatusAction::Quit,
+                7 => StatusAction::OpenManagement,
+                8 => StatusAction::OpenSettings,
                 _ => return,
             };
             (self.ivars().callback)(action);
+        }
+
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe_value_for_key_path(
+            &self,
+            key_path: Option<&NSString>,
+            object: *mut AnyObject,
+            _change: *mut AnyObject,
+            _context: *mut c_void,
+        ) {
+            if key_path.is_some_and(|key| key.to_string() == "visible") && !object.is_null() {
+                // SAFETY: AppKit sends the observed NSStatusItem for its `visible` key.
+                let visible: bool = unsafe { msg_send![object, isVisible] };
+                PlatformCapabilities::set_preference_bool(STATUS_ITEM_VISIBLE, visible);
+            }
         }
     }
 );
@@ -135,17 +144,11 @@ impl StatusTarget {
             item.setTag(tag);
             item
         };
-        let open = add(
-            1,
-            "Open Sheet",
-            "打开底部栏",
-            if state.hotkey.is_some() { "v" } else { "" },
-        );
-        open.setKeyEquivalentModifierMask(
-            NSEventModifierFlags::Command
-                | NSEventModifierFlags::Shift
-                | NSEventModifierFlags::Control,
-        );
+        let open = add(1, "Open Sheet", "打开底部栏", "");
+        state.shortcuts.borrow().apply_sheet_to_menu(&open);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        add(7, "Manager & Settings", "管理与设置", "");
+        add(8, "Settings", "设置", ",").setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
             &text("Clipboard History", "剪贴板记录"),
@@ -154,6 +157,11 @@ impl StatusTarget {
         if !state.can_record {
             menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
                 &text("Read Only", "只读"),
+                mtm,
+            ));
+        } else if !state.recording.get() {
+            menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
+                &text("Recording Off", "记录已关闭"),
                 mtm,
             ));
         } else if state.paused.get() {
@@ -187,21 +195,38 @@ impl StatusItem {
             bar.removeStatusItem(&item);
             return Err("AppKit did not create a status button".into());
         };
-        let hotkey = install_shortcut()
-            .map_err(|e| eprintln!("Could not register ⌃⇧⌘V: {e}"))
-            .ok();
+        GlobalHotKeyEvent::set_event_handler(Some(handle_shortcut));
         let state = Rc::new(StatusState {
             callback: Box::new(callback),
             paused: Cell::new(false),
             can_record,
+            recording: Cell::new(true),
             chinese,
-            hotkey,
+            shortcuts: RefCell::new(Shortcuts::load(mtm)),
         });
-        CURRENT.set(Rc::downgrade(&state));
+        CURRENT.replace(Rc::downgrade(&state));
         let target = StatusTarget::alloc(mtm).set_ivars(state);
         // SAFETY: The superclass is NSObject and the ivars have already been set.
         let target: Retained<StatusTarget> = unsafe { msg_send![super(target), init] };
         item.setBehavior(NSStatusItemBehavior::RemovalAllowed);
+        item.setAutosaveName(Some(&NSString::from_str(
+            "com.yepyeel.wdrop.rust.statusItem",
+        )));
+        // SAFETY: The target remains retained by `StatusItem` until Drop, which removes the
+        // observation before releasing it. AppKit reports user and programmatic visibility.
+        unsafe {
+            let _: () = msg_send![
+                &item,
+                addObserver: &*target,
+                forKeyPath: ns_string!("visible"),
+                options: 1usize,
+                context: std::ptr::null_mut::<c_void>()
+            ];
+        }
+        item.setVisible(PlatformCapabilities::preference_bool(
+            STATUS_ITEM_VISIBLE,
+            item.isVisible(),
+        ));
         let icon =
             include_str!("../../../../wdrop/Assets.xcassets/MenuBarIcon.imageset/MenuBarIcon.svg")
                 .replace("currentColor", "#ff9500");
@@ -221,7 +246,31 @@ impl StatusItem {
             button.setAction(Some(sel!(statusClicked:)));
         }
         button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
+        PlatformCapabilities::set_preference_bool(STATUS_ITEM_VISIBLE, item.isVisible());
         Ok(Self { item, target })
+    }
+
+    pub fn set_visible(&self, visible: bool) {
+        self.item.setVisible(visible);
+        PlatformCapabilities::set_preference_bool(STATUS_ITEM_VISIBLE, self.item.isVisible());
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.item.isVisible()
+    }
+
+    /// Slots 0, 1 and 2 open Sheet, Shelf and Library. `None` clears a binding.
+    pub fn set_shortcut(&self, index: usize, key: Option<&gpui::Keystroke>) -> Result<(), String> {
+        self.target
+            .ivars()
+            .shortcuts
+            .borrow_mut()
+            .set(index, key, self.target.mtm())
+    }
+
+    /// Menu symbols in Sheet, Shelf, Library order. Unassigned slots are empty.
+    pub fn shortcut_labels(&self) -> [String; 3] {
+        self.target.ivars().shortcuts.borrow().labels()
     }
 
     pub fn set_notice(&self, notice: Option<&str>) {
@@ -256,17 +305,33 @@ impl StatusItem {
 
     pub fn set_paused(&self, paused: bool) {
         self.target.ivars().paused.set(paused);
+        self.update_recording_appearance();
+    }
+
+    pub fn set_recording(&self, enabled: bool) {
+        self.target.ivars().recording.set(enabled);
+        self.update_recording_appearance();
+    }
+
+    fn update_recording_appearance(&self) {
+        let state = self.target.ivars();
         if let Some(button) = self.item.button(self.target.mtm()) {
-            button.setAppearsDisabled(paused);
+            button.setAppearsDisabled(!state.recording.get() || state.paused.get());
         }
     }
 }
 
 impl Drop for StatusItem {
     fn drop(&mut self) {
-        NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
-        if let Some(manager) = &self.target.ivars().hotkey {
-            let _ = manager.unregister(shortcut());
+        self.target.ivars().shortcuts.borrow_mut().suspend();
+        // SAFETY: This balances the observation registered during installation.
+        unsafe {
+            let _: () = msg_send![
+                &self.item,
+                removeObserver: &*self.target,
+                forKeyPath: ns_string!("visible")
+            ];
         }
+        NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
     }
 }

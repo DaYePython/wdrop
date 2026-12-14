@@ -2,16 +2,19 @@ mod collections;
 mod content;
 mod export;
 mod files;
+mod management;
 mod migrations;
 mod paths;
 mod query;
 mod reader;
 mod representations;
 mod retention;
+mod usage;
 mod writer;
 
 pub use collections::CollectionSummary;
 pub use export::ClipboardExport;
+pub use management::ManagementAction;
 pub use paths::AppPaths;
 pub use query::{
     ItemFacets, ItemFilter, ItemQuery, ItemQueryPage, QueryScope, QuerySort, QuerySortField,
@@ -19,4 +22,5 @@ pub use query::{
 };
 pub use reader::{DatabaseInspection, DatabaseReader, ItemSummary, PersistenceError};
 pub use representations::Representation;
+pub use usage::StorageUsage;
 pub use writer::DatabaseWriter;

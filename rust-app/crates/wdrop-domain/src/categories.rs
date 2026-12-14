@@ -2,7 +2,7 @@ use crate::search_highlight::fold;
 use std::collections::BTreeMap;
 
 // CategoryName.builtInTitle and the category.* entries in Localizable.xcstrings.
-const BUILT_IN: &[(&str, &str, &str)] = &[
+pub const BUILT_IN: &[(&str, &str, &str)] = &[
     ("invoice_receipt", "Invoices & Receipts", "发票票据"),
     ("contract_legal", "Contracts & Legal", "合同协议"),
     ("id_document", "IDs & Certificates", "证件"),

@@ -1,0 +1,415 @@
+use super::*;
+
+impl ManagementWindow {
+    pub(super) fn confirmation_overlay(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(confirmation) = &self.confirmation else {
+            return div().into_any_element();
+        };
+        div()
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000088))
+            .child(
+                div()
+                    .w(px(380.))
+                    .max_w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(card_border_color(dark))
+                    .bg(if dark { rgb(0x303034) } else { rgb(0xffffff) })
+                    .p(px(18.))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(confirmation.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(secondary_text_color(dark))
+                            .child(confirmation.message.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(self.action_button(
+                                self.t("Cancel"),
+                                dark,
+                                cx.listener(|this, _, _, cx| this.resolve_confirmation(false, cx)),
+                            ))
+                            .child(self.action_button(
+                                confirmation.confirm_title.clone(),
+                                dark,
+                                cx.listener(|this, _, _, cx| this.resolve_confirmation(true, cx)),
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl ManagementWindow {
+    pub(crate) fn intelligence_sections(
+        &self,
+        page: SettingsPage,
+        dark: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        intelligence::sections(self, page, dark, cx)
+    }
+
+    pub(crate) fn agent_sections(&self, dark: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        agent::sections(self, dark, cx)
+    }
+
+    pub(crate) fn t_value(&self, key: &str) -> String {
+        self.t(key)
+    }
+    pub(crate) fn can_write(&self) -> bool {
+        self.writable
+    }
+    pub(crate) fn storage_usage(&self) -> Option<&StorageUsage> {
+        self.storage_usage.as_ref()
+    }
+    pub(crate) fn storage_error(&self) -> Option<&str> {
+        self.storage_error.as_deref()
+    }
+    pub(crate) fn storage_busy(&self) -> bool {
+        self.storage_busy
+    }
+    pub(crate) fn preference_bool(&self, key: &str, fallback: bool) -> bool {
+        Mac::preference_bool(key, fallback)
+    }
+    pub(crate) fn preference_integer(&self, key: &str, fallback: i64) -> i64 {
+        Mac::preference_integer(key, fallback)
+    }
+    pub(crate) fn preference_string(&self, key: &str, fallback: &str) -> String {
+        Mac::preference_string(key, fallback)
+    }
+    pub(crate) fn preference_strings(&self, key: &str) -> Vec<String> {
+        if key == wdrop_domain::PreferenceKey::CLIPBOARD_IGNORED_APPS {
+            Mac::clipboard_preferences().clipboard_ignored_apps
+        } else {
+            Mac::preference_strings(key)
+        }
+    }
+
+    pub(crate) fn set_preference_bool(
+        &mut self,
+        key: &'static str,
+        value: bool,
+        cx: &mut Context<Self>,
+    ) {
+        Mac::set_preference_bool(key, value);
+        self.apply_preferences(key, cx);
+    }
+    pub(crate) fn set_preference_integer(
+        &mut self,
+        key: &'static str,
+        value: i64,
+        cx: &mut Context<Self>,
+    ) {
+        Mac::set_preference_integer(key, value);
+        self.apply_preferences(key, cx);
+    }
+    pub(crate) fn set_preference_string(
+        &mut self,
+        key: &'static str,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        Mac::set_preference_string(key, value);
+        cx.notify();
+    }
+    pub(crate) fn set_preference_strings(
+        &mut self,
+        key: &'static str,
+        values: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        Mac::set_preference_strings(key, values);
+        self.apply_preferences(key, cx);
+    }
+    fn apply_preferences(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.writable
+            && (key.starts_with("clipboard.") || key.starts_with("storage."))
+            && let Some(handle) = cx.try_global::<Runtime>().map(|runtime| runtime.0)
+        {
+            let _ = handle.update(cx, |sheet, _, cx| {
+                sheet.apply_preferences(Mac::clipboard_preferences(), cx)
+            });
+            if matches!(key, "clipboard.fetchesLinkTitles" | "clipboard.ignoredApps") {
+                agent::apply_preferences(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_status_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if let Some(runtime) = cx.try_global::<Runtime>() {
+            let _ = runtime.0.read_with(cx, |sheet, _| {
+                if let Some(status) = &sheet.status {
+                    status.set_visible(visible);
+                }
+            });
+        }
+        cx.notify();
+    }
+    pub(crate) fn pending_save_failure(&self, cx: &App) -> bool {
+        cx.try_global::<Runtime>().is_some_and(|runtime| {
+            runtime
+                .0
+                .read_with(cx, |sheet, _| sheet.pending_save_failure())
+                .unwrap_or(false)
+        })
+    }
+    pub(crate) fn retry_saving(&mut self, cx: &mut Context<Self>) {
+        if self.writable
+            && let Some(handle) = cx.try_global::<Runtime>().map(|runtime| runtime.0)
+        {
+            let _ = handle.update(cx, |sheet, _, cx| sheet.resume(cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn shortcut_labels(cx: &App) -> [String; 3] {
+        cx.try_global::<Runtime>()
+            .and_then(|runtime| {
+                runtime
+                    .0
+                    .read_with(cx, |sheet, _| {
+                        sheet.status.as_ref().map(|s| s.shortcut_labels())
+                    })
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_default()
+    }
+    pub(crate) fn shortcut_label(&self, index: usize) -> String {
+        self.shortcuts[index].clone()
+    }
+    pub(crate) fn shortcut_is_recording(&self, index: usize) -> bool {
+        self.shortcut_recording == Some(index)
+    }
+    pub(crate) fn shortcut_feedback(&self) -> Option<&str> {
+        self.shortcut_feedback.as_deref()
+    }
+    pub(crate) fn begin_shortcut_recording(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shortcut_recording = Some(index);
+        self.shortcut_feedback = None;
+        window.focus(&self.focus);
+        cx.notify();
+    }
+    pub(crate) fn clear_shortcut(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.submit_shortcut(index, None, cx);
+    }
+    pub(super) fn submit_shortcut(
+        &mut self,
+        index: usize,
+        key: Option<&gpui::Keystroke>,
+        cx: &mut Context<Self>,
+    ) {
+        self.shortcut_recording = None;
+        let result = cx
+            .try_global::<Runtime>()
+            .and_then(|runtime| {
+                runtime
+                    .0
+                    .read_with(cx, |sheet, _| {
+                        sheet.status.as_ref().map(|s| s.set_shortcut(index, key))
+                    })
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_else(|| Err(self.t("Unavailable")));
+        self.shortcut_feedback = result.err();
+        self.shortcuts = Self::shortcut_labels(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn show_picker(
+        &mut self,
+        labels: Vec<String>,
+        selected: Option<usize>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+        on_select: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+    ) {
+        let entries = labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| MenuEntry::Item(title, i, selected == Some(i)))
+            .collect();
+        self.menu(entries, cx, on_select);
+    }
+    pub(super) fn menu<T: Send + 'static>(
+        &mut self,
+        entries: Vec<MenuEntry<T>>,
+        cx: &mut Context<Self>,
+        select: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let section = self.section.clone();
+        cx.spawn(async move |weak, cx| {
+            if let Some(choice) = Mac::popup(entries).await {
+                let _ = weak.update(cx, |m, cx| {
+                    if m.section == section && m.confirmation.is_none() {
+                        select(m, choice, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn request_clear_history(
+        &mut self,
+        since: Option<DateTime<Utc>>,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.writable && !self.storage_busy {
+            self.confirmation = Some(Confirmation {
+                title: title.to_owned(),
+                message: self.t("You can't undo this."),
+                confirm_title: self.t("Clear"),
+                action: ConfirmationAction::ClearClipboardHistory(since),
+            });
+            cx.notify();
+        }
+    }
+    pub(crate) fn request_empty_recently_deleted(&mut self, cx: &mut Context<Self>) {
+        if self.writable && !self.storage_busy {
+            self.confirmation = Some(Confirmation { title: self.t("Empty Recently Deleted?"),
+                message: self.t("All items in Recently Deleted will be removed from wdrop. You can't undo this."),
+                confirm_title: self.t("Empty"), action: ConfirmationAction::EmptyRecentlyDeleted });
+            cx.notify();
+        }
+    }
+    pub(crate) fn run_storage_action(&mut self, action: StorageAction, cx: &mut Context<Self>) {
+        if !self.writable || self.storage_busy {
+            return;
+        }
+        if matches!(action, StorageAction::EmptyRecentlyDeleted) {
+            self.request_empty_recently_deleted(cx);
+            return;
+        }
+        self.write_storage(action, cx);
+    }
+    fn write_storage(&mut self, action: StorageAction, cx: &mut Context<Self>) {
+        let database = self.database.clone();
+        let task = cx.background_spawn(async move {
+            DatabaseWriter::open(&database)
+                .and_then(|writer| match action {
+                    StorageAction::ClearCache => writer.clear_cache(),
+                    StorageAction::RemoveIdleShelf => writer.remove_idle_shelf(),
+                    StorageAction::EmptyRecentlyDeleted => writer.empty_recently_deleted(),
+                })
+                .map_err(|error| error.to_string())
+        });
+        self.finish_storage(task, cx);
+    }
+    fn finish_storage(
+        &mut self,
+        result: impl Future<Output = Result<(), String>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.storage_busy = true;
+        self.storage_error = None;
+        self.storage_task = None;
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let outcome = result.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.storage_busy = false;
+                match outcome {
+                    Ok(()) => {
+                        this.refresh(cx);
+                        this.refresh_storage(cx);
+                    }
+                    Err(error) => {
+                        this.storage_error = Some(error.clone());
+                        this.show_notice(error, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+    pub(super) fn refresh_storage(&mut self, cx: &mut Context<Self>) {
+        if self.storage_busy {
+            return;
+        }
+        self.storage_error = None;
+        let database = self.database.clone();
+        self.storage_task = Some(cx.spawn(async move |weak, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    loading::reader(&database).and_then(|reader| reader.storage_usage())
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match result {
+                    Ok(usage) => this.storage_usage = Some(usage),
+                    Err(error) => {
+                        this.storage_usage = None;
+                        this.storage_error = Some(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn resolve_confirmation(&mut self, confirmed: bool, cx: &mut Context<Self>) {
+        let Some(confirmation) = self.confirmation.take() else {
+            return;
+        };
+        cx.notify();
+        if !confirmed || !self.writable {
+            return;
+        }
+        match confirmation.action {
+            ConfirmationAction::ClearClipboardHistory(since) => {
+                let receiver = cx
+                    .try_global::<Runtime>()
+                    .map(|runtime| runtime.0)
+                    .and_then(|handle| {
+                        handle
+                            .update(cx, |sheet, _, cx| sheet.clear_history(since, cx))
+                            .ok()
+                    });
+                let Some(receiver) = receiver else {
+                    self.show_notice(self.t("Couldn't Clear History"), cx);
+                    return;
+                };
+                self.finish_storage(
+                    async move { receiver.recv().await.map_err(|e| e.to_string())? },
+                    cx,
+                );
+            }
+            ConfirmationAction::EmptyRecentlyDeleted => {
+                self.write_storage(StorageAction::EmptyRecentlyDeleted, cx)
+            }
+            ConfirmationAction::DeleteItems(ids) => {
+                self.manage(ids, ManagementAction::DeletePermanently, cx)
+            }
+            ConfirmationAction::DeleteCollection(id) => self.delete_collection(id, cx),
+        }
+    }
+}

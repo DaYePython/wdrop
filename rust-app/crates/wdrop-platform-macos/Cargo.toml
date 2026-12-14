@@ -5,11 +5,16 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+native-smoke = []
+
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-service-management = "0.3.2"
+async-channel = "2"
 thiserror.workspace = true
 dispatch2 = "0.3.1"
 objc2.workspace = true
-objc2-app-kit.workspace = true
+objc2-app-kit = { workspace = true, features = ["objc2-uniform-type-identifiers"] }
 objc2-foundation = "0.3.2"
 gpui.workspace = true
 raw-window-handle.workspace = true

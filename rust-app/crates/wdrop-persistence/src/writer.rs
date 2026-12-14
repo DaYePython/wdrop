@@ -141,6 +141,31 @@ impl DatabaseWriter {
         Ok(())
     }
 
+    pub fn clear_clipboard_history(
+        &self,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<usize, PersistenceError> {
+        // GRDB stores dates to milliseconds. Numeric rows already hold Unix seconds.
+        // Unparseable dates are outside a bounded clear, but included in Clear All.
+        let since = since.map(|date| date.timestamp_millis() as f64 / 1000.0);
+        let tx = self.transaction()?;
+        let removed = tx.execute(
+            "DELETE FROM item WHERE zone='clipboard' AND parentRowID IS NULL
+             AND (?1 IS NULL OR CASE
+                 WHEN typeof(createdAt) IN ('integer', 'real') THEN createdAt
+                 WHEN typeof(createdAt) = 'text' THEN unixepoch(createdAt, 'subsec')
+             END >= ?1)",
+            [since],
+        )?;
+        tx.execute(
+            "DELETE FROM siteIcon WHERE NOT EXISTS (
+                SELECT 1 FROM item WHERE kind='link' AND instr(lower(searchText), '://' || siteIcon.host)>0)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
     pub fn mark_used(
         &self,
         ids: &[Uuid],

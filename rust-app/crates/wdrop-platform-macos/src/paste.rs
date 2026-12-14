@@ -104,7 +104,7 @@ fn post_command_v(target_pid: i32) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn accessibility_trusted() -> bool {
+pub(crate) fn accessibility_trusted() -> bool {
     #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
         fn AXIsProcessTrusted() -> bool;

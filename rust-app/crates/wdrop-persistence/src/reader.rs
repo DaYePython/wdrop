@@ -261,6 +261,19 @@ impl DatabaseReader {
             .optional()
             .map_err(Into::into)
     }
+
+    /// Only return content for the item the user actually opened, including in Recently Deleted.
+    pub fn item_preview(&self, item: &ItemSummary) -> Result<String, PersistenceError> {
+        let id = item.id.ok_or(PersistenceError::ItemUnavailable)?;
+        self.connection
+            .query_row(
+                "SELECT searchText FROM item WHERE rowID = ? AND id = ? AND isSensitive = ?",
+                rusqlite::params![item.row_id, id.as_bytes(), item.is_sensitive],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(PersistenceError::ItemUnavailable)
+    }
 }
 
 #[cfg(test)]

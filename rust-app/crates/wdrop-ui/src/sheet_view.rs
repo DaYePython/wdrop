@@ -225,7 +225,26 @@ impl SheetWindow {
                     .flex()
                     .justify_end()
                     .items_center()
-                    .child(self.filters(dark, cx)),
+                    .child(self.filters(dark, cx))
+                    .child(
+                        div()
+                            .id("sheet-more")
+                            .debug_selector(|| "sheet-more".into())
+                            .size(px(30.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(tab_track_color(dark)))
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("⋯")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.more_menu(window, cx)),
+                            ),
+                    ),
             )
     }
 
