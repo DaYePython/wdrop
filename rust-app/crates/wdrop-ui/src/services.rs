@@ -48,7 +48,6 @@ pub(super) fn start(handle: WindowHandle<SheetWindow>, writable: bool, cx: &mut 
         .read_with(cx, |sheet, _| sheet.database.clone())
         .expect("Sheet window is open during service startup");
     cx.set_global(Runtime(handle));
-    management::start_services(&database, writable, cx);
     let installed = StatusItem::install(chinese, writable, move |action| {
         let _ = sender.try_send(action);
     });
@@ -60,6 +59,7 @@ pub(super) fn start(handle: WindowHandle<SheetWindow>, writable: bool, cx: &mut 
         sheet.writable = writable;
         sheet.apply_preferences(prefs, cx);
     });
+    management::start_services(&database, writable, cx);
     cx.spawn(async move |cx| {
         while let Ok(action) = actions.recv().await {
             let result = handle.update(cx, |sheet, window, cx| match action {
@@ -72,6 +72,11 @@ pub(super) fn start(handle: WindowHandle<SheetWindow>, writable: bool, cx: &mut 
                 StatusAction::Pause(duration) => sheet.pause(duration, cx),
                 StatusAction::Resume => sheet.resume(cx),
                 StatusAction::RetrySaving => sheet.retry_pending_saves(),
+                StatusAction::DisableAgentAccess => {
+                    if sheet.writable {
+                        management::disable_agent_access(cx);
+                    }
+                }
                 StatusAction::Quit => cx.quit(),
                 StatusAction::OpenManagement => {
                     sheet.open_manager(management::Destination::LastViewed, window, cx)
@@ -86,6 +91,17 @@ pub(super) fn start(handle: WindowHandle<SheetWindow>, writable: bool, cx: &mut 
         }
     })
     .detach();
+}
+
+/// Services publish status on the GPUI thread, outside AppKit menu tracking.
+pub(crate) fn with_status(cx: &App, update: impl FnOnce(&StatusItem, bool)) {
+    if let Some(runtime) = cx.try_global::<Runtime>() {
+        let _ = runtime.0.read_with(cx, |sheet, _| {
+            if let Some(item) = &sheet.status {
+                update(item, sheet.chinese);
+            }
+        });
+    }
 }
 
 impl SheetWindow {
@@ -181,6 +197,9 @@ impl SheetWindow {
     }
 
     pub(super) fn pause(&mut self, duration: Option<Duration>, cx: &mut Context<Self>) {
+        if let Some(status) = &self.status {
+            status.set_pause_duration(duration);
+        }
         self.recorder.manual_pause = true;
         self.resume_task = duration.map(|delay| {
             cx.spawn(async move |weak, cx| {

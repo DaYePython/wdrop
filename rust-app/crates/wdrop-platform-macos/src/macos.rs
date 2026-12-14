@@ -13,18 +13,35 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlatformCapabilities;
 
+#[derive(Clone, Copy, Debug)]
+pub struct WindowPlacement {
+    pub primary: NSRect,
+    pub target: NSRect,
+}
+impl WindowPlacement {
+    pub fn under_pointer() -> Option<Self> {
+        let (primary, target) = screen_frames()?;
+        Some(Self { primary, target })
+    }
+    pub fn sheet_frame(self, height: f32) -> NSRect {
+        sheet_frame(self.target, height)
+    }
+    pub fn display_bounds(self) -> gpui::Bounds<gpui::Pixels> {
+        display_bounds(self.primary, self.target)
+    }
+}
 impl PlatformCapabilities {
     /// Full pointer screen in logical points relative to the primary screen's top left.
     /// Use with GPUI 0.2.2's default `display_id: None` and anchor the Sheet at `bounds.bottom()`.
     pub fn sheet_display_bounds() -> Option<gpui::Bounds<gpui::Pixels>> {
-        let (primary, target) = screen_frames()?;
-        Some(display_bounds(primary, target))
+        Some(WindowPlacement::under_pointer()?.display_bounds())
     }
 
     /// Present on the pointer screen at the next main-queue turn, including the first presentation.
     pub fn show_sheet(window: &gpui::Window, height: f32) -> Result<(), String> {
-        let (_, screen) = screen_frames().ok_or("No display is available for the Sheet")?;
-        let frame = sheet_frame(screen, height);
+        let screen =
+            WindowPlacement::under_pointer().ok_or("No display is available for the Sheet")?;
+        let frame = screen.sheet_frame(height);
         update_sheet(window, move |panel, view| {
             Self::configure_sheet_window(panel);
             panel.setFrame_display(frame, false);
@@ -86,6 +103,11 @@ impl PlatformCapabilities {
             & !NSWindowStyleMask::Closable
             & !NSWindowStyleMask::FullSizeContentView;
         window.setStyleMask(panel_style);
+        if let Some(panel) = window.downcast_ref::<objc2_app_kit::NSPanel>() {
+            panel.setFloatingPanel(true);
+        }
+        window.setHasShadow(false);
+        window.setOpaque(false);
         window.setLevel(NSStatusWindowLevel);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces

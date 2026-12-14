@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
+use global_hotkey::GlobalHotKeyEvent;
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained, runtime::AnyObject, sel,
@@ -18,7 +18,7 @@ use objc2_app_kit::{
     NSStatusItemBehavior, NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSData, NSObject, NSPoint, NSSize, NSString, ns_string};
-use shortcuts::Shortcuts;
+pub use shortcuts::ShortcutRuntime;
 
 use crate::PlatformCapabilities;
 
@@ -35,17 +35,30 @@ pub enum StatusAction {
     Pause(Option<Duration>),
     Resume,
     RetrySaving,
+    DisableAgentAccess,
     Quit,
 }
 
+#[derive(Clone, Copy)]
+struct UpdateHandler {
+    available: fn() -> bool,
+    check: fn() -> bool,
+}
+
+type ClassificationHandler = Box<dyn Fn() -> Option<&'static str>>;
+
 struct StatusState {
+    updates: Cell<Option<UpdateHandler>>,
+    classification: RefCell<Option<ClassificationHandler>>,
+    agent: RefCell<Option<String>>,
     callback: Box<dyn Fn(StatusAction)>,
     paused: Cell<bool>,
+    resume_at: Cell<Option<f64>>,
     save_failed: Cell<bool>,
     can_record: bool,
     recording: Cell<bool>,
     chinese: bool,
-    shortcuts: RefCell<Shortcuts>,
+    shortcuts: RefCell<ShortcutRuntime>,
 }
 
 // Carbon dispatches keyboard shortcuts on the application's main event loop.
@@ -55,10 +68,11 @@ thread_local! {
 }
 
 fn handle_shortcut(event: GlobalHotKeyEvent) {
-    if event.state() == HotKeyState::Pressed
-        && let Some(state) = CURRENT.with_borrow(Weak::upgrade)
-    {
-        let action = state.shortcuts.borrow().action(event.id());
+    if let Some(state) = CURRENT.with_borrow(Weak::upgrade) {
+        let action = state
+            .shortcuts
+            .borrow_mut()
+            .action(event.id(), event.state());
         if let Some(action) = action {
             (state.callback)(action);
         }
@@ -102,8 +116,14 @@ define_class!(
                 5 => StatusAction::Resume,
                 6 => StatusAction::Quit,
                 7 => StatusAction::OpenManagement,
-                8 => StatusAction::OpenSettings,
+                8 => {
+                    if let Some(handler) = self.ivars().updates.get() && (handler.available)() {
+                        (handler.check)();
+                    }
+                    return;
+                }
                 9 => StatusAction::RetrySaving,
+                10 if self.ivars().can_record && self.ivars().agent.borrow().is_some() => StatusAction::DisableAgentAccess,
                 _ => return,
             };
             (self.ivars().callback)(action);
@@ -147,26 +167,31 @@ impl StatusTarget {
             item.setTag(tag);
             item
         };
+        let info = |title: &NSString| {
+            let item = NSMenuItem::new(mtm);
+            item.setTitle(title);
+            item.setEnabled(false);
+            menu.addItem(&item);
+            item
+        };
         let open = add(1, "Open Sheet", "打开底部栏", "");
         state.shortcuts.borrow().apply_sheet_to_menu(&open);
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
         add(7, "Manager & Settings", "管理与设置", "");
-        add(8, "Settings", "设置", ",").setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
+
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
             &text("Clipboard History", "剪贴板记录"),
             mtm,
         ));
         if state.save_failed.get() {
-            let failure = NSMenuItem::sectionHeaderWithTitle(
-                &text("Can't Save · Recording Paused", "暂时无法保存 · 已暂停记录"),
-                mtm,
-            );
+            let failure = info(&text(
+                "Can't Save · Recording Paused",
+                "暂时无法保存 · 已暂停记录",
+            ));
             failure.setToolTip(Some(&text(
                 "Pending items are kept. Free up disk space or reconnect the storage, then retry.",
                 "待保存的内容已保留。请腾出磁盘空间或重新连接存储设备，然后重试。",
             )));
-            menu.addItem(&failure);
             add(9, "Retry Saving", "重试保存", "");
         }
         if !state.can_record {
@@ -180,16 +205,95 @@ impl StatusTarget {
                 mtm,
             ));
         } else if state.paused.get() {
+            if let Some(at) = state.resume_at.get() {
+                use objc2_foundation::{NSDate, NSDateFormatter, NSDateFormatterStyle};
+                let time = NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(
+                    &NSDate::dateWithTimeIntervalSince1970(at),
+                    NSDateFormatterStyle::NoStyle,
+                    NSDateFormatterStyle::ShortStyle,
+                );
+                let title = if state.chinese {
+                    format!("已暂停，{time} 恢复")
+                } else {
+                    format!("Paused until {time}")
+                };
+                info(&NSString::from_str(&title));
+            }
             add(5, "Resume Recording", "恢复记录", "");
         } else {
             add(2, "Pause for 5 Minutes", "暂停 5 分钟", "");
             add(3, "Pause for 1 Hour", "暂停 1 小时", "");
             add(4, "Pause Until Resumed", "暂停，直到手动恢复", "");
         }
+        if let Some(label) = state
+            .classification
+            .borrow()
+            .as_ref()
+            .and_then(|status| status())
+        {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
+                &text("Smart Categories", "智能分类"),
+                mtm,
+            ));
+            info(&NSString::from_str(label));
+        }
+        if let Some(label) = state.agent.borrow().as_deref() {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
+                &text("Agent Access", "Agent 接入"),
+                mtm,
+            ));
+            info(&NSString::from_str(label));
+            add(10, "Turn Off Agent Access", "关闭 Agent 接入", "");
+        }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        if state
+            .updates
+            .get()
+            .is_some_and(|handler| (handler.available)())
+        {
+            let install = add(8, "Install Update", "更新版本", "");
+            badge_update(&install);
+        }
         add(6, "Quit wdrop-dev", "退出 wdrop-dev", "q");
         menu
     }
+}
+
+fn badge_update(item: &NSMenuItem) {
+    use objc2_app_kit::{
+        NSBaselineOffsetAttributeName, NSColor, NSFont, NSFontAttributeName,
+        NSForegroundColorAttributeName,
+    };
+    use objc2_foundation::{NSMutableAttributedString, NSNumber, NSRange};
+
+    let title = item.title();
+    let label =
+        NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &title);
+    let dot = NSMutableAttributedString::initWithString(
+        NSMutableAttributedString::alloc(),
+        ns_string!("●"),
+    );
+    let badge = NSRange::new(0, dot.length());
+    // SAFETY: The ranges cover each string in UTF-16, using AppKit's attribute value types.
+    unsafe {
+        label.addAttribute_value_range(
+            NSFontAttributeName,
+            &NSFont::menuFontOfSize(0.),
+            NSRange::new(0, label.length()),
+        );
+        dot.addAttribute_value_range(NSFontAttributeName, &NSFont::systemFontOfSize(7.), badge);
+        dot.addAttribute_value_range(
+            NSForegroundColorAttributeName,
+            &NSColor::systemRedColor(),
+            badge,
+        );
+        dot.addAttribute_value_range(NSBaselineOffsetAttributeName, &NSNumber::new_i32(6), badge);
+        let _: () = msg_send![item, setAccessibilityLabel: &*title];
+    }
+    label.appendAttributedString(&dot);
+    item.setAttributedTitle(Some(&label));
 }
 
 pub struct StatusItem {
@@ -197,6 +301,23 @@ pub struct StatusItem {
     target: Retained<StatusTarget>,
 }
 
+/// Native drag destination for the status icon. The caller retains its window delegate.
+pub trait StatusItemDropHost {
+    fn status_button(&self) -> Option<Retained<NSStatusBarButton>>;
+    fn status_window(&self) -> Option<Retained<objc2_app_kit::NSWindow>> {
+        self.status_button()?.window()
+    }
+    fn highlight_drop(&self, highlight: bool) {
+        if let Some(button) = self.status_button() {
+            button.highlight(highlight);
+        }
+    }
+}
+impl StatusItemDropHost for StatusItem {
+    fn status_button(&self) -> Option<Retained<NSStatusBarButton>> {
+        self.item.button(self.target.mtm())
+    }
+}
 impl StatusItem {
     pub fn install(
         chinese: bool,
@@ -213,12 +334,16 @@ impl StatusItem {
         GlobalHotKeyEvent::set_event_handler(Some(handle_shortcut));
         let state = Rc::new(StatusState {
             callback: Box::new(callback),
+            updates: Cell::new(None),
+            classification: RefCell::default(),
+            agent: RefCell::default(),
             paused: Cell::new(false),
+            resume_at: Cell::new(None),
             save_failed: Cell::new(false),
             can_record,
             recording: Cell::new(true),
             chinese,
-            shortcuts: RefCell::new(Shortcuts::load(mtm)),
+            shortcuts: RefCell::new(ShortcutRuntime::load(mtm)),
         });
         CURRENT.replace(Rc::downgrade(&state));
         let target = StatusTarget::alloc(mtm).set_ivars(state);
@@ -255,6 +380,10 @@ impl StatusItem {
         } else {
             button.setTitle(ns_string!("W"));
         }
+        // SAFETY: NSStatusBarButton implements NSAccessibility.
+        unsafe {
+            let _: () = msg_send![&button, setAccessibilityLabel: ns_string!("wdrop-dev")];
+        }
         button.setToolTip(Some(ns_string!("wdrop-dev")));
         // SAFETY: The target implements statusClicked: and is retained until Drop.
         unsafe {
@@ -264,6 +393,35 @@ impl StatusItem {
         button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         PlatformCapabilities::set_preference_bool(STATUS_ITEM_VISIBLE, item.isVisible());
         Ok(Self { item, target })
+    }
+
+    #[cfg(feature = "native-smoke")]
+    pub fn smoke_menu(&self) -> Retained<NSMenu> {
+        self.target.menu()
+    }
+
+    /// Supply the localized queue status, or `None` when classification is off.
+    pub fn set_classification_handler(&self, status: impl Fn() -> Option<&'static str> + 'static) {
+        let state = self.target.ivars();
+        if state.can_record {
+            state.classification.replace(Some(Box::new(status)));
+        }
+    }
+
+    /// Supply the localized helper status, or `None` when Agent Access is off.
+    pub fn set_agent_status(&self, label: Option<&str>) {
+        let state = self.target.ivars();
+        if state.can_record {
+            state.agent.replace(label.map(str::to_owned));
+        }
+    }
+
+    /// The updater owns availability and the confirmation flow. Query it on each menu opening.
+    pub fn set_update_handler(&self, available: fn() -> bool, check: fn() -> bool) {
+        self.target
+            .ivars()
+            .updates
+            .set(Some(UpdateHandler { available, check }));
     }
 
     pub fn set_visible(&self, visible: bool) {
@@ -319,7 +477,16 @@ impl StatusItem {
         (!title.is_empty() && title != "W").then_some(title)
     }
 
+    pub fn set_pause_duration(&self, duration: Option<Duration>) {
+        self.target.ivars().resume_at.set(duration.map(|delay| {
+            objc2_foundation::NSDate::date().timeIntervalSince1970() + delay.as_secs_f64()
+        }));
+    }
+
     pub fn set_recording_state(&self, paused: bool, save_failed: bool) {
+        if !paused {
+            self.target.ivars().resume_at.set(None);
+        }
         self.target.ivars().paused.set(paused);
         self.target.ivars().save_failed.set(save_failed);
         self.update_recording_appearance();
@@ -333,16 +500,14 @@ impl StatusItem {
     fn update_recording_appearance(&self) {
         let state = self.target.ivars();
         if let Some(button) = self.item.button(self.target.mtm()) {
-            button.setAppearsDisabled(
-                !state.recording.get() || state.paused.get() || state.save_failed.get(),
-            );
+            button.setAppearsDisabled(state.paused.get() || state.save_failed.get());
         }
     }
 }
 
 impl Drop for StatusItem {
     fn drop(&mut self) {
-        self.target.ivars().shortcuts.borrow_mut().suspend();
+        self.target.ivars().shortcuts.borrow_mut().disconnect();
         // SAFETY: This balances the observation registered during installation.
         unsafe {
             let _: () = msg_send![

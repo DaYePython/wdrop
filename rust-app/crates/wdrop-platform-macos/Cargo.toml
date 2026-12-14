@@ -23,3 +23,8 @@ wdrop-persistence = { path = "../wdrop-persistence" }
 objc2-core-graphics = { version = "0.3.2", features = ["CGEvent", "CGEventSource", "CGEventTypes"] }
 objc2-uniform-type-identifiers = "0.3.2"
 global-hotkey = "0.8.0"
+
+[[example]]
+name = "native_status"
+path = "src/status/native_smoke.rs"
+required-features = ["native-smoke"]

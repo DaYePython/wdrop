@@ -58,8 +58,7 @@ impl Agent {
     ) {
         self.database = database.to_owned();
         self.writable = writable;
-        self.enabled =
-            Mac::preference_bool(ENABLED, false) && Mac::preference_bool(EXPLAINED, false);
+        self.enabled = enabled();
         self.explained = Mac::preference_bool(EXPLAINED, false);
         self.reads_shelf = Mac::preference_bool(READS_SHELF, true);
         self.reads_library = Mac::preference_bool(READS_LIBRARY, true);
@@ -99,6 +98,7 @@ impl Agent {
     }
 
     fn sync(&mut self, bridge: &Bridge) {
+        self.enabled = enabled();
         self.helper_available =
             bridge.available(&self.database, self.writable) && !bridge.status.helper.is_empty();
         self.status = bridge.status.clone();
@@ -156,6 +156,40 @@ impl Agent {
 
 pub(crate) fn start(database: &Path, cx: &mut App) {
     bridge::start(database, cx);
+    publish_status(cx);
+    cx.observe_global::<Bridge>(|cx| publish_status(cx))
+        .detach();
+}
+
+fn enabled() -> bool {
+    Mac::preference_bool(ENABLED, false) && Mac::preference_bool(EXPLAINED, false)
+}
+
+fn menu_status(status: &Status, chinese: bool) -> Option<String> {
+    enabled().then(|| connection_label(status, chinese))
+}
+
+fn connection_label(status: &Status, chinese: bool) -> String {
+    let key = if status.failed || !status.enabled {
+        "Couldn’t Start Agent Access"
+    } else if status.connections == 0 {
+        "Waiting for an Agent"
+    } else {
+        "%lld Connected"
+    };
+    crate::localized(key, chinese, false).replace("%lld", &status.connections.to_string())
+}
+
+fn publish_status(cx: &App) {
+    let bridge = cx.global::<Bridge>();
+    crate::services::with_status(cx, |item, chinese| {
+        item.set_agent_status(menu_status(&bridge.status, chinese).as_deref());
+    });
+}
+
+pub(crate) fn disable_agent_access(cx: &mut App) {
+    Mac::set_preference_bool(ENABLED, false);
+    apply_preferences(cx);
 }
 
 pub(super) fn apply_preferences(cx: &mut App) {
@@ -266,14 +300,8 @@ fn status_row(manager: &ManagementWindow, dark: bool) -> AnyElement {
         manager.t("Unavailable")
     } else if !agent.enabled {
         manager.t("Off")
-    } else if agent.status.failed || !agent.status.enabled {
-        manager.t("Couldn’t Start Agent Access")
-    } else if agent.status.connections == 0 {
-        manager.t("Waiting for an Agent")
     } else {
-        manager
-            .t("%lld Connected")
-            .replace("%lld", &agent.status.connections.to_string())
+        connection_label(&agent.status, manager.chinese)
     };
     row(&manager.t("Status"), None, value_label(&label, dark), dark)
 }
@@ -886,4 +914,38 @@ fn activity_label(outcome: &str) -> &'static str {
         "needs_user" => "Needs Your Input",
         _ => "Failed",
     }
+}
+
+#[cfg(all(test, feature = "native-smoke"))]
+#[gpui::test]
+fn status_menu_requires_consent_and_turns_off_agent_access(cx: &mut gpui::TestAppContext) {
+    Mac::isolate_smoke_preferences();
+    Mac::set_preference_bool(ENABLED, true);
+    Mac::set_preference_bool(EXPLAINED, false);
+    let mut state = Status {
+        enabled: true,
+        ..Default::default()
+    };
+    assert_eq!(menu_status(&state, false), None);
+    Mac::set_preference_bool(EXPLAINED, true);
+    assert_eq!(
+        menu_status(&state, false).as_deref(),
+        Some("Waiting for an Agent")
+    );
+    state.connections = 2;
+    assert_eq!(menu_status(&state, true).as_deref(), Some("已连接 2 个"));
+    state.failed = true;
+    assert_eq!(
+        menu_status(&state, false).as_deref(),
+        Some("Couldn’t Start Agent Access")
+    );
+    cx.update(|app| {
+        app.set_global(Bridge::default());
+        super::disable_agent_access(app);
+    });
+    assert_eq!(menu_status(&state, false), None);
+    assert!(!Mac::preference_bool(ENABLED, true));
+    assert!(Mac::preference_bool(EXPLAINED, false));
+    Mac::remove_preference(ENABLED);
+    Mac::remove_preference(EXPLAINED);
 }

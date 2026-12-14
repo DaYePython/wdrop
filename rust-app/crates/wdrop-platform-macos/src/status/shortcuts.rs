@@ -22,14 +22,15 @@ struct ShortcutSlot {
     hotkey: HotKey,
 }
 
-pub(super) struct Shortcuts {
+pub struct ShortcutRuntime {
     manager: Option<GlobalHotKeyManager>,
     slots: [Option<ShortcutSlot>; 3],
     suspended: bool,
+    pressed: std::collections::HashSet<u32>,
 }
 
-impl Shortcuts {
-    pub(super) fn load(mtm: MainThreadMarker) -> Self {
+impl ShortcutRuntime {
+    pub fn load(mtm: MainThreadMarker) -> Self {
         let manager = GlobalHotKeyManager::new()
             .map_err(|error| {
                 eprintln!("Could not initialize global shortcuts: {error}");
@@ -39,6 +40,7 @@ impl Shortcuts {
             manager,
             slots: [None, None, None],
             suspended: false,
+            pressed: Default::default(),
         };
         for (index, preference) in PREFERENCE_KEYS.iter().enumerate() {
             let fallback = if index == 0 {
@@ -74,8 +76,12 @@ impl Shortcuts {
         shortcuts
     }
 
-    pub(super) fn action(&self, id: u32) -> Option<StatusAction> {
-        if self.suspended {
+    pub fn action(&mut self, id: u32, event: global_hotkey::HotKeyState) -> Option<StatusAction> {
+        if event == global_hotkey::HotKeyState::Released {
+            self.pressed.remove(&id);
+            return None;
+        }
+        if self.suspended || !self.pressed.insert(id) {
             return None;
         }
         self.slots
@@ -94,7 +100,7 @@ impl Shortcuts {
         item.setKeyEquivalentModifierMask(menu_modifiers(slot.hotkey.mods));
     }
 
-    pub(super) fn labels(&self) -> [String; 3] {
+    pub fn labels(&self) -> [String; 3] {
         std::array::from_fn(|index| {
             self.slots[index]
                 .as_ref()
@@ -103,7 +109,7 @@ impl Shortcuts {
         })
     }
 
-    pub(super) fn set(
+    pub fn set(
         &mut self,
         index: usize,
         keystroke: Option<&gpui::Keystroke>,
@@ -150,12 +156,22 @@ impl Shortcuts {
             let _ = manager.unregister(hotkey);
             return Err(error.to_string());
         }
+        if let Some(old) = &self.slots[index] {
+            self.pressed.remove(&old.hotkey.id());
+        }
         self.slots[index] = Some(ShortcutSlot {
             keystroke: keystroke.clone(),
             hotkey,
         });
         PlatformCapabilities::set_preference_string(PREFERENCE_KEYS[index], &keystroke.unparse());
         Ok(())
+    }
+
+    pub(super) fn disconnect(&mut self) {
+        self.suspend();
+        // AppKit can retain an action target through the end of its autorelease pool.
+        // Release the Carbon event handler immediately so the next install can bind it.
+        self.manager = None;
     }
 
     pub(super) fn suspend(&mut self) {
@@ -169,6 +185,7 @@ impl Shortcuts {
                 }
             }
         }
+        self.pressed.clear();
         self.suspended = true;
     }
 
@@ -196,6 +213,9 @@ impl Shortcuts {
             manager
                 .unregister(previous.hotkey)
                 .map_err(|error| error.to_string())?;
+        }
+        if let Some(old) = &self.slots[index] {
+            self.pressed.remove(&old.hotkey.id());
         }
         self.slots[index] = None;
         Ok(())
@@ -336,7 +356,7 @@ fn normalize_key(key: &str) -> (String, bool) {
 
 fn native_menu_key(key: &str) -> Option<String> {
     let (key, _) = normalize_key(key);
-    let key = match key.as_str() {
+    let key = match key.to_ascii_lowercase().as_str() {
         "f1" => '\u{f704}',
         "f2" => '\u{f705}',
         "f3" => '\u{f706}',
@@ -364,8 +384,13 @@ fn native_menu_key(key: &str) -> Option<String> {
         "backspace" => '\u{7f}',
         "delete" => '\u{f728}',
         "escape" => '\u{1b}',
-        "enter" | "return" => '↩',
-        "tab" => '⇥',
+        "enter" | "return" => '\r',
+        "comma" => ',',
+        "period" => '.',
+        "slash" => '/',
+        "minus" => '-',
+        "equal" => '=',
+        "tab" => '\t',
         "space" => ' ',
         "up" => '\u{f700}',
         "down" => '\u{f701}',
@@ -723,6 +748,48 @@ mod tests {
 
     fn key(value: &str) -> gpui::Keystroke {
         gpui::Keystroke::parse(value).unwrap()
+    }
+
+    #[test]
+    fn recorded_special_keys_match_the_native_menu_equivalent() {
+        assert_eq!(native_menu_key("enter").as_deref(), Some("\r"));
+        assert_eq!(native_menu_key("tab").as_deref(), Some("\t"));
+        assert_eq!(native_menu_key("F12").as_deref(), Some("\u{f70f}"));
+        assert_eq!(native_menu_key("comma").as_deref(), Some(","));
+    }
+
+    #[test]
+    fn shortcut_only_fires_on_initial_press_outside_tracking() {
+        use global_hotkey::HotKeyState::{Pressed, Released};
+        let stroke = key(DEFAULT_SHEET_SHORTCUT);
+        let binding = hotkey(&stroke).unwrap();
+        let mut runtime = ShortcutRuntime {
+            slots: [
+                Some(ShortcutSlot {
+                    keystroke: stroke,
+                    hotkey: binding,
+                }),
+                None,
+                None,
+            ],
+            manager: None,
+            suspended: false,
+            pressed: Default::default(),
+        };
+        assert_eq!(
+            runtime.action(binding.id(), Pressed),
+            Some(StatusAction::ToggleSheet)
+        );
+        assert_eq!(runtime.action(binding.id(), Pressed), None);
+        assert_eq!(runtime.action(binding.id(), Released), None);
+        runtime.suspend();
+        assert_eq!(runtime.action(binding.id(), Pressed), None);
+        runtime.restore();
+        assert_eq!(runtime.action(binding.id(), Released), None);
+        assert_eq!(
+            runtime.action(binding.id(), Pressed),
+            Some(StatusAction::ToggleSheet)
+        );
     }
 
     #[test]

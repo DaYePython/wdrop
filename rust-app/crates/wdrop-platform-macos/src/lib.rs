@@ -17,7 +17,7 @@ pub use clipboard::{
 #[cfg(target_os = "macos")]
 pub use paste::{PasteOutcome, PasteRequest};
 #[cfg(target_os = "macos")]
-pub use status::{StatusAction, StatusItem};
+pub use status::{ShortcutRuntime, StatusAction, StatusItem, StatusItemDropHost};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -34,7 +34,7 @@ pub use menu::MenuEntry;
 mod preferences;
 
 #[cfg(target_os = "macos")]
-pub use macos::PlatformCapabilities;
+pub use macos::{PlatformCapabilities, WindowPlacement};
 
 #[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy, Debug, Default)]

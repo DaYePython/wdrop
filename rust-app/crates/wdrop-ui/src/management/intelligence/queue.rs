@@ -1,6 +1,8 @@
 use super::*;
 use client::Decision;
 use std::{
+    cell::Cell,
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -14,11 +16,23 @@ fn revision() -> u64 {
     REVISION.load(Ordering::SeqCst)
 }
 
-struct Status(&'static str);
+struct Status(Rc<Cell<&'static str>>);
 impl gpui::Global for Status {}
 
 pub(super) fn status(app: &App) -> &'static str {
-    app.try_global::<Status>().map_or("Working", |s| s.0)
+    app.try_global::<Status>().map_or("Working", |s| s.0.get())
+}
+
+fn menu_status(key: &'static str, chinese: bool) -> Option<&'static str> {
+    if !enabled() {
+        return None;
+    }
+    let key = if Mac::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) {
+        "API key is invalid"
+    } else {
+        key
+    };
+    Some(crate::localized(key, chinese, false))
 }
 
 struct Pending {
@@ -31,6 +45,8 @@ struct Pending {
 
 #[derive(Default)]
 struct Worker {
+    // Keep only the result of an idle configuration check, never the credential.
+    configured: Option<(u64, bool)>,
     pending: Option<Pending>,
 }
 
@@ -45,6 +61,22 @@ impl Worker {
         let db = db::open(path, true)?;
         if self.pending.is_none() {
             let Some(mut item) = db::next(&db, &scope)? else {
+                // Without work, connect() never runs and the queue would report Working
+                // even after the model was cleared. Probe once per settings revision.
+                if self
+                    .configured
+                    .is_none_or(|(checked, _)| checked != version)
+                {
+                    let provider = Provider::selected(false);
+                    let settings = Settings::load(provider);
+                    let configured = settings.valid()
+                        && !settings.model().is_empty()
+                        && provider.key()?.is_some();
+                    self.configured = Some((version, configured));
+                }
+                if self.configured == Some((version, false)) {
+                    return Err(Failure::MissingKey);
+                }
                 return Ok(false);
             };
             let choices = Catalog::load().automatic();
@@ -54,6 +86,7 @@ impl Worker {
             } else {
                 let settings = Settings::load(Provider::selected(false));
                 let client = settings.connect()?;
+                self.configured = Some((version, true));
                 if !scope.current() || revision() != version {
                     return Ok(false);
                 }
@@ -115,6 +148,11 @@ impl Worker {
 }
 
 pub(super) fn start(path: PathBuf, cx: &mut App) {
+    let current = Rc::new(Cell::new("Working"));
+    cx.set_global(Status(current.clone()));
+    crate::services::with_status(cx, |item, chinese| {
+        item.set_classification_handler(move || menu_status(current.get(), chinese));
+    });
     cx.spawn(async move |cx| {
         let mut worker = Worker::default();
         let mut backoff = 1;
@@ -156,7 +194,7 @@ pub(super) fn start(path: PathBuf, cx: &mut App) {
                     if status(app) == status_key && !saved {
                         return;
                     }
-                    app.set_global(Status(status_key));
+                    app.global::<Status>().0.set(status_key);
                     for handle in app
                         .windows()
                         .into_iter()
@@ -187,4 +225,36 @@ pub(super) fn start(path: PathBuf, cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(all(test, feature = "native-smoke"))]
+#[gpui::test]
+fn status_menu_follows_classification_queue_and_preferences(cx: &mut gpui::TestAppContext) {
+    Mac::isolate_smoke_preferences();
+    Mac::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
+    assert_eq!(menu_status("Working", false), None);
+    Mac::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
+    Mac::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 1.0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wdrop.sqlite");
+    wdrop_persistence::DatabaseWriter::open(&path).unwrap();
+    cx.update(|app| start(path, app));
+    cx.run_until_parked();
+    cx.update(|app| assert_eq!(status(app), "Not set up: add an API key"));
+    assert_eq!(
+        menu_status("Too many requests, retrying later", false),
+        Some("Too many requests, retrying later")
+    );
+    Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, true);
+    assert_eq!(menu_status("Working", true), Some("API Key 无效"));
+    Mac::set_preference_bool(Pref::CLASSIFICATION_ENABLED, false);
+    assert_eq!(menu_status("Working", false), None);
+    for key in [
+        Pref::CLASSIFICATION_ENABLED,
+        Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE,
+        Pref::CLASSIFICATION_ENABLED_SINCE,
+        Pref::CLASSIFICATION_KEY_REJECTED,
+    ] {
+        Mac::remove_preference(key);
+    }
 }

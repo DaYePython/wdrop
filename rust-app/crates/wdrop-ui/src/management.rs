@@ -12,6 +12,7 @@ use wdrop_persistence::{
 use wdrop_platform_macos::MenuEntry;
 
 mod agent;
+pub(super) use agent::disable_agent_access;
 mod browser;
 mod commands;
 mod controls;
