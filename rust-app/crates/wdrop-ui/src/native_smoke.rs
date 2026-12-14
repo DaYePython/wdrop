@@ -11,13 +11,15 @@ use objc2_app_kit::{
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSTextInputClient, NSTextInputContext,
 };
-use objc2_foundation::{NSArray, NSData, NSNotFound};
+use objc2_foundation::{NSArray, NSData, NSNotFound, NSObjectProtocol};
 use objc2_foundation::{NSDictionary, NSPoint, NSString};
 use std::time::Duration;
 use wdrop_persistence::{DatabaseReader, Representation};
 use wdrop_platform_macos::{ClipboardMonitor, PasteOutcome, PasteRequest, StatusItem};
 
 pub use crate::management::smoke::run as run_management;
+mod interactions;
+mod receiver;
 
 // GPUI 0.2.2 registers its NSTextInputClient ranges as {NSRange=QQ}.
 // Foundation's binding spells the same struct _NSRange. Keep objc2's ABI checks on.
@@ -156,6 +158,12 @@ async fn answer_save_prompt(
     title: &'static str,
     cx: &mut AsyncApp,
 ) {
+    let previous = frontmost();
+    println!(
+        "Before prompt {title}: foreground={:?} key={}",
+        frontmost(),
+        panel.isKeyWindow()
+    );
     let label = handle
         .update(cx, |sheet, window, cx| {
             sheet.prompt_retry(window, cx);
@@ -166,6 +174,18 @@ async fn answer_save_prompt(
         wait_until(&handle, cx, |s| s.shown && panel.attachedSheet().is_some()).await,
         "save alert stays attached to the visible Sheet",
     );
+    // Exercise AppKit's activating alert path even when the panel stayed nonactivating.
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    check(
+        wait_until(&handle, cx, |_| {
+            frontmost() == Some(std::process::id() as i32)
+        })
+        .await,
+        "attached alert activated Sheet process",
+    );
+    println!("Prompt displayed: foreground={:?}", frontmost());
     let alert = panel.attachedSheet().unwrap();
     check(press_button(&alert.contentView().unwrap(), label), title);
     check(
@@ -174,6 +194,13 @@ async fn answer_save_prompt(
         })
         .await,
         "dismissing the alert keeps the Sheet open",
+    );
+    check(
+        wait_until(&handle, cx, |_| {
+            panel.isKeyWindow() && frontmost() == previous
+        })
+        .await,
+        &format!("{title} restores the previous foreground app and key Sheet"),
     );
 }
 
@@ -421,6 +448,76 @@ async fn test_clipboard(
         .await,
         "reopen reflects hidden writes",
     );
+    {
+        handle
+            .update(cx, |s, _, cx| s.expand(stack.row_id, cx))
+            .unwrap();
+        check(
+            wait_until(&handle, cx, |s| {
+                s.expanded.is_some() && s.items().len() == 2
+            })
+            .await,
+            "expand reference stack before Quick Look",
+        );
+        if check_focus {
+            key(panel, " ", 49, false);
+        } else {
+            handle.update(cx, |s, _, cx| s.toggle_preview(cx)).unwrap();
+        }
+        check(
+            wait_until(&handle, cx, |_| {
+                NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
+                    .windows()
+                    .iter()
+                    .any(|w| {
+                        if !w.isVisible() {
+                            return false;
+                        }
+                        let Some(view) = w.contentView() else {
+                            return false;
+                        };
+                        if !view.respondsToSelector(objc2::sel!(previewItem)) {
+                            return false;
+                        }
+                        // SAFETY: QLPreviewView.previewItem is the assigned file URL.
+                        let url: Option<Retained<objc2_foundation::NSURL>> =
+                            unsafe { msg_send![&*view, previewItem] };
+                        url.and_then(|url| url.to_file_path())
+                            .and_then(|p| p.canonicalize().ok())
+                            .as_ref()
+                            == Some(&expected[0])
+                            && (!check_focus || panel.isKeyWindow())
+                    })
+            })
+            .await,
+            "Quick Look receives first file URL and preserves key status when testing focus",
+        );
+        if check_focus {
+            key(panel, "\u{1b}", 53, false);
+            check(
+                wait_until(&handle, cx, |s| {
+                    s.quick_look.is_none() && s.expanded.is_some()
+                })
+                .await,
+                "first Escape keeps stack open",
+            );
+            key(panel, "\u{1b}", 53, false);
+        } else {
+            handle
+                .update(cx, |s, _, cx| {
+                    s.toggle_preview(cx);
+                    s.collapse(cx);
+                })
+                .unwrap();
+        }
+        check(
+            wait_until(&handle, cx, |s| {
+                s.shown && s.quick_look.is_none() && s.expanded.is_none()
+            })
+            .await,
+            "close file preview then collapse stack",
+        );
+    }
     board.clearContents();
     key(panel, "1", 18, true);
     check(
@@ -466,6 +563,62 @@ async fn test_clipboard(
             Timer::after(Duration::from_millis(250)).await;
             capture(panel, path);
         }
+        if let Some(root) = std::env::var_os("WDROP_PASTE_FIXTURE").map(PathBuf::from) {
+            let previous = frontmost();
+            let other = root.join("other");
+            let pid = std::fs::read_to_string(other.join("ready"))
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .parse::<i32>()
+                .unwrap();
+            let label = handle
+                .update(cx, |sheet, window, cx| {
+                    sheet.prompt_retry(window, cx);
+                    sheet.t("Cancel")
+                })
+                .unwrap();
+            check(
+                wait_until(&handle, cx, |_| panel.attachedSheet().is_some()).await,
+                "alert before intentional app switch",
+            );
+            let alert = panel.attachedSheet().unwrap();
+            receiver::command(&other, "activate");
+            check(
+                wait_until(&handle, cx, |_| frontmost() == Some(pid)).await,
+                "other receiver took foreground during alert",
+            );
+            check(
+                press_button(&alert.contentView().unwrap(), label),
+                "cancel after switch",
+            );
+            check(
+                wait_until(&handle, cx, |s| {
+                    !s.save_prompt_open
+                        && !s.shown
+                        && !panel.isVisible()
+                        && frontmost() == Some(pid)
+                })
+                .await,
+                "switch away dismisses Sheet and leaves chosen receiver frontmost",
+            );
+            receiver::command(&root.join("target"), "activate");
+            check(
+                wait_until(&handle, cx, |_| frontmost() == previous).await,
+                "restore fixture target after switch",
+            );
+            handle
+                .update(cx, |sheet, w, cx| sheet.show(Zone::Clipboard, w, cx))
+                .unwrap();
+            check(
+                wait_until(&handle, cx, |s| {
+                    !s.loading && panel.isKeyWindow() && s.pending_save_failure()
+                })
+                .await,
+                "pending save survives switch",
+            );
+        }
         answer_save_prompt(handle, panel, "Cancel", cx).await;
         check(
             handle
@@ -507,6 +660,54 @@ async fn test_clipboard(
         .update(cx, |sheet, window, cx| sheet.hide(window, cx))
         .unwrap();
     board.clearContents();
+}
+
+async fn test_card_menu(handle: WindowHandle<SheetWindow>, panel: &NSWindow, cx: &mut AsyncApp) {
+    let writable = handle
+        .update(cx, |s, _, _| std::mem::replace(&mut s.writable, true))
+        .unwrap();
+    for (label, sensitive, offset) in [
+        ("Mark as Sensitive", true, 28.),
+        ("Not Sensitive", false, 150.),
+    ] {
+        let (bounds, title) = handle
+            .read_with(cx, |s, _| {
+                (s.scroll.bounds_for_item(0).unwrap(), s.t(label))
+            })
+            .unwrap();
+        let height = panel.contentView().unwrap().bounds().size.height;
+        let click = NSPoint::new(
+            f64::from(f32::from(bounds.left())) + offset,
+            height - f64::from(f32::from(bounds.top())) - offset,
+        );
+        let expected = panel.convertPointToScreen(NSPoint::new(
+            click.x,
+            height - f64::from(f32::from(bounds.center().y)),
+        ));
+        let measured = Mac::select_next_menu_item(title);
+        // GPUI maps Control-click to the same right-button event as a physical mouse.
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,click,NSEventModifierFlags::Control,0.,panel.windowNumber(),None,1,1,1.).unwrap();
+            panel.sendEvent(&event);
+        }
+        let applied = wait_until(&handle, cx, |s| {
+            s.shown
+                && s.items()
+                    .first()
+                    .is_some_and(|item| item.is_sensitive == sensitive)
+                && s.hovered.is_none()
+        })
+        .await;
+        check(applied, label);
+        let actual = measured.try_recv().expect("visible AppKit card menu");
+        println!("Card menu bottom left {actual:?}, expected {expected:?}");
+        check(
+            (actual.x - expected.x).abs() <= 1. && (actual.y - expected.y).abs() <= 1.,
+            "right click x and card midline y",
+        );
+    }
+    handle.update(cx, |s, _, _| s.writable = writable).unwrap();
 }
 
 async fn test_input(handle: WindowHandle<SheetWindow>, panel: &NSWindow, cx: &mut AsyncApp) {
@@ -649,12 +850,34 @@ fn run_checks(
                 if let Some(path) = destination {
                     capture(&panel, path);
                 }
+                test_card_menu(handle, &panel, cx).await;
                 test_input(handle, &panel, cx).await;
+                if let Some(root) = std::env::var_os("WDROP_PASTE_FIXTURE") {
+                    receiver::test(handle, &panel, PathBuf::from(root), cx).await;
+                    interactions::test(handle, &panel, &paths, cx).await;
+                }
             } else {
                 println!("Clipboard-only run. Foreground focus and IME checks require an unlocked desktop.");
             }
+            if !check_focus {
+                let board = handle.update(cx, |sheet, window, cx| {
+                    sheet.paste_transformed(crate::actions::TextTransform::Upper, window, cx);
+                    sheet.pasteboard.clone().unwrap()
+                }).unwrap();
+                check(wait_until(&handle, cx, |s| !s.shown).await &&
+                    data(&board, 0, "public.utf8-plain-text").as_deref() == Some(b"REVIEW IS FRIDAY AT 3 PM.\nBRING THE SECOND DRAFT AND THE NOTES FROM LAST TIME."),
+                    "transformed export writes uppercase text to private board");
+                handle.update(cx, |sheet, window, cx| sheet.show(Zone::Clipboard, window, cx)).unwrap();
+                check(wait_until(&handle, cx, |s| !s.loading && s.items().first().is_some_and(|item| item.title == "Review is Friday at 3 PM.")).await,
+                    "transformed export preserves original card after reopening");
+            }
             test_clipboard(handle, &panel, &paths, failure_image, check_focus, cx).await;
-            if check_focus { check(prior == frontmost(), "foreground preserved after dismissal"); }
+            if check_focus {
+                println!("After hide request: prior={prior:?} foreground={:?} self={} key={} visible={}",frontmost(),std::process::id(),panel.isKeyWindow(),panel.isVisible());
+                check(wait_until(&handle,cx,|s| !s.shown && !panel.isKeyWindow() && !panel.isVisible()).await,"completed AppKit dismissal");
+                println!("After orderOut: foreground={:?}",frontmost());
+                check(prior == frontmost(), "foreground preserved after dismissal");
+            }
             handle
                 .update(cx, |sheet, _, _| {
                     sheet.capture_task = None;

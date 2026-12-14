@@ -4,11 +4,12 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel,
 };
 use objc2_app_kit::{NSEvent, NSMenu, NSMenuItem};
-use objc2_foundation::{NSObject, NSString, ns_string};
+use objc2_foundation::{NSObject, NSPoint, NSString, ns_string};
 use std::cell::Cell;
 
 pub enum MenuEntry<T> {
     Item(String, T, bool),
+    Section(String),
     Submenu(String, Vec<Self>),
     Separator,
 }
@@ -37,6 +38,10 @@ fn build<T>(
     for entry in entries {
         match entry {
             MenuEntry::Separator => menu.addItem(&NSMenuItem::separatorItem(target.mtm())),
+            MenuEntry::Section(title) => menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
+                &NSString::from_str(&title),
+                target.mtm(),
+            )),
             MenuEntry::Item(title, value, checked) => {
                 // SAFETY: The selection target implements this action and outlives the entire popup.
                 let item = unsafe {
@@ -70,16 +75,116 @@ fn build<T>(
 
 impl PlatformCapabilities {
     pub async fn popup<T: Send + 'static>(entries: Vec<MenuEntry<T>>) -> Option<T> {
+        Self::show_menu(entries, None).await
+    }
+
+    /// Convert GPUI's top-left view coordinates to AppKit screen points before menu tracking starts.
+    pub fn menu_anchor(
+        window: &gpui::Window,
+        position: gpui::Point<gpui::Pixels>,
+    ) -> Option<NSPoint> {
+        let view = Self::view(window).ok()?;
+        let bounds = view.bounds();
+        let x = f32::from(position.x) as f64;
+        let y = f32::from(position.y) as f64;
+        let local = NSPoint::new(
+            bounds.origin.x + x,
+            bounds.origin.y
+                + if view.isFlipped() {
+                    y
+                } else {
+                    bounds.size.height - y
+                },
+        );
+        Some(
+            view.window()?
+                .convertPointToScreen(view.convertPoint_toView(local, None)),
+        )
+    }
+
+    pub async fn popup_above<T: Send + 'static>(
+        entries: Vec<MenuEntry<T>>,
+        anchor: NSPoint,
+    ) -> Option<T> {
+        Self::show_menu(entries, Some(anchor)).await
+    }
+
+    async fn show_menu<T: Send + 'static>(
+        entries: Vec<MenuEntry<T>>,
+        bottom_left: Option<NSPoint>,
+    ) -> Option<T> {
         panel(move |mtm: MainThreadMarker| {
             let target = Selection::alloc(mtm).set_ivars(Cell::new(None));
             // SAFETY: NSObject initialization preserves the initialized selection cell.
             let target: Retained<Selection> = unsafe { msg_send![super(target), init] };
             let mut values = Vec::new();
             let menu = build(entries, &target, &mut values);
-            menu.popUpMenuPositioningItem_atLocation_inView(None, NSEvent::mouseLocation(), None);
+            #[cfg(feature = "native-smoke")]
+            smoke::drive_if_requested(&menu);
+            // AppKit positions the first row below a five-point top inset.
+            const TOP_INSET: f64 = 5.;
+            let top_left = match bottom_left {
+                Some(anchor) => NSPoint::new(anchor.x, anchor.y + menu.size().height - TOP_INSET),
+                None => NSEvent::mouseLocation(),
+            };
+            menu.popUpMenuPositioningItem_atLocation_inView(None, top_left, None);
             target.ivars().get().map(|index| values.swap_remove(index))
         })
         .await
         .flatten()
+    }
+}
+
+#[cfg(feature = "native-smoke")]
+mod smoke {
+    use super::*;
+    use block2::RcBlock;
+    use dispatch2::MainThreadBound;
+    use objc2_app_kit::{NSApplication, NSEventTrackingRunLoopMode};
+    use objc2_foundation::{NSRunLoop, NSTimer};
+    use std::ptr::NonNull;
+
+    struct Request {
+        title: &'static str,
+        measured: async_channel::Sender<NSPoint>,
+    }
+
+    thread_local! {
+        static NEXT: Cell<Option<Request>> = const { Cell::new(None) };
+    }
+
+    impl PlatformCapabilities {
+        pub fn select_next_menu_item(title: &'static str) -> async_channel::Receiver<NSPoint> {
+            let (measured, receiver) = async_channel::bounded(1);
+            NEXT.set(Some(Request { title, measured }));
+            receiver
+        }
+    }
+
+    pub(super) fn drive_if_requested(menu: &Retained<NSMenu>) {
+        let Some(request) = NEXT.take() else { return };
+        let menu = MainThreadBound::new(menu.clone(), menu.mtm());
+        let select = RcBlock::new(move |_: NonNull<NSTimer>| {
+            let mtm = MainThreadMarker::new().unwrap();
+            let menu = menu.get(mtm);
+            let size = menu.size();
+            let windows = NSApplication::sharedApplication(mtm).windows();
+            if let Some(window) = windows
+                .iter()
+                .find(|w| w.isVisible() && w.frame().size == size)
+            {
+                let _ = request.measured.try_send(window.frame().origin);
+            }
+            let index = menu.indexOfItemWithTitle(&NSString::from_str(request.title));
+            if index >= 0 {
+                menu.performActionForItemAtIndex(index);
+            }
+            menu.cancelTrackingWithoutAnimation();
+        });
+        // SAFETY: The main run loop fires the timer once during AppKit menu tracking.
+        unsafe {
+            let timer = NSTimer::timerWithTimeInterval_repeats_block(0.2, false, &select);
+            NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSEventTrackingRunLoopMode);
+        }
     }
 }

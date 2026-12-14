@@ -10,6 +10,23 @@ pub(super) fn reader(path: &Path) -> Result<DatabaseReader, PersistenceError> {
     Ok(reader)
 }
 
+fn missing_files(
+    db: &DatabaseReader,
+    items: &[ItemSummary],
+) -> std::collections::HashSet<uuid::Uuid> {
+    items
+        .iter()
+        .filter(|item| !item.is_stack && item.storage == wdrop_domain::StorageMode::Reference)
+        .filter_map(|item| item.id)
+        .filter(|id| {
+            matches!(
+                db.reference_health(*id),
+                Ok(Some(wdrop_domain::ReferenceHealth::Missing))
+            )
+        })
+        .collect()
+}
+
 impl SheetWindow {
     pub(super) fn cancel_queries(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -21,6 +38,7 @@ impl SheetWindow {
     }
 
     pub(super) fn refresh(&mut self, preserve_selection: bool, cx: &mut Context<Self>) {
+        self.close_card_menu();
         self.cancel_queries();
         let generation = self.generation;
         let query = self.browse.query(&self.query, Local::now());
@@ -36,18 +54,32 @@ impl SheetWindow {
         let path = self.database.clone();
         let request = query.clone();
         let stack_id = self.expanded.as_ref().map(|(id, _)| *id);
+        let stack_uuid = self
+            .rows
+            .iter()
+            .find(|i| Some(i.row_id) == stack_id)
+            .and_then(|i| i.id);
         let read = cx.background_spawn(async move {
             let db = reader(&path)?;
             let rows = db.query_items(&request)?.rows;
             let stack = if let Some(id) = stack_id
-                && rows.iter().any(|item| item.row_id == id && item.is_stack)
+                && rows
+                    .iter()
+                    .any(|item| item.row_id == id && item.id == stack_uuid && item.is_stack)
             {
-                let members = db.stack_members(id)?;
+                let members = match stack_uuid {
+                    Some(uuid) => db.expand_stack((id, uuid))?,
+                    None => db.stack_members(id)?,
+                };
                 (!members.is_empty()).then_some((id, members))
             } else {
                 None
             };
-            Ok::<_, PersistenceError>((rows, stack))
+            let mut missing = missing_files(&db, &rows);
+            if let Some((_, members)) = &stack {
+                missing.extend(missing_files(&db, members));
+            }
+            Ok::<_, PersistenceError>((rows, stack, missing))
         });
         self.row_task = Some(cx.spawn(async move |weak, cx| {
             let result = read.await;
@@ -55,11 +87,13 @@ impl SheetWindow {
                 if generation != sheet.generation {
                     return;
                 }
+                sheet.close_card_menu();
                 sheet.loading = false;
                 sheet.previews.clear();
                 sheet.media.clear();
                 match result {
-                    Ok((rows, stack)) => {
+                    Ok((rows, stack, missing)) => {
+                        sheet.missing_files = missing;
                         let still_expanded = sheet.expanded.as_ref().map(|(id, _)| *id) == stack_id;
                         if !preserve_selection {
                             sheet.selection.reset(rows.len());
@@ -151,9 +185,7 @@ impl SheetWindow {
                 let item = self.items().get(i)?;
                 (card_media::needed(item)
                     && !self.media.contains_key(&item.row_id)
-                    && (!item.is_sensitive
-                        || self.hovered == Some(item.row_id)
-                        || self.selection.ordered.contains(&i)))
+                    && (!item.is_sensitive || self.hovered == Some(item.row_id)))
                 .then(|| item.clone())
             })
             .collect::<Vec<_>>();
@@ -199,9 +231,7 @@ impl SheetWindow {
                     && matches!(item.kind.as_str(), "text" | "richText")
                     && !item.is_file
                     && !self.previews.contains_key(&item.row_id)
-                    && (!item.is_sensitive
-                        || self.hovered == Some(item.row_id)
-                        || self.selection.ordered.contains(&index))
+                    && (!item.is_sensitive || self.hovered == Some(item.row_id))
                     && search.first_range(&item.search_text).is_none()
                 {
                     Some(item.row_id)
@@ -252,7 +282,16 @@ impl SheetWindow {
     pub(super) fn expand(&mut self, id: i64, cx: &mut Context<Self>) {
         let generation = self.generation;
         let path = self.database.clone();
-        let read = cx.background_spawn(async move { reader(&path)?.stack_members(id) });
+        let uuid = self.rows.iter().find(|i| i.row_id == id).and_then(|i| i.id);
+        let read = cx.background_spawn(async move {
+            let db = reader(&path)?;
+            let members = match uuid {
+                Some(uuid) => db.expand_stack((id, uuid)),
+                None => db.stack_members(id),
+            }?;
+            let missing = missing_files(&db, &members);
+            Ok::<_, PersistenceError>((members, missing))
+        });
         self.stack_task = Some(cx.spawn(async move |weak, cx| {
             let result = read.await;
             let _ = weak.update(cx, |sheet, cx| {
@@ -260,7 +299,8 @@ impl SheetWindow {
                     return;
                 }
                 match result {
-                    Ok(members) if !members.is_empty() => {
+                    Ok((members, missing)) if !members.is_empty() => {
+                        sheet.missing_files.extend(missing);
                         sheet.selection.reset(members.len());
                         sheet.expanded = Some((id, members));
                         sheet.scroll.set_offset(point(px(0.), px(0.)));

@@ -14,8 +14,10 @@ mod status;
 pub use clipboard::{
     ClipboardError, ClipboardMonitor, ClipboardSnapshot, write_clipboard, write_to_pasteboard,
 };
+#[cfg(all(target_os = "macos", feature = "native-smoke"))]
+pub use paste::PasteFixture;
 #[cfg(target_os = "macos")]
-pub use paste::{PasteOutcome, PasteRequest};
+pub use paste::{PasteOutcome, PasteRequest, SheetDialog};
 #[cfg(target_os = "macos")]
 pub use status::{ShortcutRuntime, StatusAction, StatusItem, StatusItemDropHost};
 

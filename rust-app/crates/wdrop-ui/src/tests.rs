@@ -423,3 +423,279 @@ fn recovery_retries_from_disk_even_when_new_recording_is_disabled(cx: &mut TestA
         assert!(!sheet.paused && sheet.monitor.is_none())
     });
 }
+
+#[gpui::test]
+fn card_shortcuts_pin_delete_and_undo_only_in_writable_sheet(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = wdrop_persistence::DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    for text in ["First", "Second"] {
+        writer.save_clipboard_text(text, None, None).unwrap();
+    }
+    let (view, cx) = open(&dir, cx);
+    cx.simulate_keystrokes("cmd-p cmd-backspace");
+    view.read_with(cx, |sheet, _| assert_eq!(sheet.items().len(), 2));
+    view.update(cx, |sheet, _| sheet.writable = true);
+    cx.simulate_keystrokes("shift-right cmd-p");
+    cx.run_until_parked();
+    view.read_with(cx, |sheet, _| assert!(sheet.items().is_empty()));
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    view.read_with(cx, |sheet, _| assert_eq!(sheet.items().len(), 2));
+    cx.simulate_keystrokes("cmd-backspace");
+    cx.run_until_parked();
+    view.read_with(cx, |sheet, _| assert_eq!(sheet.items().len(), 1));
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    view.read_with(cx, |sheet, _| assert_eq!(sheet.items().len(), 2));
+}
+
+#[gpui::test]
+fn escape_closes_quick_look_before_sheet(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = wdrop_persistence::DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    db.save_clipboard_text("Preview", None, None).unwrap();
+    let (view, cx) = open(&dir, cx);
+    cx.simulate_keystrokes("space escape");
+    view.read_with(cx, |sheet, _| assert!(sheet.shown));
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |sheet, _| assert!(!sheet.shown));
+}
+
+#[gpui::test]
+fn card_context_menu_opens_up_from_click_x_and_card_midline(cx: &mut TestAppContext) {
+    let dir = fixture();
+    let (view, cx) = open(&dir, cx);
+    view.update(cx, |sheet, _| sheet.writable = true);
+    for (card, offset) in [("card-1", 12.), ("card-0", 190.)] {
+        let bounds = cx.debug_bounds(card).unwrap();
+        let click = point(bounds.left() + px(offset), bounds.top() + px(offset));
+        cx.simulate_mouse_down(click, gpui::MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(click, gpui::MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        let menu = cx.debug_bounds("popup").unwrap();
+        assert_eq!(menu.left(), click.x);
+        assert_eq!(menu.bottom(), bounds.center().y);
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+fn context_click(cx: &mut VisualTestContext, selector: &'static str) {
+    let position = cx.debug_bounds(selector).unwrap().center();
+    cx.simulate_mouse_down(position, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("popup").is_some());
+}
+
+#[gpui::test]
+fn sensitive_card_masks_immediately_and_reveals_only_on_hover(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = wdrop_persistence::DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    writer
+        .save_clipboard_text("Private note", None, None)
+        .unwrap();
+    let (view, cx) = open(&dir, cx);
+    view.update(cx, |s, _| s.writable = true);
+    let id = view.read_with(cx, |s, _| s.items()[0].row_id);
+    let center = cx.debug_bounds("card-0").unwrap().center();
+    let outside = point(px(1.), px(1.));
+    cx.simulate_mouse_move(center, None, Modifiers::none());
+    context_click(cx, "card-0");
+    cx.simulate_keystrokes("up up enter");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(s.shown && s.items()[0].is_sensitive);
+        assert_eq!(s.selection.current(), Some(0));
+        assert_eq!(s.hovered, None);
+    });
+    assert!(cx.debug_bounds("masked-1").is_some());
+    for (position, hovered) in [(outside, None), (center, Some(id)), (outside, None)] {
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| assert_eq!(s.hovered, hovered));
+    }
+    context_click(cx, "card-0");
+    cx.simulate_keystrokes("up up enter");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert!(s.shown && !s.items()[0].is_sensitive));
+}
+
+#[gpui::test]
+fn context_menu_keeps_selection_order_and_restores_only_the_clicked_deleted_card(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = wdrop_persistence::DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    for title in ["one", "two", "three"] {
+        db.add_text(title, None).unwrap();
+    }
+    let (view, cx) = open(&dir, cx);
+    view.update(cx, |s, _| s.writable = true);
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right shift-left");
+    view.read_with(cx, |s, _| assert_eq!(s.selection.ordered, [1, 0]));
+    context_click(cx, "card-1");
+    view.read_with(cx, |s, _| assert_eq!(s.selection.ordered, [1, 0]));
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert_eq!(s.items().len(), 1));
+    click(cx, "library-menu", Modifiers::none());
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    context_click(cx, "card-1");
+    let retained = view.read_with(cx, |s, _| s.items()[0].id);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.items().len(), 1);
+        assert_eq!(s.items()[0].id, retained);
+    });
+}
+
+#[gpui::test]
+fn hover_and_multi_selection_buttons_follow_their_card_targets(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = wdrop_persistence::DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    for text in ["First", "Second", "Third"] {
+        writer.save_clipboard_text(text, None, None).unwrap();
+    }
+    let (view, cx) = open(&dir, cx);
+    view.update(cx, |s, _| s.writable = true);
+    let target = cx.debug_bounds("card-1").unwrap().center();
+    cx.simulate_mouse_move(target, None, Modifiers::none());
+    cx.run_until_parked();
+    click(cx, "card-pin", Modifiers::none());
+    view.read_with(cx, |s, _| {
+        assert_eq!(
+            s.items()
+                .iter()
+                .map(|i| i.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Third", "First"]
+        )
+    });
+    cx.simulate_keystrokes("shift-right");
+    click(cx, "selection-pin", Modifiers::none());
+    view.read_with(cx, |s, _| assert!(s.items().is_empty()));
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert_eq!(s.items().len(), 2));
+}
+
+#[gpui::test]
+fn invalid_json_transform_keeps_the_sheet_and_source_text(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = wdrop_persistence::DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    db.save_clipboard_text("unquoted", None, None).unwrap();
+    let (view, cx) = open(&dir, cx);
+    context_click(cx, "card-0");
+    let board = objc2_app_kit::NSPasteboard::pasteboardWithUniqueName();
+    view.update(cx, |s, _| s.pasteboard = Some(board.clone()));
+    let original_count = board.changeCount();
+    // Last read-only command opens Transform Text. Format JSON is fourth.
+    cx.simulate_keystrokes("up right");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu-row-9").is_some());
+    cx.simulate_keystrokes("down down down down enter");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.notice.as_deref(), Some("This text isn't valid JSON"));
+        assert!(s.shown);
+        assert_eq!(s.items()[0].title, "unquoted");
+    });
+    assert_eq!(board.changeCount(), original_count);
+}
+
+#[gpui::test]
+fn storage_menu_converts_reference_without_changing_source(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("fixture.txt");
+    std::fs::write(&file, b"original").unwrap();
+    let writer = wdrop_persistence::DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    writer
+        .save_clipboard_files(std::slice::from_ref(&file), None, None)
+        .unwrap();
+    let (view, cx) = open(&dir, cx);
+    view.update(cx, |s, _| s.writable = true);
+    context_click(cx, "card-0");
+    cx.simulate_keystrokes("up up up right left up up up right");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.items()[0].storage, wdrop_domain::StorageMode::Copy)
+    });
+    assert_eq!(std::fs::read(&file).unwrap(), b"original");
+    std::fs::write(&file, b"new bytes").unwrap();
+    view.update(cx, |s, _| s.fixture_path = Some(source.path().to_owned()));
+    context_click(cx, "card-0");
+    cx.simulate_keystrokes("up up up right down enter");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&file).unwrap(), b"new bytes");
+    assert_eq!(
+        std::fs::read(source.path().join("fixture 2.txt")).unwrap(),
+        b"original"
+    );
+}
+
+#[gpui::test]
+fn storage_menu_detects_a_missing_file_on_hover(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("lost.txt");
+    std::fs::write(&file, b"fixture").unwrap();
+    let writer = wdrop_persistence::DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    writer
+        .save_clipboard_files(std::slice::from_ref(&file), None, None)
+        .unwrap();
+    let (view, cx) = open(&dir, cx);
+    std::fs::remove_file(&file).unwrap();
+    let pos = cx.debug_bounds("card-0").unwrap().center();
+    cx.simulate_mouse_move(pos, None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("card-relocate").is_none());
+    view.update(cx, |s, _| s.writable = true);
+    cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(pos, None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("card-relocate").is_some());
+    let found = source.path().join("found.txt");
+    std::fs::write(&found, b"fixture").unwrap();
+    view.update(cx, |s, _| s.fixture_path = Some(found.clone()));
+    click(cx, "card-relocate", Modifiers::none());
+    let reader = wdrop_persistence::DatabaseReader::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    let row = view.read_with(cx, |s, _| s.items()[0].row_id);
+    assert_eq!(
+        reader.file_paths(row).unwrap()[0].canonicalize().unwrap(),
+        found.canonicalize().unwrap()
+    );
+}
+
+#[gpui::test]
+fn storage_menu_move_requires_confirmation_and_undo_restores_bytes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("move.txt");
+    std::fs::write(&file, b"fixture").unwrap();
+    let writer = wdrop_persistence::DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    writer
+        .save_clipboard_files(std::slice::from_ref(&file), None, None)
+        .unwrap();
+    let (view, cx) = open(&dir, cx);
+    view.update(cx, |s, _| s.writable = true);
+    for answer in ["Cancel", "Move into Library"] {
+        context_click(cx, "card-0");
+        cx.simulate_keystrokes("up up up right down down enter");
+        cx.run_until_parked();
+        assert!(file.is_file());
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+    }
+    assert!(!file.exists());
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(file).unwrap(), b"fixture");
+}

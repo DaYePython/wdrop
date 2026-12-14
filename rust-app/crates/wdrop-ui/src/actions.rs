@@ -1,4 +1,15 @@
 use super::*;
+mod edit;
+pub(super) mod files;
+pub(super) use files::StorageAction;
+mod transform;
+pub(super) use transform::TextTransform;
+
+pub(super) enum CardUndo {
+    PutBack(uuid::Uuid),
+    Library(LibraryUndo),
+    Edit(Box<edit::Change>),
+}
 use chrono::Utc;
 use std::time::Duration;
 use wdrop_persistence::{ClipboardExport, DatabaseWriter};
@@ -24,11 +35,42 @@ impl SheetWindow {
         cx.notify();
     }
 
+    pub(super) fn outbox(&self) -> PathBuf {
+        if self.writable {
+            self.database.with_file_name("outbox")
+        } else {
+            std::env::temp_dir().join("wdrop-rust-dev").join("outbox")
+        }
+    }
+
     pub(super) fn export_selection(
         &mut self,
         index: Option<usize>,
         paste: bool,
         plain: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export_cards(index, paste, plain, None, window, cx);
+    }
+
+    pub(super) fn paste_transformed(
+        &mut self,
+        transform: TextTransform,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selection.ordered.len() == 1 {
+            self.export_cards(None, true, true, Some(transform), window, cx);
+        }
+    }
+
+    fn export_cards(
+        &mut self,
+        index: Option<usize>,
+        paste: bool,
+        plain: bool,
+        transform: Option<TextTransform>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -48,14 +90,27 @@ impl SheetWindow {
         }
         let now = Utc::now();
         let path = self.database.clone();
-        let outbox = if self.writable {
-            path.with_file_name("outbox")
-        } else {
-            std::env::temp_dir().join("wdrop-rust-dev").join("outbox")
-        };
+        let outbox = self.outbox();
         let pending = PasteRequest::prepare(self.pasteboard.clone());
+        #[cfg(feature = "native-smoke")]
+        let pending = pending.with_fixture(self.paste_fixture.clone());
         let read = cx.background_spawn(async move {
-            loading::reader(&path)?.clipboard_export(&items, plain, &outbox)
+            let mut export = loading::reader(&path)?.clipboard_export(&items, plain, &outbox)?;
+            if let Some(transform) = transform {
+                let [format] = export.formats.as_mut_slice() else {
+                    return Err(PersistenceError::ItemUnavailable);
+                };
+                if format.type_id != "public.utf8-plain-text" {
+                    return Err(PersistenceError::ItemUnavailable);
+                }
+                let text = std::str::from_utf8(&format.data)
+                    .map_err(|_| PersistenceError::ItemUnavailable)?;
+                let Some(output) = transform.apply(text) else {
+                    return Ok(Err(transform.failure()));
+                };
+                format.data = output.into_bytes();
+            }
+            Ok(Ok(export))
         });
         self.export_task = Some(cx.spawn_in(window, async move |weak, cx| {
             let result = read.await;
@@ -64,7 +119,11 @@ impl SheetWindow {
                     return;
                 }
                 let ClipboardExport { formats, included } = match result {
-                    Ok(export) => export,
+                    Ok(Ok(export)) => export,
+                    Ok(Err(message)) => {
+                        sheet.show_notice(message, cx);
+                        return;
+                    }
                     Err(error) => {
                         eprintln!("Cannot load selected content: {error}");
                         sheet.show_notice("Unavailable", cx);
@@ -98,12 +157,17 @@ impl SheetWindow {
                 }
                 sheet.hide(window, cx);
                 if !sheet.shown {
+                    let title = sheet.t("Paste into a password field?");
+                    let message = sheet.t("This field uses secure input, so wdrop doesn't paste automatically. The content is already on the clipboard.");
+                    let paste = sheet.t("Paste");
+                    let cancel = sheet.t("Cancel");
                     sheet.paste_task = Some(cx.spawn(async move |weak, cx| {
                         cx.background_executor()
                             .timer(Duration::from_millis(40))
                             .await;
+                        let result = request.finish_sheet(title, message, paste, cancel).await;
                         let _ = weak.update(cx, |sheet, cx| {
-                            if !sheet.shown && request.finish() == PasteOutcome::CopyOnly {
+                            if !sheet.shown && result == PasteOutcome::CopyOnly {
                                 sheet.show_notice("Copied. Press ⌘V to paste.", cx);
                             }
                         });
@@ -111,5 +175,231 @@ impl SheetWindow {
                 }
             });
         }));
+    }
+}
+
+use wdrop_persistence::{LibraryUndo, ManagementAction, PersistenceError};
+
+impl SheetWindow {
+    pub(super) fn selected_cards(&self) -> Vec<ItemSummary> {
+        self.selection
+            .ordered
+            .iter()
+            .filter_map(|&i| self.items().get(i).cloned())
+            .collect()
+    }
+
+    pub(super) fn delete_cards(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.change_cards(
+            if self.browse.scope == Scope::RecentlyDeleted {
+                ManagementAction::DeletePermanently
+            } else {
+                ManagementAction::Delete
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn change_cards(
+        &mut self,
+        action: ManagementAction,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_targets(self.selected_cards(), action, window, cx);
+    }
+
+    fn change_targets(
+        &mut self,
+        items: Vec<ItemSummary>,
+        action: ManagementAction,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        use std::collections::HashSet;
+        use wdrop_domain::{PreferenceKey, StorageMode};
+        use wdrop_platform_macos::SheetDialog;
+        if !self.shown || self.loading || !self.writable || self.mutation_busy {
+            return;
+        }
+        let deleted = self.browse.scope == Scope::RecentlyDeleted;
+        if deleted
+            != matches!(
+                action,
+                ManagementAction::Restore | ManagementAction::DeletePermanently
+            )
+        {
+            return;
+        }
+        if self.dialog_task.is_some() {
+            return;
+        }
+        let Some(mut ids) = items
+            .iter()
+            .map(|i| Some((i.row_id, i.id?)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            self.show_notice("Unavailable", cx);
+            return;
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let message = match action {
+            ManagementAction::Pin => "Pinned to Library",
+            ManagementAction::Delete if self.browse.scope.zone() == Zone::Library => {
+                "Moved to Recently Deleted"
+            }
+            ManagementAction::Delete => "Deleted",
+            _ => "Changes saved",
+        };
+        let permanent = action == ManagementAction::DeletePermanently;
+        let convert = matches!(
+            action,
+            ManagementAction::Pin
+                | ManagementAction::AddToCollection(_)
+                | ManagementAction::AddToNewCollection(_)
+        ) && items.iter().any(|i| i.storage == StorageMode::Reference)
+            && Mac::preference_bool(PreferenceKey::PIN_CONVERTS_REFERENCES, true);
+        let apply = move |ids: Vec<_>, copies: HashSet<_>| {
+            move |db: &DatabaseWriter| {
+                let receipt = db.mutate_library_with_copies(&ids, action, &copies)?;
+                Ok(receipt.can_undo().then_some(CardUndo::Library(receipt)))
+            }
+        };
+        if !permanent && !convert {
+            self.run_mutation(message, apply(ids, HashSet::new()), cx);
+            return;
+        }
+        let chinese = self.chinese;
+        let database = self.database.clone();
+        self.dialog_task=Some(cx.spawn_in(window,async move |weak,cx| {
+            let t=|key| localized(key,chinese,false);
+            let mut copies=HashSet::new();
+            let mut error=false;
+            if permanent {
+                let one=ids.len()==1;
+                let title=if one { t("Delete permanently?").to_string() }else { t("Delete %lld items permanently?").replace("%lld",&ids.len().to_string()) };
+                if !SheetDialog::confirm(&title,t(if one {"This item will be removed from wdrop. You can't undo this."}else{"These items will be removed from wdrop. You can't undo this."}),t("Delete"),t("Cancel")).await {ids.clear();}
+            } else {
+                let threshold=Mac::preference_integer(PreferenceKey::LARGE_FILE_THRESHOLD_MB,1024).saturating_mul(1_048_576);
+                let selected=ids.clone();
+                let prompts=cx.background_spawn(async move {DatabaseWriter::open(&database)?.pin_confirmation_sizes(&selected,threshold)}).await;
+                if let Ok(prompts)=prompts {
+                    copies.extend(items.iter().filter(|i|i.storage==StorageMode::Reference).map(|i|i.row_id));
+                    for (row,bytes) in prompts {
+                        let size=cards::file_size(bytes,chinese);
+                        let name=items.iter().find(|i|i.row_id==row && !i.is_sensitive).map_or(t("Sensitive content"),|i|&i.title);
+                        let title=t("“%@” is %@").replace("%1$@",name).replace("%2$@",&size).replacen("%@",name,1).replace("%@",&size);
+                        match Mac::confirm_file_copy(title,t("Copy it into the library? Keeping a reference uses no space, but the item won't open if the original is deleted or its disk is disconnected.").to_owned(),t("Copy (%@)").replace("%@",&size),t("Keep Reference").to_owned(),t("Cancel").to_owned()).await {
+                            Some(true)=>{},Some(false)=>{copies.remove(&row);},None=>ids.retain(|(id,_)|*id!=row),
+                        }
+                    }
+                }else{error=true;}
+            }
+            let _=weak.update_in(cx,|s,w,cx|{
+                s.dialog_task=None;
+                if !s.shown || !s.writable{return;}
+                s.present(w);
+                if error{s.show_notice("Unavailable",cx);}else if !ids.is_empty(){s.run_mutation(message,apply(ids,copies),cx);}
+            });
+        }));
+    }
+
+    pub(super) fn new_collection(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.dialog_task.is_some() || self.mutation_busy || !self.writable {
+            return;
+        }
+        let items = self.selected_cards();
+        let chinese = self.chinese;
+        self.dialog_task = Some(cx.spawn_in(window, async move |weak, cx| {
+            let t = |key| localized(key, chinese, false);
+            let reply = wdrop_platform_macos::SheetDialog::edit(
+                t("New Collection"),
+                t("Create"),
+                t("Cancel"),
+                t("Name"),
+                "",
+                None,
+                None,
+            )
+            .await;
+            let _ = weak.update_in(cx, |s, w, cx| {
+                s.dialog_task = None;
+                if !s.shown {
+                    return;
+                }
+                s.present(w);
+                if let Some((name, _)) = reply
+                    && !name.is_empty()
+                {
+                    s.change_targets(items, ManagementAction::AddToNewCollection(name), w, cx);
+                }
+            });
+        }));
+    }
+
+    pub(super) fn undo_cards(&mut self, cx: &mut Context<Self>) {
+        if self.mutation_busy || !self.writable {
+            return;
+        }
+        if let Some(receipt) = self.undo.take() {
+            let path = self.database.clone();
+            self.run_mutation(
+                "Undo",
+                move |db| {
+                    match receipt {
+                        CardUndo::PutBack(id) => {
+                            db.put_back(id)?;
+                        }
+                        CardUndo::Library(receipt) => db.undo_library_mutation(receipt)?,
+                        CardUndo::Edit(change) => {
+                            change.apply(&path, db)?;
+                        }
+                    }
+                    Ok(None)
+                },
+                cx,
+            );
+        }
+    }
+
+    fn run_mutation(
+        &mut self,
+        message: &'static str,
+        change: impl FnOnce(&DatabaseWriter) -> Result<Option<CardUndo>, PersistenceError>
+        + Send
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.mutation_busy = true;
+        let path = self.database.clone();
+        let task =
+            cx.background_spawn(
+                async move { DatabaseWriter::open(&path).and_then(|db| change(&db)) },
+            );
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |sheet, cx| {
+                sheet.mutation_busy = false;
+                if !sheet.shown {
+                    return;
+                }
+                match result {
+                    Ok(undo) => {
+                        sheet.undo = undo;
+                        sheet.show_notice(message, cx);
+                        sheet.refresh(!sheet.loading, cx);
+                    }
+                    Err(PersistenceError::Cancelled) => {}
+                    Err(error) => {
+                        eprintln!("Cannot update Sheet cards: {error}");
+                        sheet.show_notice("Unavailable", cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }

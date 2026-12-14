@@ -5,6 +5,81 @@ use gpui::{
     PromptButton, PromptLevel, WindowAppearance, canvas, div, rgb, rgba,
 };
 use menus::Menu;
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::{
+    NSApplication, NSRunningApplication, NSWindow, NSWindowStyleMask, NSWorkspace,
+};
+
+pub(super) struct PromptFocus {
+    panel: Retained<NSWindow>,
+    previous: Retained<NSRunningApplication>,
+}
+
+impl PromptFocus {
+    pub(super) fn capture(window: &Window) -> Option<Self> {
+        let panel = Mac::window(window).ok()?;
+        let previous = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        (previous.processIdentifier() != std::process::id() as i32)
+            .then_some(Self { panel, previous })
+    }
+
+    pub(super) async fn restore(self) -> bool {
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        let current = NSRunningApplication::currentApplication();
+        let foreground = || {
+            NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .map(|a| a.processIdentifier())
+        };
+        let previous = self.previous.processIdentifier();
+        let owns_prompt = || {
+            self.panel.isVisible()
+                && !self.previous.isTerminated()
+                && app.keyWindow().is_none_or(|w| w == self.panel)
+                && !app.windows().iter().any(|w| {
+                    w != self.panel
+                        && w.isVisible()
+                        && !w.isMiniaturized()
+                        && w.canBecomeKeyWindow()
+                        && !w
+                            .styleMask()
+                            .contains(NSWindowStyleMask::NonactivatingPanel)
+                })
+        };
+        // AppKit completes the attached sheet's dismissal asynchronously.
+        for _ in 0..50 {
+            if self.panel.attachedSheet().is_none() {
+                break;
+            }
+            gpui::Timer::after(std::time::Duration::from_millis(20)).await;
+        }
+        if !owns_prompt() || self.panel.attachedSheet().is_some() {
+            return false;
+        }
+        if foreground() == Some(current.processIdentifier()) && app.isActive() {
+            app.yieldActivationToApplication(&self.previous);
+            self.previous.activateFromApplication_options(
+                &current,
+                objc2_app_kit::NSApplicationActivationOptions::empty(),
+            );
+        }
+        // Stop as soon as another app takes over. Never repeat an activation request.
+        for _ in 0..50 {
+            let active = foreground();
+            if active == Some(previous) {
+                if owns_prompt() && !self.panel.isKeyWindow() {
+                    self.panel.makeKeyAndOrderFront(None);
+                }
+                return owns_prompt();
+            }
+            if active != Some(current.processIdentifier()) || !self.panel.isVisible() {
+                return false;
+            }
+            gpui::Timer::after(std::time::Duration::from_millis(20)).await;
+        }
+        false
+    }
+}
 
 impl Render for SheetWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -21,6 +96,7 @@ impl Render for SheetWindow {
         if !self.shown {
             return root;
         }
+        self.follow_preview(window, cx);
         root.child(
             div()
                 .flex()
@@ -60,6 +136,11 @@ impl SheetWindow {
             return;
         }
         self.save_prompt_open = true;
+        let focus = if self.native {
+            PromptFocus::capture(window)
+        } else {
+            None
+        };
         let answer = window.prompt(
             PromptLevel::Warning,
             self.t("Can't Save · Recording Paused"),
@@ -72,10 +153,17 @@ impl SheetWindow {
             ],
             cx,
         );
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             let retry = matches!(answer.await, Ok(0));
-            let _ = weak.update(cx, |sheet, _| {
+            let switched = match focus {
+                Some(focus) => !focus.restore().await,
+                None => false,
+            };
+            let _ = weak.update_in(cx, |sheet, window, cx| {
                 sheet.save_prompt_open = false;
+                if switched {
+                    sheet.hide(window, cx);
+                }
                 if retry {
                     sheet.retry_pending_saves();
                 }
@@ -381,6 +469,22 @@ impl SheetWindow {
 
     fn multiple(&self, dark: bool, cx: &mut Context<Self>) -> gpui::Div {
         let count = self.selection.ordered.len();
+        let deleted = self.browse.scope == Scope::RecentlyDeleted;
+        let can_pin = self.writable && !deleted && self.browse.scope.zone() != Zone::Library;
+        let buttons = [
+            ("selection-paste", "Paste", !deleted),
+            ("selection-pin", "Pin", can_pin),
+            ("selection-restore", "Restore", self.writable && deleted),
+            (
+                "selection-delete",
+                if deleted {
+                    "Delete Permanently"
+                } else {
+                    "Delete"
+                },
+                self.writable,
+            ),
+        ];
         let title = self
             .t("^[%lld item](inflect: true) selected")
             .replace("^[%lld item](inflect: true)", "%lld items")
@@ -405,6 +509,32 @@ impl SheetWindow {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
+            .children(buttons.into_iter().filter(|b| b.2).map(|(id, key, _)| {
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .flex()
+                    .items_center()
+                    .px(px(8.))
+                    .h_full()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|el| el.bg(tab_track_color(dark)))
+                    .text_size(px(12.))
+                    .when(id == "selection-delete", |el| el.text_color(rgb(0xff453a)))
+                    .child(self.t(key))
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        use wdrop_persistence::ManagementAction;
+                        match id {
+                            "selection-paste" => s.export_selection(None, true, false, window, cx),
+                            "selection-pin" => s.change_cards(ManagementAction::Pin, window, cx),
+                            "selection-restore" => {
+                                s.change_cards(ManagementAction::Restore, window, cx)
+                            }
+                            _ => s.delete_cards(window, cx),
+                        }
+                    }))
+            }))
             .child(
                 div()
                     .id("clear-selection")
@@ -556,12 +686,102 @@ impl SheetWindow {
             .render()
             .id(("card", id as u64))
             .debug_selector(|| format!("card-{index}"))
+            .when(self.hovered == Some(id), |card| {
+                let deleted = self.browse.scope == Scope::RecentlyDeleted;
+                let button = |key: &'static str, label: &'static str| {
+                    div()
+                        .id(key)
+                        .debug_selector(move || key.into())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(24.))
+                        .px(px(7.))
+                        .rounded_full()
+                        .bg(card_fill_color(dark))
+                        .shadow_sm()
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(0x007aff)).text_color(rgb(0xffffff)))
+                        .child(label)
+                };
+                card.child(
+                    div()
+                        .absolute()
+                        .top(px(44.))
+                        .right(px(6.))
+                        .flex()
+                        .gap(px(3.))
+                        .when(
+                            self.writable && (deleted || self.browse.scope.zone() != Zone::Library),
+                            |bar| {
+                                bar.child(
+                                    button(
+                                        "card-pin",
+                                        self.t(if deleted { "Restore" } else { "Pin" }),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, w, cx| {
+                                            use wdrop_persistence::ManagementAction;
+                                            cx.stop_propagation();
+                                            if s.target_card(id, w) {
+                                                s.change_cards(
+                                                    if deleted {
+                                                        ManagementAction::Restore
+                                                    } else {
+                                                        ManagementAction::Pin
+                                                    },
+                                                    w,
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    )),
+                                )
+                            },
+                        )
+                        .when(
+                            self.writable
+                                && !deleted
+                                && item
+                                    .id
+                                    .is_some_and(|uuid| self.missing_files.contains(&uuid)),
+                            |bar| {
+                                bar.child(button("card-relocate", self.t("Relocate")).on_click(
+                                    cx.listener(move |s, _, w, cx| {
+                                        cx.stop_propagation();
+                                        if s.target_card(id, w) {
+                                            s.selection.select(index);
+                                            s.storage_action(
+                                                actions::StorageAction::Relocate,
+                                                w,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                                ))
+                            },
+                        )
+                        .child(button("card-more", "•••").on_click(cx.listener(
+                            move |s, event: &ClickEvent, w, cx| {
+                                s.card_menu(id, event.position(), w, cx)
+                            },
+                        ))),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.card_menu(id, event.position, window, cx)
+                }),
+            )
             .on_click(
                 cx.listener(move |this, event, window, cx| this.click_card(id, event, window, cx)),
             )
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
                     this.hovered = Some(id);
+                    this.check_hovered_reference(id, cx);
                 } else if this.hovered == Some(id) {
                     this.hovered = None;
                 }

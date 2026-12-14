@@ -19,6 +19,7 @@ mod management_settings;
 mod menus;
 #[cfg(feature = "native-smoke")]
 pub mod native_smoke;
+mod preview;
 mod services;
 mod sheet_state;
 mod sheet_view;
@@ -149,7 +150,11 @@ fn open_sheet(
             sheet.native = true;
             sheet.present(window);
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() && this.shown && !this.save_prompt_open {
+                if !window.is_window_active()
+                    && this.shown
+                    && !this.save_prompt_open
+                    && this.dialog_task.is_none()
+                {
                     this.hide(window, cx);
                 }
             })
@@ -172,6 +177,7 @@ struct SheetWindow {
     search_input: Entity<TextInput>,
     browse: Browse,
     popup: Option<Popup>,
+    quick_look: Option<preview::QuickLook>,
     query: String,
     generation: u64,
     row_task: Option<Task<()>>,
@@ -183,6 +189,9 @@ struct SheetWindow {
     rows: Vec<ItemSummary>,
     expanded: Option<(i64, Vec<ItemSummary>)>,
     highlight: Option<SearchHighlight>,
+    #[cfg(test)]
+    fixture_path: Option<PathBuf>,
+    missing_files: std::collections::HashSet<uuid::Uuid>,
     previews: HashMap<i64, Option<String>>,
     facets: ItemFacets,
     collections: Vec<CollectionSummary>,
@@ -195,6 +204,9 @@ struct SheetWindow {
     error: Option<String>,
     status: Option<wdrop_platform_macos::StatusItem>,
     writable: bool,
+    mutation_busy: bool,
+    undo: Option<actions::CardUndo>,
+    dialog_task: Option<Task<()>>,
     monitor: Option<wdrop_platform_macos::ClipboardMonitor>,
     recorder: services::Recorder,
     capture_task: Option<Task<()>>,
@@ -206,6 +218,8 @@ struct SheetWindow {
     notice_task: Option<Task<()>>,
     export_task: Option<Task<()>>,
     paste_task: Option<Task<()>>,
+    #[cfg(feature = "native-smoke")]
+    paste_fixture: Option<std::rc::Rc<wdrop_platform_macos::PasteFixture>>,
     pasteboard: Option<objc2::rc::Retained<objc2_app_kit::NSPasteboard>>,
 }
 
@@ -256,6 +270,7 @@ impl SheetWindow {
             search_input,
             browse: Browse::new(tab.into()),
             popup: None,
+            quick_look: None,
             query: String::new(),
             generation: 0,
             row_task: None,
@@ -266,6 +281,9 @@ impl SheetWindow {
             rows: Vec::new(),
             expanded: None,
             highlight: None,
+            #[cfg(test)]
+            fixture_path: None,
+            missing_files: Default::default(),
             previews: HashMap::new(),
             facets: ItemFacets::default(),
             collections: Vec::new(),
@@ -279,6 +297,9 @@ impl SheetWindow {
             error: None,
             status: None,
             writable: false,
+            mutation_busy: false,
+            undo: None,
+            dialog_task: None,
             monitor: None,
             recorder: services::Recorder::default(),
             capture_task: None,
@@ -290,6 +311,8 @@ impl SheetWindow {
             notice_task: None,
             export_task: None,
             paste_task: None,
+            #[cfg(feature = "native-smoke")]
+            paste_fixture: None,
             pasteboard: None,
         };
         sheet.refresh(false, cx);
@@ -344,6 +367,9 @@ impl SheetWindow {
             Mac::remember_sheet_tab(self.browse.scope.zone());
         }
         self.shown = false;
+        self.quick_look = None;
+        self.undo = None;
+        self.dialog_task = None;
         self.export_task = None;
         self.cancel_queries();
         self.observation = None;
@@ -399,9 +425,13 @@ impl SheetWindow {
         let mods = event.keystroke.modifiers;
         let focused = self.search_input.read(cx).focus_handle().is_focused(window);
         if self.popup.is_some() {
-            self.menu_key(key, cx);
+            self.menu_key(key, window, cx);
         } else if key == "escape" {
-            if focused || !self.query.is_empty() {
+            if self.quick_look.take().is_some() {
+                cx.notify();
+            } else if self.expanded.is_some() {
+                self.collapse(cx);
+            } else if focused || !self.query.is_empty() {
                 self.search_input
                     .update(cx, |input, cx| input.set_text("", cx));
                 window.focus(&self.focus_handle);
@@ -414,6 +444,11 @@ impl SheetWindow {
             match key {
                 "," => self.open_manager(management::Destination::Settings, window, cx),
                 "f" => self.focus_search(window, cx),
+                "o" | "r" => self.open_card(key == "r", window, cx),
+                "e" => self.edit_card(false, window, cx),
+                "p" => self.change_cards(wdrop_persistence::ManagementAction::Pin, window, cx),
+                "backspace" if !focused => self.delete_cards(window, cx),
+                "z" if !focused => self.undo_cards(cx),
                 "c" if !focused || !self.search_input.read(cx).has_selection() => {
                     self.export_selection(None, false, false, window, cx)
                 }
@@ -436,7 +471,9 @@ impl SheetWindow {
                 "left" | "right" if !focused => {
                     self.step(if key == "left" { -1 } else { 1 }, mods.shift, cx)
                 }
-                "space" if !focused || self.query.is_empty() => {}
+                "space" if !mods.shift && (!focused || self.query.is_empty()) => {
+                    self.toggle_preview(cx)
+                }
                 _ => return,
             }
         } else {

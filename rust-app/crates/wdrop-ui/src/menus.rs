@@ -1,3 +1,4 @@
+use super::actions::{StorageAction, TextTransform};
 use super::{
     SheetWindow, card_border_color, card_fill_color, secondary_text_color, tab_track_color,
 };
@@ -7,6 +8,8 @@ use gpui::{
     anchored, deferred, div, point, prelude::*, px, rgb, rgba,
 };
 use wdrop_domain::{ItemKind, StorageMode, Zone, category_title};
+use wdrop_persistence::ManagementAction;
+use wdrop_platform_macos::{MenuEntry, PlatformCapabilities as Mac};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Menu {
@@ -15,6 +18,37 @@ pub(super) enum Menu {
     Category,
     Source,
     Time,
+    Cards,
+    Collections,
+    Categories,
+    Transforms,
+    Storage,
+}
+
+impl Menu {
+    fn is_card_menu(self) -> bool {
+        matches!(
+            self,
+            Self::Cards | Self::Collections | Self::Categories | Self::Transforms | Self::Storage
+        )
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Command {
+    Browse(Choice),
+    Submenu(Menu),
+    Change(ManagementAction),
+    Paste(bool),
+    Transform(TextTransform),
+    Copy,
+    Preview,
+    Edit(bool),
+    NewCollection,
+    Open,
+    Reveal,
+    CopyPaths,
+    File(StorageAction),
 }
 
 pub(super) struct Popup {
@@ -29,7 +63,7 @@ struct Entry {
     title: String,
     count: Option<u64>,
     checked: bool,
-    choice: Option<Choice>,
+    choice: Option<Command>,
 }
 
 impl Entry {
@@ -38,7 +72,16 @@ impl Entry {
             title: title.into(),
             count,
             checked,
-            choice: Some(choice),
+            choice: Some(Command::Browse(choice)),
+        }
+    }
+
+    fn command(title: impl Into<String>, command: Command) -> Self {
+        Self {
+            title: title.into(),
+            count: None,
+            checked: false,
+            choice: Some(command),
         }
     }
 
@@ -124,6 +167,13 @@ impl SheetWindow {
         let facets = &self.facets;
         let mut entries = Vec::new();
         match menu {
+            Menu::Cards
+            | Menu::Collections
+            | Menu::Categories
+            | Menu::Transforms
+            | Menu::Storage => {
+                return self.card_entries(menu);
+            }
             Menu::Library => {
                 let view = |title: &str, scope, count| {
                     Entry::option(
@@ -227,6 +277,334 @@ impl SheetWindow {
         entries
     }
 
+    fn card_entries(&self, menu: Menu) -> Vec<Entry> {
+        use Command::*;
+        use ManagementAction as Action;
+        let cards = self.selected_cards();
+        let Some(item) = cards.first() else {
+            return vec![];
+        };
+        let single = cards.len() == 1;
+        let mut entries = vec![];
+        let label = |one, many| {
+            self.t(if single { one } else { many })
+                .replace("%lld", &cards.len().to_string())
+        };
+        match menu {
+            Menu::Storage => {
+                let mut add = |key, action| entries.push(Entry::command(self.t(key), File(action)));
+                let title = match item.storage {
+                    StorageMode::Reference => {
+                        if item.id.is_some_and(|id| self.missing_files.contains(&id)) {
+                            add("Relocate", StorageAction::Relocate);
+                        } else {
+                            add("Convert to Copy", StorageAction::Convert);
+                            add("Move into Library", StorageAction::Move);
+                        }
+                        "Current: Reference, location only"
+                    }
+                    StorageMode::Copy => {
+                        add("Export To", StorageAction::Export);
+                        "Current: Copy, a separate copy"
+                    }
+                    StorageMode::Moved => {
+                        if self.expanded.is_none() {
+                            add("Put Back", StorageAction::PutBack);
+                        }
+                        add("Export To", StorageAction::Export);
+                        "Current: Moved into wdrop"
+                    }
+                };
+                entries.insert(0, Entry::section(self.t(title)));
+                return entries;
+            }
+            Menu::Transforms => {
+                return TextTransform::MENU
+                    .into_iter()
+                    .map(|(title, action)| Entry::command(self.t(title), Transform(action)))
+                    .collect();
+            }
+            Menu::Collections => {
+                for c in &self.collections {
+                    if self.browse.scope != Scope::Collection(c.id) {
+                        entries.push(Entry::command(
+                            &c.name,
+                            Change(Action::AddToCollection(c.id)),
+                        ));
+                    }
+                }
+                entries.push(Entry::command(self.t("New Collection"), NewCollection));
+                return entries;
+            }
+            Menu::Categories => {
+                let category = |name: &str, key: Option<String>| {
+                    let checked = item.category == key;
+                    Entry {
+                        checked,
+                        ..Entry::command(name, Change(Action::SetCategory(key)))
+                    }
+                };
+                entries.push(category(self.t("None"), None));
+                for &(id, en, zh) in wdrop_domain::BUILT_IN {
+                    entries.push(category(
+                        if self.chinese { zh } else { en },
+                        Some(id.to_owned()),
+                    ));
+                }
+                for (id, _) in &self.facets.categories {
+                    if !wdrop_domain::BUILT_IN.iter().any(|e| e.0 == id) {
+                        entries.push(category(id, Some(id.clone())));
+                    }
+                }
+                return entries;
+            }
+            _ => {}
+        }
+        let library = self.browse.scope.zone() == Zone::Library;
+        if self.browse.scope == Scope::RecentlyDeleted {
+            if self.writable {
+                entries.push(Entry::command(
+                    label("Restore", "Restore %lld Items"),
+                    Change(Action::Restore),
+                ));
+            }
+            if single {
+                entries.push(Entry::command(self.t("View Item"), Preview));
+            }
+            if self.writable {
+                entries.push(Entry::command(
+                    label("Delete Permanently", "Delete %lld Items Permanently"),
+                    Change(Action::DeletePermanently),
+                ));
+            }
+            return entries;
+        }
+        entries.push(Entry::command(
+            label("Paste", "Paste %lld Items"),
+            Paste(false),
+        ));
+        if single && item.kind == "richText" {
+            entries.push(Entry::command(self.t("Paste as Plain Text"), Paste(true)));
+        }
+        entries.push(Entry::command(label("Copy", "Copy %lld Items"), Copy));
+        if single {
+            entries.push(Entry::command(self.t("View Item"), Preview));
+            if item.is_file || item.kind == "link" {
+                entries.push(Entry::command(self.t("Open"), Open));
+            }
+            if item.storage == StorageMode::Reference {
+                entries.push(Entry::command(self.t("Show in Finder"), Reveal));
+            }
+        }
+        if cards.iter().all(|i| i.storage == StorageMode::Reference) {
+            entries.push(Entry::command(
+                label("Copy Path", "Copy %lld Paths"),
+                CopyPaths,
+            ));
+        }
+        if single && !item.is_file && matches!(item.kind.as_str(), "text" | "link" | "richText") {
+            entries.push(Entry::command(
+                format!("{}  ›", self.t("Transform Text")),
+                Submenu(Menu::Transforms),
+            ));
+        }
+        if self.writable {
+            if !library {
+                entries.push(Entry::command(
+                    label("Pin to Library", "Pin %lld Items to Library"),
+                    Change(Action::Pin),
+                ));
+            }
+            if self.expanded.is_none() {
+                entries.push(Entry::command(
+                    format!("{}  ›", self.t("Add to Collection")),
+                    Submenu(Menu::Collections),
+                ));
+                if let Scope::Collection(id) = self.browse.scope {
+                    entries.push(Entry::command(
+                        self.t("Remove from “%@”")
+                            .replace("%@", self.library_title()),
+                        Change(Action::RemoveFromCollection(id)),
+                    ));
+                }
+            }
+            if single {
+                if !item.is_file
+                    && self.browse.scope != Scope::Shelf
+                    && matches!(item.kind.as_str(), "text" | "link" | "richText" | "color")
+                {
+                    entries.push(Entry::command(self.t("Edit"), Edit(false)));
+                }
+                entries.push(Entry::command(self.t("Rename"), Edit(true)));
+                if item.is_file {
+                    entries.push(Entry::command(
+                        format!("{}  ›", self.t("Storage")),
+                        Submenu(Menu::Storage),
+                    ));
+                }
+                entries.push(Entry::command(
+                    format!("{}  ›", self.t("Category")),
+                    Submenu(Menu::Categories),
+                ));
+                if !item.is_file {
+                    entries.push(Entry::command(
+                        self.t(if item.is_sensitive {
+                            "Not Sensitive"
+                        } else {
+                            "Mark as Sensitive"
+                        }),
+                        Change(Action::SetSensitive(!item.is_sensitive)),
+                    ));
+                }
+            }
+            entries.push(Entry::command(
+                if library {
+                    label(
+                        "Move to Recently Deleted",
+                        "Move %lld Items to Recently Deleted",
+                    )
+                } else {
+                    label("Delete", "Delete %lld Items")
+                },
+                Change(Action::Delete),
+            ));
+        }
+        entries
+    }
+
+    pub(super) fn target_card(&mut self, id: i64, window: &mut Window) -> bool {
+        if self.loading || self.dialog_task.is_some() {
+            return false;
+        }
+        let Some(index) = self.items().iter().position(|i| i.row_id == id) else {
+            return false;
+        };
+        self.stack_task = None;
+        if !self.selection.ordered.contains(&index) {
+            self.selection.select(index);
+        }
+        window.focus(&self.focus_handle);
+        true
+    }
+
+    pub(super) fn card_menu(
+        &mut self,
+        id: i64,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.target_card(id, window) {
+            return;
+        }
+        cx.stop_propagation();
+        let Some(index) = self.items().iter().position(|item| item.row_id == id) else {
+            return;
+        };
+        let Some(bounds) = self.scroll.bounds_for_item(index) else {
+            return;
+        };
+        let anchor = point(position.x, bounds.center().y);
+        self.hovered = None;
+        self.show_card_menu(Menu::Cards, anchor);
+        cx.notify();
+
+        // The menu extends above the Sheet. AppKit can track it outside the window.
+        if self.native
+            && let Some(popup) = &self.popup
+        {
+            let Some(screen) = Mac::menu_anchor(window, anchor) else {
+                self.popup = None;
+                return;
+            };
+            let entries = self.native_card_entries(&popup.entries);
+            let generation = self.generation;
+            let targets = self.selection.ordered.clone();
+            cx.spawn_in(window, async move |weak, cx| {
+                let selected = Mac::popup_above(entries, screen).await;
+                let _ = weak.update_in(cx, |sheet, window, cx| {
+                    if !sheet.shown
+                        || sheet.generation != generation
+                        || !sheet
+                            .popup
+                            .as_ref()
+                            .is_some_and(|p| p.menu == Menu::Cards && p.position == anchor)
+                    {
+                        return;
+                    }
+                    if let Some(command) = selected
+                        && sheet.selection.ordered == targets
+                    {
+                        sheet.invoke(command, window, cx);
+                    } else {
+                        sheet.close_card_menu();
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn native_card_entries(&self, entries: &[Entry]) -> Vec<MenuEntry<Command>> {
+        entries
+            .iter()
+            .map(|entry| match &entry.choice {
+                Some(Command::Submenu(menu)) => MenuEntry::Submenu(
+                    entry.title.trim_end_matches("  ›").to_owned(),
+                    self.native_card_entries(&self.card_entries(*menu)),
+                ),
+                Some(command) => {
+                    MenuEntry::Item(entry.title.clone(), command.clone(), entry.checked)
+                }
+                None => MenuEntry::Section(entry.title.clone()),
+            })
+            .collect()
+    }
+
+    fn show_card_menu(&mut self, menu: Menu, position: Point<Pixels>) {
+        let entries = self.card_entries(menu);
+        self.popup = (!entries.is_empty()).then(|| Popup {
+            menu,
+            position,
+            entries,
+            cursor: None,
+            scroll: ScrollHandle::new(),
+        });
+    }
+
+    pub(super) fn close_card_menu(&mut self) {
+        if self.popup.as_ref().is_some_and(|p| p.menu.is_card_menu()) {
+            self.popup = None;
+        }
+    }
+
+    fn invoke(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popup) = self.popup.take() else {
+            return;
+        };
+        match command {
+            Command::Browse(choice) => self.choose(choice, cx),
+            Command::Submenu(menu) => self.show_card_menu(menu, popup.position),
+            Command::Transform(transform) => self.paste_transformed(transform, window, cx),
+            Command::Paste(plain) => self.export_selection(None, true, plain, window, cx),
+            Command::Copy => self.export_selection(None, false, false, window, cx),
+            Command::Change(action) => self.change_cards(action, window, cx),
+            Command::Preview => {
+                if self.quick_look.is_none() {
+                    self.toggle_preview(cx);
+                }
+            }
+            Command::Edit(rename) => self.edit_card(rename, window, cx),
+            Command::NewCollection => self.new_collection(window, cx),
+            Command::File(action) => self.storage_action(action, window, cx),
+            Command::Open => self.open_card(false, window, cx),
+            Command::Reveal => self.open_card(true, window, cx),
+            Command::CopyPaths => self.copy_paths(window, cx),
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_menu(
         &mut self,
         menu: Menu,
@@ -250,7 +628,7 @@ impl SheetWindow {
         cx.notify();
     }
 
-    pub(super) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(super) fn menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(popup) = &mut self.popup else { return };
         match key {
             "down" | "up" => {
@@ -270,9 +648,20 @@ impl SheetWindow {
                 popup.cursor = Some(index);
                 popup.scroll.scroll_to_item(index);
             }
-            "enter" | "return" | "space" => {
+            "left" if popup.menu != Menu::Cards => {
+                if matches!(
+                    popup.menu,
+                    Menu::Collections | Menu::Categories | Menu::Transforms | Menu::Storage
+                ) {
+                    let position = popup.position;
+                    self.show_card_menu(Menu::Cards, position);
+                }
+            }
+            "enter" | "return" | "space" | "right" => {
                 if let Some(choice) = popup.cursor.and_then(|i| popup.entries[i].choice.clone()) {
-                    self.choose(choice, cx);
+                    if key != "right" || matches!(choice, Command::Submenu(_)) {
+                        self.invoke(choice, window, cx);
+                    }
                 }
             }
             "escape" => self.popup = None,
@@ -357,6 +746,15 @@ impl SheetWindow {
 
     pub(super) fn popup_element(&self, dark: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let popup = self.popup.as_ref()?;
+        let card = popup.menu.is_card_menu();
+        if card && self.native {
+            return None;
+        }
+        let (corner, max_height) = if card {
+            (Corner::BottomLeft, popup.position.y - px(6.))
+        } else {
+            (Corner::TopRight, px(self.layout.window_height() - 70.))
+        };
         let list = div()
             .id("sheet-menu")
             .debug_selector(|| "popup".into())
@@ -364,7 +762,7 @@ impl SheetWindow {
             .flex()
             .flex_col()
             .w(px(246.))
-            .max_h(px(self.layout.window_height() - 70.))
+            .max_h(max_height)
             .overflow_y_scroll()
             .track_scroll(&popup.scroll)
             .bg(card_fill_color(dark))
@@ -400,9 +798,9 @@ impl SheetWindow {
                         el.bg(rgb(0x007aff)).text_color(rgb(0xffffff))
                     })
                     .hover(|s| s.bg(rgb(0x007aff)).text_color(rgb(0xffffff)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.choose(choice.clone(), cx);
+                        this.invoke(choice.clone(), window, cx);
                     }))
                     .child(div().w(px(13.)).child(if entry.checked { "✓" } else { "" }))
                     .child(div().flex_1().truncate().child(entry.title.clone()))
@@ -411,7 +809,7 @@ impl SheetWindow {
         Some(
             deferred(
                 anchored()
-                    .anchor(Corner::TopRight)
+                    .anchor(corner)
                     .position(popup.position)
                     .snap_to_window_with_margin(px(6.))
                     .child(list),

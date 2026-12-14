@@ -38,6 +38,7 @@ impl Card<'_> {
             .item
             .category
             .as_deref()
+            .filter(|_| !self.masked())
             .map(|key| category_title(key, self.chinese));
         self.frame(
             self.header(None, None),
@@ -55,7 +56,6 @@ impl Card<'_> {
         // Selection and hover affect the frame. Only the inspector can reveal a sensitive item.
         let masked = self.item.is_sensitive;
         let content = Self {
-            selected: self.selected && !masked,
             hovered: self.hovered && !masked,
             media: self.media.filter(|_| !masked),
             ..self
@@ -169,7 +169,7 @@ impl Card<'_> {
     }
 
     fn masked(&self) -> bool {
-        self.item.is_sensitive && !self.selected && !self.hovered
+        self.item.is_sensitive && !self.hovered
     }
 
     fn label(&self, key: &'static str) -> &'static str {
@@ -217,8 +217,6 @@ impl Card<'_> {
             (name.as_str().into(), true)
         } else if self.zone != Zone::Library {
             (self.label("Unknown App").into(), false)
-        } else if item.is_sensitive {
-            (self.label("Sensitive content").into(), false)
         } else if item.title.is_empty() {
             (
                 localized(&format!("kind.single.{}", item.kind), self.chinese, true)
@@ -244,7 +242,9 @@ impl Card<'_> {
         } else {
             secondary_text_color(self.dark)
         };
-        let source = self.media.filter(|_| self.zone != Zone::Library);
+        let source = self
+            .media
+            .filter(|_| self.zone != Zone::Library && !self.masked());
         let icon = source.and_then(|media| media.app_icon.clone());
         let tint = source.and_then(|media| media.tint).map(|mut color| {
             color.a *= if self.dark { 0.26 } else { 0.13 };
@@ -336,6 +336,9 @@ impl Card<'_> {
     }
 
     fn metadata(&self) -> String {
+        if self.masked() {
+            return String::new();
+        }
         let item = self.item;
         if item.is_file {
             return item
@@ -832,18 +835,19 @@ mod tests {
     }
 
     #[test]
-    fn sensitive_card_titles_are_masked_until_hovered_or_selected() {
+    fn sensitive_card_reveals_title_and_metadata_only_on_hover() {
         let mut item = note();
         item.is_sensitive = true;
         item.is_renamed = true;
         let mut content = card(&item);
         assert_eq!(content.header_name().0, "••••••••");
-        assert_eq!(content.metadata(), "22 characters");
+        assert!(content.metadata().is_empty());
         content.hovered = true;
         assert_eq!(content.header_name().0, "First line");
+        assert_eq!(content.metadata(), "22 characters");
         content.hovered = false;
         content.selected = true;
-        assert_eq!(content.header_name().0, "First line");
+        assert_eq!(content.header_name().0, "••••••••");
     }
 
     #[test]
@@ -920,8 +924,8 @@ mod tests {
         ] {
             // GPUI 0.2.2 retains debug selectors across frames, so use a fresh window.
             let (_, cx) = cx.add_window_view(|_, _| Row(item.clone(), choice, true));
-            assert!(cx.debug_bounds("masked-9").is_none());
-            assert!(cx.debug_bounds("text-9").is_some());
+            assert!(cx.debug_bounds("masked-9").is_some());
+            assert!(cx.debug_bounds("text-9").is_none());
             let bounds = cx.debug_bounds("card").unwrap();
             assert_eq!(bounds.size, size(px(width), px(height)));
             assert!(
