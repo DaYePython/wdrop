@@ -9,6 +9,10 @@ DerivedData/
 # Local signing & release overrides
 Config/Local.xcconfig
 
+# Local agent instructions
+/AGENTS.local.md
+/rust-app/AGENTS.local.md
+
 # Swift Package Manager & build outputs
 .build/
 .swiftpm/
@@ -18,3 +22,6 @@ output/
 # Rust build outputs
 /target/
 **/target/
+
+# .scratch
+.scratch/
