@@ -11,6 +11,7 @@ mod catalog;
 mod categories;
 mod classification;
 mod client;
+mod credentials;
 mod db;
 mod models;
 mod queue;

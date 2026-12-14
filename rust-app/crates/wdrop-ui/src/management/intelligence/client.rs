@@ -1,12 +1,9 @@
+use super::credentials::KeychainCredentialStore;
 use super::{Mac, Pref, catalog::Catalog, db};
-use security_framework::passwords::{
-    delete_generic_password, get_generic_password, set_generic_password,
-};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 use url::Url;
 
-const KEYCHAIN: &str = "com.yepyeel.wdrop.rust.dev.classification";
 const MIGRATED: &str = "classification.hasMigratedServiceSettings";
 pub(super) const QUESTION: &str =
     "A macOS user saved this item. Which category best describes its content?";
@@ -92,31 +89,15 @@ impl Provider {
     }
 
     pub fn key(self) -> Result<Option<String>, Failure> {
-        #[cfg(feature = "native-smoke")]
-        if Mac::smoke_preferences_isolated() {
-            return Ok(None);
-        }
-        match get_generic_password(KEYCHAIN, self.account()) {
-            Ok(bytes) => String::from_utf8(bytes)
-                .map(|s| Some(s).filter(|k| !k.is_empty()))
-                .map_err(|_| Failure::Keychain),
-            Err(err) if err.code() == -25300 => Ok(None), // errSecItemNotFound
-            Err(_) => Err(Failure::Keychain),
-        }
+        KeychainCredentialStore::current().read(self)
     }
 
     pub fn store(self, value: Option<&str>) -> Result<(), Failure> {
+        let store = KeychainCredentialStore::current();
         match value {
-            Some(key) => set_generic_password(KEYCHAIN, self.account(), key.as_bytes()),
-            None => delete_generic_password(KEYCHAIN, self.account()).or_else(|err| {
-                if err.code() == -25300 {
-                    Ok(())
-                } else {
-                    Err(err)
-                }
-            }),
+            Some(key) => store.save(self, key),
+            None => store.delete(self),
         }
-        .map_err(|_| Failure::Keychain)
     }
 }
 
@@ -181,6 +162,19 @@ impl Settings {
     }
 
     pub fn connect(&self) -> Result<Client, Failure> {
+        self.client(Purpose::Content)
+    }
+
+    // Explicit Settings actions use fixed probes and never accept item data.
+    pub fn test(&self, database: &Path) -> Result<Option<String>, Failure> {
+        self.client(Purpose::Setup)?.test(database)
+    }
+
+    pub fn models(&self) -> Result<Vec<String>, Failure> {
+        self.client(Purpose::Setup)?.models()
+    }
+
+    fn client(&self, purpose: Purpose) -> Result<Client, Failure> {
         if !self.valid() {
             return Err(Failure::Connection);
         }
@@ -194,6 +188,7 @@ impl Settings {
             .build()
             .into();
         Ok(Client {
+            purpose,
             settings: self.clone(),
             key,
             agent,
@@ -204,6 +199,7 @@ impl Settings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Failure {
     Keychain,
+    KeychainSave,
     MissingKey,
     Model,
     Connection,
@@ -239,6 +235,7 @@ impl Failure {
                 }
                 .into();
             }
+            Self::KeychainSave => "The API key couldn't be saved to the keychain.",
             Self::MissingKey => "Not set up: add an API key",
             Self::Model => "Choose a model first.",
             Self::Connection => "Couldn't connect to the server. Check the server address.",
@@ -279,7 +276,13 @@ impl From<rusqlite::Error> for Failure {
     }
 }
 
+enum Purpose {
+    Setup,
+    Content,
+}
+
 pub(super) struct Client {
+    purpose: Purpose,
     settings: Settings,
     key: String,
     agent: ureq::Agent,
@@ -295,25 +298,33 @@ pub(super) struct Decision {
 
 impl Client {
     fn send(&self, path: &str, body: Option<Value>) -> Result<Value, Failure> {
+        // A suggestion trial can span multiple calls. Stop when its original key is gone.
+        let current = self.settings.provider.key()?.ok_or(Failure::MissingKey)?;
+        if self.key != current {
+            return Err(Failure::Cancelled);
+        }
+        if matches!(self.purpose, Purpose::Content)
+            && (!super::enabled() || Mac::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false))
+        {
+            return Err(Failure::Cancelled);
+        }
         let url = format!("{}/{path}", self.settings.url());
         let mut headers = ureq::http::HeaderMap::new();
-        if self.settings.provider == Provider::Anthropic {
-            headers.insert(
-                "x-api-key",
-                self.key.parse().map_err(|_| Failure::InvalidKey)?,
-            );
+        let (name, value) = if self.settings.provider == Provider::Anthropic {
             headers.insert(
                 "anthropic-version",
                 ureq::http::HeaderValue::from_static("2026-10-21"),
             );
+            ("x-api-key", ureq::http::HeaderValue::from_str(&self.key))
         } else {
-            headers.insert(
+            (
                 "authorization",
-                format!("Bearer {}", self.key)
-                    .parse()
-                    .map_err(|_| Failure::InvalidKey)?,
-            );
-        }
+                ureq::http::HeaderValue::from_str(&format!("Bearer {}", self.key)),
+            )
+        };
+        let mut value = value.map_err(|_| Failure::InvalidKey)?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
         let mut response = if let Some(data) = body {
             let mut request = self.agent.post(&url);
             request
@@ -368,7 +379,15 @@ impl Client {
             .map_err(|_| Failure::Response)
     }
 
-    pub fn models(&self) -> Result<Vec<String>, Failure> {
+    // A compatible endpoint may reflect a credential in a field shown or persisted as a model name.
+    fn response_model(&self, response: &Value) -> Option<String> {
+        response["model"]
+            .as_str()
+            .filter(|name| !name.contains(&self.key))
+            .map(str::to_owned)
+    }
+
+    fn models(&self) -> Result<Vec<String>, Failure> {
         let path = match self.settings.provider {
             Provider::Jev => "v1/models",
             Provider::Anthropic => "models?limit=1000",
@@ -385,7 +404,7 @@ impl Client {
             .ok_or(Failure::Response)?
             .iter()
             .filter_map(|item| item[field].as_str())
-            .filter(|id| !id.trim().is_empty())
+            .filter(|id| !id.trim().is_empty() && !id.contains(&self.key))
             .map(str::to_owned)
             .collect();
         models.sort();
@@ -396,7 +415,7 @@ impl Client {
         Ok(models)
     }
 
-    pub fn test(&self, database: &Path) -> Result<Option<String>, Failure> {
+    fn test(&self, database: &Path) -> Result<Option<String>, Failure> {
         if !self.settings.provider.general() {
             let state = json!({"name":"wdrop connection test.txt", "kind":"text", "text_excerpt":"Connection test"});
             return self
@@ -410,7 +429,7 @@ impl Client {
         {
             return Err(Failure::Response);
         }
-        Ok(response["model"].as_str().map(str::to_owned))
+        Ok(self.response_model(&response))
     }
 
     pub fn decide(
@@ -442,7 +461,8 @@ impl Client {
                 ),
             )?
         };
-        let decision = parse_decision(&response, choices)?;
+        let mut decision = parse_decision(&response, choices)?;
+        decision.model = self.response_model(&response);
         if self.settings.provider == Provider::Jev {
             db::record_usage(database, decision.tokens);
         }
@@ -513,7 +533,7 @@ fn parse_decision(response: &Value, choices: &[(String, String)]) -> Result<Deci
     Ok(Decision {
         choice: choice.to_owned(),
         confidence,
-        model: response["model"].as_str().map(str::to_owned),
+        model: None,
         tokens: response["usage"]["input_tokens"].as_u64(),
     })
 }
@@ -553,3 +573,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod credential_tests;

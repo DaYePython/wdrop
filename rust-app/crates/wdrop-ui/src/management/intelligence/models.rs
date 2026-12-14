@@ -3,7 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Model {
     settings: Option<Settings>,
-    masked: Option<String>,
+    saved: bool,
     reusable: bool,
     models: Vec<String>,
     expanded: bool,
@@ -17,11 +17,7 @@ impl Model {
         let mut model = Self::default();
         if writable {
             match provider.key() {
-                Ok(Some(key)) => {
-                    let n = key.chars().count();
-                    let suffix: String = key.chars().skip(if n > 4 { n - 4 } else { n }).collect();
-                    model.masked = Some(format!("{}{suffix}", "•".repeat(n.min(4))));
-                }
+                Ok(Some(_)) => model.saved = true,
                 Err(error) => model.result = Some(Err(error)),
                 Ok(None) => {
                     model.reusable = provider == Provider::Chat
@@ -34,8 +30,23 @@ impl Model {
         model
     }
 
+    fn key_status(&self, chinese: bool) -> Option<&'static str> {
+        self.has_key()
+            .then(|| crate::localized("Configured", chinese, false))
+    }
+
+    fn has_key(&self) -> bool {
+        self.saved
+            && !matches!(
+                self.result,
+                Some(Err(Failure::Keychain
+                    | Failure::KeychainSave
+                    | Failure::MissingKey))
+            )
+    }
+
     pub fn configured(&self) -> bool {
-        self.masked.is_some()
+        self.has_key()
             && self
                 .settings
                 .as_ref()
@@ -91,7 +102,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
             edit(m, index, Field::Url, cx)
         }),
     ));
-    let saved = model.masked.is_some();
+    let saved = model.saved;
     let mut keys = controls().child(form.button(
         ("api-key", index),
         if saved {
@@ -109,7 +120,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
             }),
         );
     }
-    rows.push(form.row("API Key", model.masked.as_deref(), keys));
+    rows.push(form.row("API Key", model.key_status(form.m.chinese), keys));
     if model.reusable {
         rows.push(form.row(
             "OpenAI",
@@ -152,7 +163,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     } else {
         "Reload Models"
     };
-    let ready = saved && model.request.is_none();
+    let ready = model.has_key() && settings.valid() && model.request.is_none();
     model_actions = model_actions.child(form.button(
         ("load-models", index),
         load,
@@ -313,7 +324,11 @@ fn commit(m: &mut ManagementWindow, provider: Provider, field: Field, value: &st
 fn store(m: &mut ManagementWindow, provider: Provider, key: Option<&str>) {
     match provider.store(key) {
         Ok(()) => changed(m, provider),
-        Err(err) => m.intelligence.models[provider.general() as usize].result = Some(Err(err)),
+        Err(err) => {
+            let model = &mut m.intelligence.models[provider.general() as usize];
+            model.request = None;
+            model.result = Some(Err(err));
+        }
     }
 }
 
@@ -324,7 +339,7 @@ fn changed(m: &mut ManagementWindow, provider: Provider) {
         Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false);
         queue::invalidate();
         if Provider::selected(true) == Provider::Chat {
-            m.intelligence.models[1].reusable = m.intelligence.models[1].masked.is_none()
+            m.intelligence.models[1].reusable = !m.intelligence.models[1].saved
                 && Settings::load(Provider::Chat).url() == Provider::Chat.default_url()
                 && matches!(Provider::Decisions.key(), Ok(Some(_)));
         }
@@ -337,7 +352,7 @@ fn request(m: &mut ManagementWindow, index: usize, listing: bool, cx: &mut Cx) {
     let Some(settings) = model.settings.clone() else {
         return;
     };
-    if model.request.is_some() {
+    if !m.writable || !model.has_key() || !settings.valid() || model.request.is_some() {
         return;
     }
     let id = uuid::Uuid::new_v4();
@@ -347,11 +362,10 @@ fn request(m: &mut ManagementWindow, index: usize, listing: bool, cx: &mut Cx) {
     cx.spawn(async move |weak, cx| {
         let result = cx
             .background_spawn(async move {
-                let client = settings.connect()?;
                 if listing {
-                    client.models().map(|names| (names, None))
+                    settings.models().map(|names| (names, None))
                 } else {
-                    client.test(&path).map(|name| (Vec::new(), name))
+                    settings.test(&path).map(|name| (Vec::new(), name))
                 }
             })
             .await;
@@ -390,4 +404,94 @@ fn request(m: &mut ManagementWindow, index: usize, listing: bool, cx: &mut Cx) {
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_failure_disables_previously_configured_models() {
+        for failure in [
+            Failure::Keychain,
+            Failure::KeychainSave,
+            Failure::MissingKey,
+        ] {
+            let mut model = Model {
+                settings: Some(Settings {
+                    provider: Provider::Jev,
+                    model: String::new(),
+                    url: String::new(),
+                }),
+                saved: true,
+                ..Model::default()
+            };
+            assert!(model.configured());
+            model.result = Some(Err(failure));
+            assert!(!model.configured());
+        }
+    }
+
+    #[cfg(feature = "native-smoke")]
+    #[gpui::test]
+    fn model_settings_persist_credentials_only_in_keychain(cx: &mut gpui::TestAppContext) {
+        use crate::management::Destination;
+        if !credentials::in_fixture_process() {
+            return;
+        }
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for provider in [
+                    Provider::Jev,
+                    Provider::Decisions,
+                    Provider::Anthropic,
+                    Provider::Chat,
+                ] {
+                    let _ = provider.store(None);
+                }
+                Mac::clear_smoke_preferences();
+            }
+        }
+        Mac::isolate_smoke_preferences();
+        let _cleanup = Cleanup;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wdrop.sqlite");
+        wdrop_persistence::DatabaseWriter::open(&path).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(path, true, false, Destination::Settings, window, cx)
+        });
+        view.update(cx, |m, cx| m.settings_page(SettingsPage::Models, cx));
+        cx.run_until_parked();
+        view.update(cx, |m, _| {
+            for provider in [
+                Provider::Jev,
+                Provider::Decisions,
+                Provider::Anthropic,
+                Provider::Chat,
+            ] {
+                provider.select();
+                changed(m, provider);
+                let index = provider.general() as usize;
+                commit(m, provider, Field::Model, "selected-model");
+                commit(m, provider, Field::Url, "https://fixture.invalid");
+                assert!(!m.intelligence.models[index].configured());
+                let key = uuid::Uuid::new_v4().to_string();
+                commit(m, provider, Field::Key, &key);
+                let model = &m.intelligence.models[index];
+                assert!(model.configured());
+                assert_eq!(model.key_status(false), Some("Configured"));
+                assert_eq!(model.key_status(true), Some("已配置"));
+                assert!(provider.key().unwrap().as_ref() == Some(&key));
+                assert!(!Model::load(provider, false).configured());
+                assert_eq!(
+                    Mac::preference_fields(provider.fields()),
+                    ("selected-model".into(), "https://fixture.invalid".into())
+                );
+                store(m, provider, None);
+                assert!(!m.intelligence.models[index].configured());
+                assert!(provider.key().unwrap().is_none());
+            }
+        });
+    }
 }
