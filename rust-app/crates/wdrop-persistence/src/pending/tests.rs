@@ -3,6 +3,19 @@ use crate::{DatabaseReader, DatabaseWriter};
 use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::tempdir;
 
+impl PendingClipboardStore {
+    // These fixtures stage a single plain-text format or file references.
+    fn persist(
+        &self,
+        capture: &PendingClipboardCapture,
+        order: u64,
+    ) -> Result<Option<store::Record>, PersistenceError> {
+        let content = Entry::new(&capture.formats).map(|entry| CapturedContent::take(entry).0);
+        self.persist_prepared(capture, content.as_ref(), order)
+            .map(Some)
+    }
+}
+
 fn capture(text: &str, captured_at: DateTime<Utc>) -> PendingClipboardCapture {
     PendingClipboardCapture {
         capture_id: Uuid::new_v4(),

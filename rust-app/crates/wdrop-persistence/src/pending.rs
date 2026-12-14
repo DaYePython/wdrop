@@ -13,9 +13,11 @@ use std::{
 use uuid::Uuid;
 use wdrop_domain::{RegisteredPreferenceDefaults, StorageMode, Zone};
 
+pub(crate) mod prepare;
 mod store;
 mod swift;
 use store::PendingClipboardStore;
+use swift::CapturedContent;
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct PendingClipboardCapture {
@@ -46,7 +48,43 @@ impl PendingClipboardCapture {
 
 // Settings opens its own writer. It must also be able to discard the one copy
 // that failed to reach disk. Only the live recorder retains that copy.
-type Ingress = Mutex<Option<PendingClipboardCapture>>;
+struct QueuedCapture {
+    capture: PendingClipboardCapture,
+    content: Option<CapturedContent>,
+}
+
+impl QueuedCapture {
+    // Only the worker decodes rich text and images. Keep the fitted copy on a
+    // disk error so a later retry cannot reclassify it under a different limit.
+    fn prepare(&mut self, policy: &RegisteredPreferenceDefaults) -> bool {
+        if self.content.is_some() || !self.capture.file_paths.is_empty() {
+            return true;
+        }
+        let maximum =
+            (policy.clipboard_maximum_item_size_mb.max(1) as usize).saturating_mul(1_048_576);
+        let formats = std::mem::take(&mut self.capture.formats)
+            .into_iter()
+            .map(std::borrow::Cow::Owned)
+            .collect();
+        let Some(entry) = Entry::prepare(formats, maximum) else {
+            return false;
+        };
+        let (content, formats) = CapturedContent::take(entry);
+        self.capture.formats = formats;
+        self.content = Some(content);
+        true
+    }
+
+    fn expired(&self, cutoffs: &ClipboardCutoffs) -> bool {
+        let sensitive = self
+            .content
+            .as_ref()
+            .map_or_else(|| self.capture.sensitive(), CapturedContent::sensitive);
+        cutoffs.expired(self.capture.captured_at, sensitive)
+    }
+}
+
+type Ingress = Mutex<Option<QueuedCapture>>;
 static SLOTS: Mutex<BTreeMap<PathBuf, Weak<Ingress>>> = Mutex::new(BTreeMap::new());
 
 #[derive(Clone)]
@@ -77,7 +115,10 @@ impl ClipboardQueue {
                 "a capture still awaits disk storage".into(),
             ));
         }
-        *slot = Some(capture);
+        *slot = Some(QueuedCapture {
+            capture,
+            content: None,
+        });
         Ok(())
     }
 
@@ -87,22 +128,21 @@ impl ClipboardQueue {
         policy: &RegisteredPreferenceDefaults,
         now: DateTime<Utc>,
     ) -> Result<(), PersistenceError> {
-        let store = PendingClipboardStore::lock(&self.paths.root)?;
         let cutoffs = ClipboardCutoffs::new(policy, now);
+        let store = PendingClipboardStore::lock(&self.paths.root);
+        let mut slot = self.ingress.lock().unwrap();
+        slot.take_if(|copy| !copy.prepare(policy) || copy.expired(&cutoffs));
+        let store = store?;
         let mut records = store.records()?;
-        {
-            let mut slot = self.ingress.lock().unwrap();
-            if let Some(capture) = slot.as_ref() {
-                let order = records.last().map_or(0, |r| r.order.saturating_add(1));
-                if !cutoffs.expired(capture.captured_at, capture.sensitive())
-                    && let Some(record) = store.persist(capture, order)?
-                    && !records.iter().any(|r| r.id == record.id)
-                {
-                    records.push(record);
-                }
-                *slot = None;
+        if let Some(copy) = slot.as_ref() {
+            let order = records.last().map_or(0, |r| r.order.saturating_add(1));
+            let record = store.persist_prepared(&copy.capture, copy.content.as_ref(), order)?;
+            if !records.iter().any(|r| r.id == record.id) {
+                records.push(record);
             }
+            *slot = None;
         }
+        drop(slot);
         // A blocked head must not keep later sensitive captures alive.
         store.prune(&mut records, &cutoffs)?;
         let db = DatabaseWriter::open(&self.paths.database())?;
@@ -144,7 +184,7 @@ impl ClipboardQueue {
         self.ingress
             .lock()
             .unwrap()
-            .take_if(|c| cutoffs.expired(c.captured_at, c.sensitive()));
+            .take_if(|c| c.expired(&cutoffs));
         let store = PendingClipboardStore::lock(&self.paths.root)?;
         store.prune(&mut store.records()?, &cutoffs)
     }
@@ -173,7 +213,7 @@ impl DatabaseWriter {
                 &snapshot.files,
             )?;
         } else {
-            let entry = match snapshot.swift_content {
+            let entry = match snapshot.content {
                 Some(content) => content.entry(&capture.formats)?,
                 None => Entry::new(&capture.formats)
                     .ok_or_else(|| store::invalid("unsupported stored Clipboard formats"))?,
@@ -223,8 +263,8 @@ impl DatabaseWriter {
             tx.execute("DELETE FROM clipboardSaveReceipt", [])?;
         }
         tx.commit()?;
-        slot.take_if(|capture| {
-            since.is_none_or(|date| capture.captured_at.timestamp_millis() >= date)
+        slot.take_if(|copy| {
+            since.is_none_or(|date| copy.capture.captured_at.timestamp_millis() >= date)
         });
         Ok(removed)
     }

@@ -424,3 +424,63 @@ fn range_clear_compares_utc_and_epoch_dates_and_only_removes_whole_clipboard_ent
     assert!(reader.search_text(pinned).unwrap().is_some());
     assert!(reader.search_text(shelf).unwrap().is_some());
 }
+
+#[gpui::test]
+fn native_color_survives_the_recorder_worker_retry_and_replay(cx: &mut TestAppContext) {
+    use objc2_app_kit::{NSColor, NSPasteboardTypeColor};
+    use objc2_foundation::NSKeyedArchiver;
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(&dir, true, cx);
+    let path = dir.path().join("wdrop.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_color BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+    let color = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.0, 0.5, 1.0);
+    // SAFETY: NSColor implements NSSecureCoding, and the constant is an AppKit pasteboard type.
+    let format = unsafe {
+        Representation {
+            item_index: 0,
+            type_id: NSPasteboardTypeColor.to_string(),
+            data: NSKeyedArchiver::archivedDataWithRootObject_requiringSecureCoding_error(
+                &color, true,
+            )
+            .unwrap()
+            .to_vec(),
+        }
+    };
+    let worker = view.update(cx, |sheet, cx| sheet.capture_worker(cx));
+    worker
+        .try_send(Command::Save(Capture {
+            at: Utc::now(),
+            snapshot: ClipboardSnapshot {
+                formats: vec![format.clone()],
+                file_paths: vec![],
+                source_app: Some("test.palette".into()),
+                source_app_name: Some("Palette".into()),
+            },
+        }))
+        .unwrap();
+    cx.run_until_parked();
+    db.execute_batch("DROP TRIGGER fail_color").unwrap();
+    view.update(cx, |sheet, cx| {
+        assert!(sheet.pending_save_failure());
+        sheet.pause(None, cx);
+        sheet.retry_pending_saves();
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |sheet, _| {
+        assert!(sheet.manually_paused() && !sheet.pending_save_failure())
+    });
+    let reader = DatabaseReader::open(&path).unwrap();
+    let items = reader.recent_items("clipboard", 10).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, "color");
+    assert_eq!(items[0].title, "#FF0080");
+    assert_eq!(items[0].source_app_name.as_deref(), Some("Palette"));
+    assert_eq!(
+        reader
+            .clipboard_export(&items, false, dir.path())
+            .unwrap()
+            .formats,
+        [format]
+    );
+}

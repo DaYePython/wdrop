@@ -1,7 +1,7 @@
-use super::swift::SwiftContent;
+use super::swift::CapturedContent;
 use super::{
-    AppPaths, ClipboardCutoffs, DateTime, Entry, PathBuf, PendingClipboardCapture,
-    PersistenceError, Representation, Utc, Uuid,
+    AppPaths, ClipboardCutoffs, DateTime, PathBuf, PendingClipboardCapture, PersistenceError,
+    Representation, Utc, Uuid,
 };
 use crate::{content, files::CapturedFile};
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ pub(super) struct Record {
 pub(super) struct Snapshot {
     pub capture: PendingClipboardCapture,
     pub files: Vec<CapturedFile>,
-    pub swift_content: Option<SwiftContent>,
+    pub content: Option<CapturedContent>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -47,8 +47,8 @@ pub(super) struct Manifest {
     pub(super) file_paths: Vec<Vec<u8>>,
     #[serde(default)]
     pub(super) files: Vec<CapturedFile>,
-    #[serde(skip)]
-    pub(super) swift_content: Option<SwiftContent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) content: Option<CapturedContent>,
     pub(super) source_app: Option<String>,
     pub(super) source_app_name: Option<String>,
 }
@@ -90,27 +90,21 @@ impl PendingClipboardStore {
     }
 
     /// Commit only after every representation and the manifest are durable.
-    pub fn persist(
+    pub fn persist_prepared(
         &self,
         capture: &PendingClipboardCapture,
+        content: Option<&CapturedContent>,
         order: u64,
-    ) -> Result<Option<Record>, PersistenceError> {
+    ) -> Result<Record, PersistenceError> {
         capture.validate()?;
-        let sensitive = if capture.file_paths.is_empty() {
-            let Some(entry) = Entry::new(&capture.formats) else {
-                return Ok(None);
-            };
-            entry.sensitive
-        } else {
-            false
-        };
+        let sensitive = content.is_some_and(CapturedContent::sensitive);
         let path = self.pending_path(capture.capture_id);
         if path.try_exists()? {
             let record = Record::open(path)?;
             if self.read(&record)?.capture != *capture {
                 return Err(invalid("conflicting data for the same capture ID"));
             }
-            return Ok(Some(record));
+            return Ok(record);
         }
         let temp = tempfile::Builder::new()
             .prefix(".")
@@ -132,7 +126,7 @@ impl PendingClipboardStore {
             order,
             captured_at: capture.captured_at,
             sensitive: Some(sensitive),
-            swift_content: None,
+            content: content.cloned(),
             files: capture
                 .file_paths
                 .iter()
@@ -161,13 +155,13 @@ impl PendingClipboardStore {
         File::open(temp.path())?.sync_all()?;
         fs::rename(temp.path(), &path)?;
         self.lock.sync_all()?;
-        Ok(Some(Record {
+        Ok(Record {
             id: capture.capture_id,
             order,
             at: capture.captured_at,
             sensitive,
             path,
-        }))
+        })
     }
 
     pub fn records(&self) -> Result<Vec<Record>, PersistenceError> {
@@ -189,7 +183,7 @@ impl PendingClipboardStore {
         Ok(Snapshot {
             capture: manifest.read_capture(&record.path)?,
             files: manifest.files,
-            swift_content: manifest.swift_content,
+            content: manifest.content,
         })
     }
 

@@ -3,7 +3,7 @@ use super::store::{Format, Manifest, invalid};
 use crate::{PersistenceError, Representation, files::CapturedFile, representations::Entry};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use wdrop_domain::{ItemKind, StorageMode, Zone};
 
@@ -38,8 +38,12 @@ struct SwiftItem {
     source_app_name: Option<String>,
 }
 
-pub(super) struct SwiftContent {
-    kind: &'static str,
+// Both Swift and Rust persist the classification from before the size limit
+// and fingerprint the actual bytes that will be replayed.
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct CapturedContent {
+    #[serde(deserialize_with = "deserialize_kind")]
+    kind: String,
     title: String,
     search: String,
     sensitive: bool,
@@ -47,10 +51,50 @@ pub(super) struct SwiftContent {
     hash: Option<String>,
 }
 
-impl SwiftContent {
+fn clipboard_kind(kind: ItemKind) -> Result<&'static str, PersistenceError> {
+    match kind {
+        ItemKind::Text => Ok("text"),
+        ItemKind::RichText => Ok("richText"),
+        ItemKind::Link => Ok("link"),
+        ItemKind::Color => Ok("color"),
+        ItemKind::Image => Ok("image"),
+        _ => Err(invalid("invalid Clipboard content type")),
+    }
+}
+
+fn deserialize_kind<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    clipboard_kind(ItemKind::deserialize(deserializer)?)
+        .map(str::to_owned)
+        .map_err(serde::de::Error::custom)
+}
+
+impl CapturedContent {
+    pub fn take(entry: Entry<'_>) -> (Self, Vec<Representation>) {
+        let content = Self {
+            kind: entry.kind,
+            title: entry.title,
+            search: entry.search,
+            sensitive: entry.sensitive,
+            preview_only: entry.preview_only,
+            hash: Some(entry.hash),
+        };
+        (
+            content,
+            entry
+                .formats
+                .into_iter()
+                .map(std::borrow::Cow::into_owned)
+                .collect(),
+        )
+    }
+
+    pub fn sensitive(&self) -> bool {
+        self.sensitive
+    }
+
     pub fn entry(self, formats: &[Representation]) -> Result<Entry<'_>, PersistenceError> {
         let entry = Entry::from_snapshot(
-            formats.iter().collect(),
+            formats.iter().map(std::borrow::Cow::Borrowed).collect(),
             self.kind,
             self.title,
             self.search,
@@ -59,7 +103,7 @@ impl SwiftContent {
         );
         if self.hash.is_some_and(|hash| hash != entry.hash) {
             return Err(invalid(
-                "Swift Clipboard formats do not match the captured fingerprint",
+                "Clipboard formats do not match the captured fingerprint",
             ));
         }
         Ok(entry)
@@ -120,20 +164,12 @@ impl SwiftManifest {
             .ok_or_else(|| invalid("capture date out of range"))?;
         let mut file_paths = Vec::new();
         let mut files = Vec::new();
-        let swift_content = match item.storage {
+        let content = match item.storage {
             StorageMode::Copy
                 if !item.is_stack && self.files.is_empty() && !self.formats.is_empty() =>
             {
-                let kind = match item.kind {
-                    ItemKind::Text => "text",
-                    ItemKind::RichText => "richText",
-                    ItemKind::Link => "link",
-                    ItemKind::Color => "color",
-                    ItemKind::Image => "image",
-                    _ => return Err(invalid("invalid Swift Clipboard content type")),
-                };
-                Some(SwiftContent {
-                    kind,
+                Some(CapturedContent {
+                    kind: clipboard_kind(item.kind)?.into(),
                     title: item.title,
                     search: item.search_text,
                     sensitive: item.is_sensitive,
@@ -163,7 +199,7 @@ impl SwiftManifest {
             order: self.order,
             captured_at,
             sensitive: Some(item.is_sensitive),
-            swift_content,
+            content,
             files,
             file_paths,
             source_app: item.source_app,

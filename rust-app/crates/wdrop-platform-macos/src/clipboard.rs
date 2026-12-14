@@ -1,3 +1,6 @@
+mod observation;
+use observation::{Changes, Observation};
+use std::rc::Rc;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -5,9 +8,12 @@ use std::{
 };
 
 use objc2::{MainThreadMarker, rc::Retained, runtime::ProtocolObject};
-use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSWorkspace};
+use objc2_app_kit::{
+    NSPasteboard, NSPasteboardAccessBehavior, NSPasteboardItem, NSPasteboardWriting,
+    NSRunningApplication,
+};
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
-use objc2_uniform_type_identifiers::UTType;
+use objc2_uniform_type_identifiers::{UTType, UTTypeImage};
 use wdrop_domain::RegisteredPreferenceDefaults;
 use wdrop_persistence::Representation;
 
@@ -22,6 +28,8 @@ const FILE_URL_TYPE: &str = "public.file-url";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClipboardSnapshot {
+    /// Original order, including at most one oversized text and image source
+    /// for the clipboard worker. Only fitted representations reach disk.
     pub formats: Vec<Representation>,
     pub file_paths: Vec<PathBuf>,
     pub source_app: Option<String>,
@@ -40,11 +48,12 @@ pub struct ClipboardMonitor {
     pasteboard: Retained<NSPasteboard>,
     last_read: Instant,
     recording: Recording,
+    _observation: Observation,
 }
 
 #[derive(Default)]
 struct Recording {
-    change_count: Option<isize>,
+    changes: Rc<Changes>,
     ignored_apps: BTreeSet<String>,
     records_auto_generated: bool,
     maximum_bytes: usize,
@@ -52,12 +61,7 @@ struct Recording {
 
 impl Recording {
     fn configure(&mut self, prefs: &RegisteredPreferenceDefaults, current: impl FnOnce() -> isize) {
-        if !prefs.records_clipboard {
-            self.change_count = None;
-        } else {
-            // Baseline only when enabling. Ordinary settings edits must not swallow a new copy.
-            self.change_count.get_or_insert_with(current);
-        }
+        self.changes.configure(prefs.records_clipboard, current);
         self.ignored_apps = prefs.clipboard_ignored_apps.iter().cloned().collect();
         self.records_auto_generated = prefs.clipboard_records_auto_generated;
         self.maximum_bytes =
@@ -65,9 +69,7 @@ impl Recording {
     }
 
     fn next_change(&mut self, current: impl FnOnce() -> isize) -> Option<isize> {
-        let previous = self.change_count.as_mut()?;
-        let count = current();
-        (std::mem::replace(previous, count) != count).then_some(count)
+        self.changes.next(current)
     }
 
     fn excludes_marker(&self, marker: &str) -> bool {
@@ -89,14 +91,17 @@ impl ClipboardMonitor {
         Self::on_pasteboard(NSPasteboard::generalPasteboard())
     }
 
+    // Standalone doctests run on the macOS main thread, unlike libtest workers.
+    #[cfg_attr(doctest, doc = concat!("```standalone_crate\n", include_str!("clipboard/native_tests.rs"), "\n```"))]
     pub fn on_pasteboard(pasteboard: Retained<NSPasteboard>) -> Result<Self, ClipboardError> {
-        if MainThreadMarker::new().is_none() {
-            return Err(ClipboardError::NotMainThread);
-        }
+        let mtm = MainThreadMarker::new().ok_or(ClipboardError::NotMainThread)?;
+        let recording = Recording::default();
+        let observation = Observation::new(mtm, pasteboard.clone(), recording.changes.clone());
         let mut monitor = Self {
             pasteboard,
             last_read: Instant::now(),
-            recording: Recording::default(),
+            recording,
+            _observation: observation,
         };
         monitor.apply_preferences(&RegisteredPreferenceDefaults::default());
         Ok(monitor)
@@ -125,10 +130,10 @@ impl ClipboardMonitor {
 
     /// Ignore clipboard changes that occurred while paused, matching the Swift recorder.
     pub fn reset(&mut self) {
-        if let Some(count) = &mut self.recording.change_count {
-            *count = self.pasteboard.changeCount();
+        self.recording.changes.reset(|| {
             self.last_read = Instant::now();
-        }
+            self.pasteboard.changeCount()
+        });
     }
 
     /// Read only after a change is noticed, because reading pasteboard contents may trigger
@@ -139,8 +144,16 @@ impl ClipboardMonitor {
             .recording
             .next_change(|| self.pasteboard.changeCount())?;
         self.last_read = Instant::now();
-        let snapshot = self.read_snapshot()?;
-        (self.pasteboard.changeCount() == change_count).then_some(snapshot)
+        if objc2::available!(macos = 15.4)
+            && self.pasteboard.accessBehavior() == NSPasteboardAccessBehavior::AlwaysDeny
+        {
+            return None;
+        }
+        let source = self.recording.changes.source(change_count);
+        let snapshot = self.read_snapshot(source)?;
+        (self.recording.changes.is_current(change_count)
+            && self.pasteboard.changeCount() == change_count)
+            .then_some(snapshot)
     }
 }
 
@@ -155,7 +168,10 @@ fn same_product(bundle_id: &str) -> bool {
 }
 
 impl ClipboardMonitor {
-    fn read_snapshot(&self) -> Option<ClipboardSnapshot> {
+    fn read_snapshot(
+        &self,
+        front: Option<Retained<NSRunningApplication>>,
+    ) -> Option<ClipboardSnapshot> {
         let items = self.pasteboard.pasteboardItems()?;
         let mut types = BTreeSet::new();
         let mut ordered = Vec::new();
@@ -178,7 +194,6 @@ impl ClipboardMonitor {
         let (source_app, source_app_name) = if types.contains(REMOTE) {
             (Some(REMOTE.to_owned()), None)
         } else {
-            let front = NSWorkspace::sharedWorkspace().frontmostApplication();
             let id = front
                 .as_ref()
                 .and_then(|app| app.bundleIdentifier())
@@ -208,6 +223,9 @@ impl ClipboardMonitor {
         // Reserve capacity for plain text first, then restore the original type order for replay.
         let mut remaining = self.recording.maximum_bytes;
         let mut captured = BTreeMap::new();
+        let mut oversized_text = false;
+        let mut oversized_image = None;
+        let mut has_full_image = false;
         for plain in [true, false] {
             for (position, (index, name)) in ordered.iter().enumerate() {
                 if (name == TEXT_TYPE) != plain || excluded_type(name) {
@@ -223,10 +241,30 @@ impl ClipboardMonitor {
                 let Some(data) = items.objectAtIndex(*index).dataForType(&ty) else {
                     continue;
                 };
+                // SAFETY: UTTypeImage is available on every supported macOS version.
+                let image = ut_type.conformsToType(unsafe { UTTypeImage });
                 if data.len() > remaining {
-                    continue;
+                    if image && !has_full_image && oversized_image.is_none() {
+                        oversized_image = Some(position);
+                    } else if !oversized_text
+                        && matches!(
+                            name.as_str(),
+                            TEXT_TYPE | "public.rtf" | "com.apple.flat-rtfd" | "public.html"
+                        )
+                    {
+                        oversized_text = true;
+                    } else {
+                        continue;
+                    }
+                } else {
+                    remaining -= data.len();
+                    if image {
+                        has_full_image = true;
+                        if let Some(position) = oversized_image.take() {
+                            captured.remove(&position);
+                        }
+                    }
                 }
-                remaining -= data.len();
                 captured.insert(
                     position,
                     Representation {
