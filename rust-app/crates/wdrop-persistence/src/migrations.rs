@@ -1,6 +1,6 @@
 //! Mirror the published GRDB sequence, including the exact DDL used by its
 //! debug schema comparison. SQLite preserves whitespace in sqlite_schema.
-use crate::PersistenceError;
+use crate::{PersistenceError, lifecycle};
 use chrono::Utc;
 use rusqlite::{Connection, MAIN_DB, OpenFlags, TransactionBehavior, backup::NO_PROGRESS, params};
 use std::{
@@ -131,7 +131,9 @@ fn migrate_agent_sources(db: &Connection) -> Result<(), PersistenceError> {
 }
 
 fn backup(db: &Connection, directory: &Path, version: u32) -> Result<PathBuf, PersistenceError> {
-    fs::create_dir_all(directory)?;
+    lifecycle::ensure_directory(directory)?;
+    let lock = fs::File::open(directory)?;
+    lock.lock()?;
     let partial = tempfile::Builder::new()
         .prefix("wdrop-")
         .suffix(".partial")
@@ -140,11 +142,31 @@ fn backup(db: &Connection, directory: &Path, version: u32) -> Result<PathBuf, Pe
     let time = Utc::now().format("%Y%m%dT%H%M%S%.9fZ");
     let destination = directory.join(format!("wdrop-{time}-v{version}.sqlite"));
     db.backup(MAIN_DB, &partial, NO_PROGRESS)?;
+    let snapshot = Connection::open_with_flags(&partial, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if current_version(&snapshot)? != version {
+        return Err(PersistenceError::UnrecognizedSchema);
+    }
+    drop(snapshot);
+    fs::File::open(&partial)?.sync_all()?;
     partial
         .persist_noclobber(&destination)
         .map_err(|e| e.error)?;
+    lock.sync_all()?;
     prune_backups(directory);
     Ok(destination)
+}
+
+/// A restart may follow interruption either during backup or after COMMIT.
+/// Skip pruning when a live backup owns the directory.
+pub(crate) fn reconcile_backups(directory: &Path) {
+    if !matches!(lifecycle::directory(directory), Ok(true)) {
+        return;
+    }
+    if let Ok(lock) = fs::File::open(directory)
+        && lock.try_lock().is_ok()
+    {
+        prune_backups(directory);
+    }
 }
 
 fn prune_backups(directory: &Path) {
@@ -157,8 +179,16 @@ fn prune_backups(directory: &Path) {
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
-        if name.starts_with("wdrop-")
-            && name.ends_with(".sqlite")
+        if !name.starts_with("wdrop-") || !file.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        if name.ends_with(".partial")
+            || name.ends_with(".partial-journal")
+            || name.ends_with(".partial-shm")
+            || name.ends_with(".partial-wal")
+        {
+            let _ = fs::remove_file(path);
+        } else if name.ends_with(".sqlite")
             && let Ok(created) = file.metadata().and_then(|meta| meta.modified())
         {
             snapshots.push((created, path));
@@ -178,6 +208,7 @@ fn prune_backups(directory: &Path) {
 
 impl crate::DatabaseWriter {
     pub fn backup(&self) -> Result<PathBuf, PersistenceError> {
+        let _operation = self.file_operation_guard()?;
         backup(&self.connection, &self.root.join("backups"), LATEST)
     }
 }

@@ -21,6 +21,30 @@ impl AppPaths {
         self.root.join("wdrop.sqlite")
     }
 
+    pub fn blobs(&self) -> PathBuf {
+        self.root.join("blobs")
+    }
+
+    pub fn thumbnails(&self) -> PathBuf {
+        self.root.join("thumbnails")
+    }
+
+    pub fn outbox(&self) -> PathBuf {
+        self.root.join("outbox")
+    }
+
+    pub fn backups(&self) -> PathBuf {
+        self.root.join("backups")
+    }
+
+    pub fn set_aside(&self) -> PathBuf {
+        self.root.join("SetAside")
+    }
+
+    pub fn set_aside_marker(&self) -> PathBuf {
+        self.set_aside().join(".in-progress")
+    }
+
     pub fn clipboard_pending(&self) -> PathBuf {
         self.root.join("clipboard-pending")
     }

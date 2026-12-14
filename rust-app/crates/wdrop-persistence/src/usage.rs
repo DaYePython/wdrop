@@ -69,6 +69,7 @@ impl DatabaseReader {
 impl DatabaseWriter {
     /// Remove all thumbnails and exports older than the 24-hour delivery window.
     pub fn clear_cache(&self) -> Result<(), PersistenceError> {
+        let _operation = self.file_operation_guard()?;
         let thumbnails = self.root.join("thumbnails");
         if safe_directory(&self.root, &thumbnails)? {
             for entry in fs::read_dir(&thumbnails)? {
@@ -112,6 +113,7 @@ impl DatabaseWriter {
     /// Permanently remove deleted library entries and reclaim unreferenced stored content.
     /// Referenced files and blobs still used by other entries are left untouched.
     pub fn empty_recently_deleted(&self) -> Result<(), PersistenceError> {
+        let _operation = self.file_operation_guard()?;
         let tx = self.transaction()?;
         tx.execute(
             "DELETE FROM item WHERE parentRowID IN (
@@ -131,12 +133,13 @@ impl DatabaseWriter {
     }
 
     /// Apply scheduled shelf and recently-deleted retention and expire old exports.
-    /// Content blobs are retained so moved originals and shared content cannot be lost.
+    /// Keep blobs for active and undoable rows, and defer reclamation during recovery.
     pub fn clean_storage(
         &self,
         shelf_idle_days: i64,
         recently_deleted_days: i64,
     ) -> Result<(), PersistenceError> {
+        let _operation = self.file_operation_guard()?;
         let now = Utc::now();
         let deleted_shelf_cutoff = timestamp(now - UNDO_PERIOD);
         let idle_cutoff = (shelf_idle_days > 0)
@@ -182,13 +185,14 @@ impl DatabaseWriter {
         remove_expired_exports(&self.root, SystemTime::now())
     }
 
-    fn reclaim_unused_content(&self) -> Result<(), PersistenceError> {
+    pub(crate) fn reclaim_unused_content(&self) -> Result<(), PersistenceError> {
         let tx = self.transaction()?;
         let hashes = tx
             .prepare("SELECT DISTINCT blobHash FROM item WHERE blobHash IS NOT NULL")?
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<Result<HashSet<_>, _>>()?;
         remove_unused_content(&self.root, &hashes)?;
+        reconcile_thumbnails(&tx, &self.root)?;
         tx.commit()?;
         Ok(())
     }
@@ -416,9 +420,67 @@ fn remove_expired_exports(root: &Path, now: SystemTime) -> Result<(), Persistenc
     Ok(())
 }
 
+fn reconcile_thumbnails(db: &rusqlite::Connection, root: &Path) -> Result<(), PersistenceError> {
+    let directory = root.join("thumbnails");
+    if !safe_directory(root, &directory)? {
+        return Ok(());
+    }
+    let mut active = HashSet::new();
+    let mut images = db.prepare(
+        "SELECT DISTINCT contentHash FROM item WHERE kind='image'
+        AND deletedAt IS NULL AND NOT isSensitive AND contentHash IS NOT NULL",
+    )?;
+    for hash in images.query_map([], |row| row.get::<_, String>(0))? {
+        let digest = wdrop_domain::sha256_hex(format!("clip:{}", hash?).as_bytes());
+        active.insert(digest[..32].to_owned());
+    }
+    let mut total = 0u64;
+    let mut kept = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let meta = entry.metadata()?;
+        let modified = meta.modified()?;
+        if name.ends_with(".tmp")
+            && modified
+                .elapsed()
+                .is_ok_and(|age| age > Duration::from_secs(300))
+        {
+            fs::remove_file(entry.path())?;
+        } else if name.ends_with(".wthumb") {
+            if name
+                .split_once('-')
+                .is_some_and(|(prefix, _)| active.contains(prefix))
+            {
+                kept.push((modified, entry.path(), meta.len()));
+                total = total.saturating_add(meta.len());
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    // Swift's DiskThumbnailCache evicts the oldest entries from 64 to 48 MiB.
+    if total > 64 * 1024 * 1024 {
+        kept.sort_unstable();
+        for (_, path, bytes) in kept {
+            if total <= 48 * 1024 * 1024 {
+                break;
+            }
+            fs::remove_file(path)?;
+            total = total.saturating_sub(bytes);
+        }
+    }
+    Ok(())
+}
+
 fn remove_unused_content(root: &Path, hashes: &HashSet<String>) -> Result<(), PersistenceError> {
     let blobs = root.join("blobs");
-    if !safe_directory(root, &blobs)?
+    if root.join("SetAside/.in-progress").try_exists()?
+        || !safe_directory(root, &blobs)?
         || has_entries_or_is_unsafe(&blobs.join(".pending-moves"))?
         || has_entries_or_is_unsafe(&blobs.join(".staging"))?
     {

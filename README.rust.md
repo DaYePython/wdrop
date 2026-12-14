@@ -39,7 +39,19 @@ Pass the directory that contains `wdrop.sqlite`. Include `blobs` if you want to 
 cargo run -p wdrop -- /path/to/copied-data
 ```
 
-You can also set `WDROP_DATA_DIRECTORY`. A command-line path takes precedence. Both options open the database for reading only. The app skips schema changes, recording, pending copy recovery, retention cleanup, and usage updates for that directory. File exports go to a temporary outbox. A missing database produces an error in the Sheet.
+You can also set `WDROP_DATA_DIRECTORY`. A command-line path takes precedence. Both options open the database for reading only. The app skips migrations, recording, recovery, cleanup, and usage updates for that directory. File exports go to a temporary outbox. A missing database produces an error in the Sheet.
+
+## Storage compatibility and recovery
+
+Rust supports the Swift GRDB migrations through **v19**. The app rejects newer versions even when browsing a copy. Older copies expose only the features their schema supports. The writer requires an unbroken migration history starting at `v1` for an existing store. It stops on unknown or missing steps and never resets the database to make it compatible.
+
+Only the default development store is writable. Before upgrading it, Rust saves a SQLite snapshot in `backups/` including committed WAL changes. A failed backup stops the upgrade. The migrations run in one transaction, so a restart can retry an interrupted upgrade. Rust keeps up to three snapshots for up to 30 days. They contain database records only. Keep the matching `blobs/` directory with any copy you plan to restore.
+
+On writable startup, Rust finishes a pending Swift `SetAside/.in-progress` move before opening SQLite. It keeps the database, its sidecar files and `blobs/` together in the named `SetAside/` folder. After opening SQLite, Rust checks `blobs/.pending-moves/` against committed rows. It restores uncommitted originals, adds a number if a name is taken, and keeps committed files in the Library. If a required volume is offline, reconnect it and retry. Leave recovery markers in place.
+
+Rust understands Swift's hash-named move markers and v1 pending clipboard records. Swift cannot replay Rust's move journals or pending clipboard manifests. Let the app that started an operation finish recovery before copying its store.
+
+When Swift adds a migration, port its SQL and any data changes in order. Test the upgrade from the previous version, interruption and retry, and the Swift storage check before raising the supported version in the writer and the app's reader.
 
 ## Use the Sheet
 

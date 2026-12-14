@@ -26,6 +26,10 @@ pub enum PersistenceError {
     UnsupportedCollectionScope,
     #[error("item is unavailable for this operation")]
     ItemUnavailable,
+    #[error("storage volume unavailable at {0}. Reconnect the volume and retry.")]
+    VolumeUnavailable(std::path::PathBuf),
+    #[error("file operation cancelled")]
+    Cancelled,
     #[error("the requested collection no longer exists")]
     CollectionUnavailable,
     #[error("invalid collection color: {0}")]

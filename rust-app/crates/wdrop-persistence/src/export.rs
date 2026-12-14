@@ -17,6 +17,19 @@ impl DatabaseReader {
         plain_text: bool,
         outbox: &Path,
     ) -> Result<ClipboardExport, PersistenceError> {
+        let mut exports = Vec::new();
+        let root = self
+            .connection
+            .path()
+            .and_then(|path| Path::new(path).parent());
+        let _guard = match root {
+            Some(root)
+                if outbox == root.join("outbox") && selection.iter().any(|item| item.is_file) =>
+            {
+                Some(crate::FileOperationGuard::acquire(root)?)
+            }
+            _ => None,
+        };
         let tx = self.connection.unchecked_transaction()?;
         let mut formats = Vec::new();
         let mut included = Vec::new();
@@ -36,7 +49,7 @@ impl DatabaseReader {
                 |row| row.get::<_,i64>(0),
             ).optional()?.ok_or(PersistenceError::ItemUnavailable)?;
             if item.is_file {
-                let paths = match self.file_paths_into(row_id, outbox) {
+                let paths = match self.file_paths_into(row_id, outbox, &mut exports) {
                     Ok(paths) => paths,
                     Err(PersistenceError::ItemUnavailable) if selection.len() > 1 => continue,
                     Err(error) => return Err(error),
@@ -94,6 +107,9 @@ impl DatabaseReader {
             return Err(PersistenceError::ItemUnavailable);
         }
         tx.commit()?;
+        for directory in exports {
+            let _ = directory.keep();
+        }
         Ok(ClipboardExport { formats, included })
     }
 }

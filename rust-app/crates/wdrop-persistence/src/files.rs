@@ -1,5 +1,6 @@
 use crate::{
-    DatabaseReader, DatabaseWriter, PersistenceError, collections, content,
+    DatabaseReader, DatabaseWriter, FileLifecycle, FileOperationGuard, FileProgress,
+    PersistenceError, collections, content, lifecycle,
     writer::{CREATED_AT_SECONDS, Capture, timestamp},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -25,15 +26,8 @@ impl DatabaseWriter {
         storage: StorageMode,
         collection: Option<Uuid>,
     ) -> Result<i64, PersistenceError> {
-        self.store_files(
-            paths,
-            zone,
-            storage,
-            collection,
-            Capture::new(None, None),
-            &[],
-        )?
-        .ok_or(PersistenceError::ItemUnavailable)
+        self.file_lifecycle()
+            .import_files(paths, zone, storage, collection)
     }
 
     pub fn save_clipboard_files(
@@ -62,6 +56,21 @@ impl DatabaseWriter {
         capture: Capture<'_>,
         files: &[CapturedFile],
     ) -> Result<Option<i64>, PersistenceError> {
+        self.file_lifecycle()
+            .store_files(paths, zone, storage, collection, capture, files)
+    }
+}
+
+impl FileLifecycle<'_> {
+    pub(crate) fn store_files(
+        &self,
+        paths: &[PathBuf],
+        zone: Zone,
+        storage: StorageMode,
+        collection: Option<Uuid>,
+        capture: Capture<'_>,
+        files: &[CapturedFile],
+    ) -> Result<Option<i64>, PersistenceError> {
         let zone = if storage == StorageMode::Moved || collection.is_some() {
             Zone::Library
         } else {
@@ -70,19 +79,35 @@ impl DatabaseWriter {
         if paths.is_empty() || (zone == Zone::Clipboard && storage != StorageMode::Reference) {
             return Err(PersistenceError::ItemUnavailable);
         }
-        let root = self.root.canonicalize()?;
+        let _operation = self.writer.file_operation_guard()?;
+        if storage != StorageMode::Reference {
+            self.writer.recover_locked()?;
+        }
+        let root = self.writer.root.canonicalize()?;
         let prepared = paths
             .iter()
             .enumerate()
-            .map(|(index, path)| match zone {
-                Zone::Clipboard => content::clipboard_reference(
-                    path,
-                    files.get(index).and_then(|file| file.bookmark.clone()),
-                ),
-                Zone::Shelf | Zone::Library => content::prepare(path, &root, storage),
+            .map(|(index, path)| {
+                self.check(FileProgress::Preparing {
+                    index,
+                    total: paths.len(),
+                })?;
+                match zone {
+                    Zone::Clipboard => content::clipboard_reference(
+                        path,
+                        files.get(index).and_then(|file| file.bookmark.clone()),
+                    ),
+                    Zone::Shelf | Zone::Library => content::prepare_with_progress(
+                        path,
+                        &root,
+                        storage,
+                        &_operation,
+                        self.progress,
+                    ),
+                }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let Some(db) = capture.begin(self)? else {
+        let Some(db) = capture.begin(self.writer)? else {
             return Ok(None);
         };
         let mut batch = content::Batch::new(&root);
@@ -128,6 +153,7 @@ impl DatabaseWriter {
         } else {
             None
         };
+        let mut ids = Vec::with_capacity(prepared.len());
         for (index, file) in prepared.iter().enumerate() {
             batch.install(file)?;
             let path = (storage != StorageMode::Moved).then_some(&file.path);
@@ -141,6 +167,7 @@ impl DatabaseWriter {
                     .get(index)
                     .map_or_else(Uuid::new_v4, |member| member.id)
             };
+            ids.push(item_id);
             db.execute("INSERT INTO item (id,zone,storage,kind,title,searchText,sourceApp,sourceAppName,contentHash,
                         byteSize,health,bookmark,lastKnownPath,blobHash,originalPath,parentRowID,
                         isSensitive,isPreviewOnly,createdAt,lastUsedAt,useCount,syncVersion)
@@ -152,11 +179,7 @@ impl DatabaseWriter {
         if let Some(collection) = collection {
             collections::add_items(&db, &[id], collection)?;
         }
-        if storage == StorageMode::Moved {
-            batch.take_originals(&prepared)?;
-        }
-        db.commit()?;
-        batch.finish();
+        self.commit_files(db, batch, &prepared, &ids, storage)?;
         Ok(Some(id))
     }
 }
@@ -197,13 +220,20 @@ impl DatabaseReader {
             .path()
             .and_then(|path| Path::new(path).parent())
             .ok_or(PersistenceError::ItemUnavailable)?;
-        self.file_paths_into(row_id, &root.join("outbox"))
+        let _guard = FileOperationGuard::acquire(root)?;
+        let mut exports = Vec::new();
+        let paths = self.file_paths_into(row_id, &root.join("outbox"), &mut exports)?;
+        for directory in exports {
+            let _ = directory.keep();
+        }
+        Ok(paths)
     }
 
     pub(crate) fn file_paths_into(
         &self,
         row_id: i64,
         outbox: &Path,
+        exports: &mut Vec<tempfile::TempDir>,
     ) -> Result<Vec<PathBuf>, PersistenceError> {
         let root = self
             .connection
@@ -217,6 +247,7 @@ impl DatabaseReader {
              WHERE parent.rowID = ? AND parent.deletedAt IS NULL AND f.deletedAt IS NULL ORDER BY f.rowID")?;
         let mut rows = files.query([row_id])?;
         let mut paths = Vec::new();
+        let mut created = Vec::new();
         while let Some(row) = rows.next()? {
             let storage: String = row.get(0)?;
             let last_path: Option<String> = row.get(1)?;
@@ -243,23 +274,29 @@ impl DatabaseReader {
                     title.push_str(extension);
                 }
                 let blob = content::blob_path(root, &hash)?;
-                let directory = outbox.join(Uuid::new_v4().to_string());
-                let name = Path::new(&title)
-                    .file_name()
-                    .ok_or(PersistenceError::ItemUnavailable)?;
-                let destination = directory.join(name);
-                fs::create_dir_all(outbox)?;
-                fs::create_dir(&directory)?;
-                if let Err(error) = content::copy(&blob, &destination) {
-                    let _ = fs::remove_dir_all(directory);
-                    return Err(error.into());
+                lifecycle::require_volume(outbox)?;
+                if !lifecycle::directory(outbox)? {
+                    fs::create_dir_all(outbox)?;
                 }
+                let directory = tempfile::Builder::new()
+                    .prefix("")
+                    .rand_bytes(24)
+                    .tempdir_in(outbox)?;
+                let title = title.replace('/', "-");
+                let name = match title.trim() {
+                    "" | "." | ".." => "Item",
+                    name => name,
+                };
+                let destination = directory.path().join(name);
+                content::copy(&blob, &destination)?;
+                created.push(directory);
                 paths.push(destination);
             }
         }
         if paths.is_empty() {
             return Err(PersistenceError::ItemUnavailable);
         }
+        exports.extend(created);
         Ok(paths)
     }
 }
@@ -301,7 +338,11 @@ pub(crate) fn migrate_stack_search(db: &Connection) -> Result<(), PersistenceErr
     Ok(())
 }
 
-fn refresh_stack(db: &Connection, parent: i64, search_only: bool) -> Result<(), PersistenceError> {
+pub(crate) fn refresh_stack(
+    db: &Connection,
+    parent: i64,
+    search_only: bool,
+) -> Result<(), PersistenceError> {
     let mut members = db.prepare_cached(
         "SELECT title, lastKnownPath, originalPath, searchText, recognizedText, byteSize, kind, health
          FROM item WHERE parentRowID=? ORDER BY rowID"

@@ -5,10 +5,15 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use wdrop_domain::Zone;
 
+type TrashHandler = dyn Fn(&Path) -> std::io::Result<()> + Send + Sync;
+
 /// An explicit read/write connection. Selecting an imported copy for the Sheet only needs DatabaseReader.
 pub struct DatabaseWriter {
     pub(crate) connection: Connection,
     pub(crate) root: PathBuf,
+    // SetAside must never move a database while a writer is using it.
+    _store_lock: std::fs::File,
+    pub(crate) trash: Box<TrashHandler>,
 }
 
 pub(crate) fn timestamp(time: DateTime<Utc>) -> String {
@@ -85,17 +90,30 @@ impl<'a> Capture<'a> {
 
 impl DatabaseWriter {
     pub fn open(database: &Path) -> Result<Self, PersistenceError> {
+        Self::open_with_trash(database, crate::content::trash)
+    }
+
+    /// Supply an isolated Trash destination when running a fixture store.
+    pub fn open_with_trash(
+        database: &Path,
+        trash: impl Fn(&Path) -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Result<Self, PersistenceError> {
         let root = database.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(root)?;
+        let (store_lock, _operation) = crate::lifecycle::prepare_store(root, database)?;
         let mut connection = Connection::open(database)?;
         connection.pragma_update(None, "foreign_keys", true)?;
         connection.pragma_update(None, "temp_store", "MEMORY")?;
         crate::migrations::migrate(&mut connection, database)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
-        Ok(Self {
+        let writer = Self {
             connection,
             root: root.to_owned(),
-        })
+            _store_lock: store_lock,
+            trash: Box::new(trash),
+        };
+        crate::migrations::reconcile_backups(&root.join("backups"));
+        writer.recover_locked()?;
+        Ok(writer)
     }
 
     pub(crate) fn transaction(&self) -> Result<Transaction<'_>, PersistenceError> {

@@ -1,4 +1,4 @@
-use crate::PersistenceError;
+use crate::{FileOperationGuard, FileProgress, PersistenceError, lifecycle};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -16,6 +16,8 @@ pub(crate) struct PreparedFile {
     pub hash: Option<String>,
     pub bookmark: Option<Vec<u8>>,
     staging: Option<TempDir>,
+    operation: Option<FileOperationGuard>,
+    _stage_lock: Option<fs::File>,
 }
 
 /// Swift fingerprints the file URL as copied. Resolving symlinks here changes
@@ -42,6 +44,8 @@ pub(crate) fn clipboard_reference(
         hash: None,
         bookmark: saved_bookmark.or_else(|| bookmark(path).ok().flatten()),
         staging: None,
+        operation: None,
+        _stage_lock: None,
     })
 }
 
@@ -50,6 +54,20 @@ pub(crate) fn prepare(
     root: &Path,
     storage: StorageMode,
 ) -> Result<PreparedFile, PersistenceError> {
+    let guard = FileOperationGuard::acquire(root)?;
+    prepare_with_progress(path, root, storage, &guard, &|_| true)
+}
+
+pub(crate) fn prepare_with_progress(
+    path: &Path,
+    root: &Path,
+    storage: StorageMode,
+    operation: &FileOperationGuard,
+    progress: &dyn Fn(FileProgress) -> bool,
+) -> Result<PreparedFile, PersistenceError> {
+    lifecycle::require_volume(path)?;
+    #[cfg(target_os = "macos")]
+    let path = resolve_alias(path).unwrap_or_else(|| path.to_path_buf());
     let source = path.canonicalize()?;
     if source.starts_with(root) || root.starts_with(&source) {
         return Err(PersistenceError::ItemUnavailable);
@@ -89,14 +107,32 @@ pub(crate) fn prepare(
             hash: None,
             bookmark,
             staging: None,
+            operation: None,
+            _stage_lock: None,
         });
     }
-    let staging = root.join("blobs/.staging");
-    fs::create_dir_all(&staging)?;
-    let stage = TempDir::new_in(staging)?;
-    let temporary = stage.path().join("content");
-    copy(&source, &temporary)?;
-    let (hash, size) = hash_file(&temporary)?;
+    let blobs = root.join("blobs");
+    lifecycle::ensure_directory(&blobs)?;
+    let same_volume = same_volume(&meta, &blobs.metadata()?);
+    let mut stage = None;
+    let mut stage_lock = None;
+    let (hash, size) = if storage == StorageMode::Moved && same_volume {
+        hash_with_progress(&source, progress)?
+    } else {
+        let staging = blobs.join(".staging");
+        lifecycle::ensure_directory(&staging)?;
+        let lock = fs::File::open(&staging)?;
+        lock.lock_shared()?;
+        let directory = tempfile::Builder::new()
+            .prefix(".wdrop-copy-")
+            .tempdir_in(staging)?;
+        let temporary = directory.path().join("content");
+        copy(&source, &temporary)?;
+        let result = hash_with_progress(&temporary, progress)?;
+        stage = Some(directory);
+        stage_lock = Some(lock);
+        result
+    };
     Ok(PreparedFile {
         path,
         name,
@@ -104,71 +140,78 @@ pub(crate) fn prepare(
         size,
         hash: Some(hash),
         bookmark: None,
-        staging: Some(stage),
+        staging: stage,
+        operation: Some(operation.clone()),
+        _stage_lock: stage_lock,
     })
+}
+
+fn same_volume(first: &fs::Metadata, second: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        first.dev() == second.dev()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 pub(crate) fn blob_path(root: &Path, hash: &str) -> Result<PathBuf, PersistenceError> {
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(PersistenceError::ItemUnavailable);
     }
-    Ok(root.join("blobs").join(&hash[..2]).join(hash))
+    let blobs = root.join("blobs");
+    let prefix = blobs.join(&hash[..2]);
+    let path = prefix.join(hash);
+    if crate::lifecycle::directory(&blobs)?
+        && crate::lifecycle::directory(&prefix)?
+        && path.is_symlink()
+    {
+        return Err(PersistenceError::ItemUnavailable);
+    }
+    Ok(path)
 }
 
 /// The caller holds the database writer transaction from installation to commit.
-/// Drop only removes files created by this batch and restores originals on failure.
+/// Only disposable copies may be rolled back by Drop. Originals use the move journal.
 pub(crate) struct Batch<'a> {
     root: &'a Path,
     installed: Vec<PathBuf>,
-    moved: Vec<(PathBuf, PathBuf)>,
+    operation: Option<FileOperationGuard>,
 }
 impl<'a> Batch<'a> {
     pub fn new(root: &'a Path) -> Self {
         Self {
             root,
             installed: Vec::new(),
-            moved: Vec::new(),
+            operation: None,
         }
     }
     pub fn install(&mut self, file: &PreparedFile) -> Result<(), PersistenceError> {
         let (Some(hash), Some(stage)) = (&file.hash, &file.staging) else {
             return Ok(());
         };
+        // Management can drop its prepared copies before committing the row updates.
+        if self.operation.is_none() {
+            self.operation = file.operation.clone();
+        }
         let blob = blob_path(self.root, hash)?;
         if blob.try_exists()? {
             return Ok(());
         }
-        fs::create_dir_all(blob.parent().unwrap())?;
-        fs::rename(stage.path().join("content"), &blob)?;
+        lifecycle::ensure_directory(blob.parent().unwrap())?;
+        lifecycle::rename_exclusive(&stage.path().join("content"), &blob)?;
         self.installed.push(blob);
-        Ok(())
-    }
-    pub fn take_originals(&mut self, files: &[PreparedFile]) -> Result<(), PersistenceError> {
-        for file in files {
-            let original = Path::new(&file.path);
-            let (hash, _) = hash_file(original)?;
-            if file.hash.as_ref() != Some(&hash)
-                || hash_file(&blob_path(self.root, &hash)?)?.0 != hash
-            {
-                return Err(PersistenceError::ItemUnavailable);
-            }
-            let recovery = trash(original)?;
-            self.moved.push((original.to_path_buf(), recovery));
-        }
         Ok(())
     }
     pub fn finish(mut self) {
         self.installed.clear();
-        self.moved.clear();
     }
 }
 impl Drop for Batch<'_> {
     fn drop(&mut self) {
-        for (original, recovery) in self.moved.drain(..).rev() {
-            if original.try_exists().unwrap_or(true) || fs::rename(recovery, original).is_err() {
-                return;
-            }
-        }
         for path in self.installed.drain(..) {
             if path.is_dir() {
                 let _ = fs::remove_dir_all(path);
@@ -185,7 +228,14 @@ fn field(hasher: &mut Sha256, text: &str) {
     hasher.update(text.as_bytes());
 }
 
-fn hash_file(path: &Path) -> io::Result<(String, i64)> {
+pub(crate) fn hash_file(path: &Path) -> Result<(String, i64), PersistenceError> {
+    hash_with_progress(path, &|_| true)
+}
+
+pub(crate) fn hash_with_progress(
+    path: &Path,
+    progress: &dyn Fn(FileProgress) -> bool,
+) -> Result<(String, i64), PersistenceError> {
     let mut hasher = Sha256::new();
     field(&mut hasher, "wdrop content v2");
     let mut size = 0;
@@ -198,7 +248,9 @@ fn hash_file(path: &Path) -> io::Result<(String, i64)> {
             let relative = entry.strip_prefix(path).expect("subdirectory");
             field(
                 &mut hasher,
-                relative.to_str().ok_or(io::ErrorKind::InvalidData)?,
+                relative
+                    .to_str()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?,
             );
             let meta = entry.symlink_metadata()?;
             if meta.is_symlink() {
@@ -207,13 +259,13 @@ fn hash_file(path: &Path) -> io::Result<(String, i64)> {
                     &mut hasher,
                     fs::read_link(entry)?
                         .to_str()
-                        .ok_or(io::ErrorKind::InvalidData)?,
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?,
                 );
             } else if meta.is_dir() {
                 field(&mut hasher, "d");
             } else {
                 field(&mut hasher, "f");
-                let (hash, bytes) = hash_file(&entry)?;
+                let (hash, bytes) = hash_with_progress(&entry, progress)?;
                 field(&mut hasher, &hash);
                 size += bytes;
             }
@@ -221,7 +273,7 @@ fn hash_file(path: &Path) -> io::Result<(String, i64)> {
     } else {
         field(&mut hasher, "file");
         if !path.is_file() {
-            return Err(io::ErrorKind::InvalidInput.into());
+            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
         }
         let mut source = fs::File::open(path)?;
         let mut chunk = vec![0u8; 1024 * 1024];
@@ -229,6 +281,11 @@ fn hash_file(path: &Path) -> io::Result<(String, i64)> {
             let count = source.read(&mut chunk)?;
             if count == 0 {
                 break;
+            }
+            if !progress(FileProgress::Reading {
+                bytes: count as u64,
+            }) {
+                return Err(PersistenceError::Cancelled);
             }
             hasher.update(&chunk[..count]);
             size += count as i64;
@@ -258,9 +315,13 @@ pub(crate) fn resolve_reference(
 ) -> Result<PathBuf, PersistenceError> {
     if let Some(file) = bookmark
         .and_then(resolve_bookmark)
+        .map(|(path, _)| path)
         .filter(|path| path.exists())
     {
         return Ok(file);
+    }
+    if let Some(path) = path {
+        lifecycle::require_volume(Path::new(path))?;
     }
     path.map(PathBuf::from)
         .filter(|path| path.is_absolute() && path.exists())
@@ -286,20 +347,30 @@ pub(crate) fn bookmark(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(data.to_vec()))
 }
 #[cfg(target_os = "macos")]
-fn resolve_bookmark(data: &[u8]) -> Option<PathBuf> {
+fn resolve_alias(path: &Path) -> Option<PathBuf> {
+    let url = NSURL::from_file_path(path)?;
     let options =
         NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting;
-    // SAFETY: The nullable stale flag is not needed for read-only resolution.
+    NSURL::URLByResolvingAliasFileAtURL_options_error(&url, options)
+        .ok()?
+        .to_file_path()
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn resolve_bookmark(data: &[u8]) -> Option<(PathBuf, bool)> {
+    let options =
+        NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting;
+    let mut stale = Default::default();
+    // SAFETY: the local flag stays live until Foundation returns.
     let url = unsafe {
         NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
             &NSData::with_bytes(data),
             options,
             None,
-            std::ptr::null_mut(),
+            &mut stale,
         )
     }
     .ok()?;
-    url.to_file_path()
+    Some((url.to_file_path()?, stale.as_bool()))
 }
 #[cfg(target_os = "macos")]
 pub(crate) fn copy(source: &Path, destination: &Path) -> io::Result<()> {
@@ -310,15 +381,11 @@ pub(crate) fn copy(source: &Path, destination: &Path) -> io::Result<()> {
         .map_err(|e| io::Error::other(e.to_string()))
 }
 #[cfg(target_os = "macos")]
-fn trash(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn trash(path: &Path) -> io::Result<()> {
     let url = NSURL::from_file_path(path).ok_or(io::ErrorKind::InvalidInput)?;
-    let mut result = None;
     NSFileManager::defaultManager()
-        .trashItemAtURL_resultingItemURL_error(&url, Some(&mut result))
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    result
-        .and_then(|url| url.to_file_path())
-        .ok_or_else(|| io::Error::other("Missing trash recovery path"))
+        .trashItemAtURL_resultingItemURL_error(&url, None)
+        .map_err(|e| io::Error::other(e.to_string()))
 }
 #[cfg(target_os = "macos")]
 fn kind(path: &Path) -> &'static str {
@@ -379,7 +446,7 @@ pub(crate) fn bookmark(_path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(None)
 }
 #[cfg(not(target_os = "macos"))]
-fn resolve_bookmark(_data: &[u8]) -> Option<PathBuf> {
+pub(crate) fn resolve_bookmark(_data: &[u8]) -> Option<(PathBuf, bool)> {
     None
 }
 #[cfg(not(target_os = "macos"))]
@@ -387,6 +454,6 @@ pub(crate) fn copy(source: &Path, destination: &Path) -> io::Result<()> {
     fs::copy(source, destination).map(|_| ())
 }
 #[cfg(not(target_os = "macos"))]
-fn trash(_path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn trash(_path: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
