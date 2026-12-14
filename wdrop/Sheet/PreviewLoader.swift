@@ -46,6 +46,7 @@ final class PreviewLoader {
     private var acceptsLargePreviews = false
     private var contentGeneration = 0
     private var acceptsContent = true
+    private let quickLookThumbnail: (QLThumbnailGenerator.Request) async -> CGImage?
     private var thumbnailRequests: [UUID: QLThumbnailGenerator.Request] = [:]
     /// SH-11：卡片正文和尺寸说明会同时请求同一张图，共用解码任务。
     private var imageLoads: [String: ImageLoad] = [:]
@@ -80,8 +81,14 @@ final class PreviewLoader {
         }
     }
 
-    init(library: Library) {
+    init(
+        library: Library,
+        quickLookThumbnail: @escaping (QLThumbnailGenerator.Request) async -> CGImage? = {
+            try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: $0).cgImage
+        }
+    ) {
         self.library = library
+        self.quickLookThumbnail = quickLookThumbnail
         richTexts.countLimit = 200
         richDocuments.countLimit = 8
         codes.countLimit = 50
@@ -300,7 +307,7 @@ final class PreviewLoader {
         if imageLoads[key] === load { imageLoads[key] = nil }
     }
 
-    /// 图片条目用保存的图片格式生成；文件条目用 Quick Look 缩略图（SH-20）。
+    /// 图片条目用保存的图片格式生成；文件条目优先用 Quick Look 缩略图（SH-20）。
     /// `maximumPixelSize` 是图片条目缩小后的最大边长，快速查看时用更大的尺寸。
     func image(for item: Item, maximumPixelSize: Int = thumbnailPixelSize) async -> Image? {
         guard !Task.isCancelled, acceptsContent else { return nil }
@@ -447,9 +454,16 @@ final class PreviewLoader {
             fileAt: url, size: CGSize(width: 120, height: 120), scale: 2, representationTypes: .thumbnail)
         let requestID = UUID()
         thumbnailRequests[requestID] = request
-        defer { thumbnailRequests[requestID] = nil }
-        if let thumbnail = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) {
-            let image = thumbnail.cgImage
+        var thumbnail = await quickLookThumbnail(request)
+        thumbnailRequests[requestID] = nil
+        guard !Task.isCancelled else { return nil }
+        // SH-20：扩展名可能与内容不符（如保存为 .jpg 的 GIF），库中的副本也可能没有扩展名。
+        if thumbnail == nil, item.kind == .image || item.kind == .file {
+            thumbnail = await PreviewImageDecoder.thumbnails.firstFrameThumbnail(
+                at: url, maximumPixelSize: Int(request.size.width * request.scale))
+            guard !Task.isCancelled else { return nil }
+        }
+        if let image = thumbnail {
             return Image(
                 image: NSImage(cgImage: image, size: .zero), pixelSize: nil,
                 decodedByteCount: image.bytesPerRow * image.height)
@@ -846,6 +860,29 @@ private actor PreviewImageDecoder {
     private func releaseContext() {
         context?.clearCaches()
         context = nil
+    }
+
+    /// 只在 Quick Look 失败后按内容识别本地图片，避免下载云端占位文件（PRD-02 §12）。
+    func firstFrameThumbnail(at url: URL, maximumPixelSize: Int) -> CGImage? {
+        guard !Task.isCancelled, !ContentStore.isDataless(url),
+            (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        else { return nil }
+        return autoreleasepool {
+            guard
+                let source = CGImageSourceCreateWithURL(
+                    url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+                let type = CGImageSourceGetType(source) as String?, UTType(type)?.conforms(to: .image) == true,
+                !Task.isCancelled
+            else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(
+                source, 0,
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ] as CFDictionary)
+        }
     }
 
     private func acquireContext() -> CIContext {
