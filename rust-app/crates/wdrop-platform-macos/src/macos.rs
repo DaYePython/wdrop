@@ -13,6 +13,17 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlatformCapabilities;
 
+thread_local! {
+    static PRESENTATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+impl PlatformCapabilities {
+    /// An asynchronous import may finish after the Sheet was hidden and reopened.
+    pub fn sheet_presentation() -> u64 {
+        PRESENTATION.get()
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct WindowPlacement {
     pub primary: NSRect,
@@ -42,6 +53,7 @@ impl PlatformCapabilities {
         let screen =
             WindowPlacement::under_pointer().ok_or("No display is available for the Sheet")?;
         let frame = screen.sheet_frame(height);
+        PRESENTATION.set(Self::sheet_presentation().wrapping_add(1));
         update_sheet(window, move |panel, view| {
             Self::configure_sheet_window(panel);
             panel.setFrame_display(frame, false);
@@ -54,6 +66,8 @@ impl PlatformCapabilities {
 
     /// Hide without disposing the GPUI view, so the same panel can be presented again.
     pub fn hide_sheet(window: &gpui::Window) -> Result<(), String> {
+        PRESENTATION.set(Self::sheet_presentation().wrapping_add(1));
+        Self::end_sheet_drop(window);
         update_sheet(window, |panel, _| panel.orderOut(None))
     }
 
@@ -81,7 +95,7 @@ impl PlatformCapabilities {
             .ok_or_else(|| "GPUI view is not attached to a window".to_owned())
     }
 
-    fn view(window: &gpui::Window) -> Result<Retained<NSView>, String> {
+    pub(crate) fn view(window: &gpui::Window) -> Result<Retained<NSView>, String> {
         let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
         let view_ptr = match handle.as_raw() {
             RawWindowHandle::AppKit(handle) => handle.ns_view,

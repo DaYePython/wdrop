@@ -1,6 +1,7 @@
 use crate::{
     DatabaseReader, DatabaseWriter, FileLifecycle, FileOperationGuard, FileProgress,
-    PersistenceError, collections, content, lifecycle,
+    PersistenceError, Representation, collections, content, lifecycle,
+    representations::Entry,
     writer::{CREATED_AT_SECONDS, Capture, timestamp},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -61,7 +62,80 @@ impl DatabaseWriter {
     }
 }
 
+impl DatabaseReader {
+    /// Drop Mode shows up to six destinations, with newer collections first on ties.
+    pub fn drop_collections(&self) -> Result<Vec<(Uuid, String, String)>, PersistenceError> {
+        let mut query = self.connection.prepare(
+            "SELECT id, name, color FROM itemCollection ORDER BY lastUsedAt DESC, rowID DESC LIMIT 6",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok((Uuid::from_bytes(row.get(0)?), row.get(1)?, row.get(2)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+}
+
+struct ImportBatch<'a> {
+    capture: Capture<'a>,
+    files: &'a [CapturedFile],
+    companion: Option<Entry<'a>>,
+}
+
 impl FileLifecycle<'_> {
+    /// A drag can carry both file URLs and independent pasteboard items. Both
+    /// belong to the same collection and commit under the same move journal.
+    pub fn import_drop(
+        &self,
+        paths: &[PathBuf],
+        formats: &[Representation],
+        destination: (Zone, StorageMode, Option<Uuid>),
+        source: (Option<&str>, Option<&str>),
+        maximum_bytes: usize,
+    ) -> Result<(i64, Uuid), PersistenceError> {
+        let (zone, storage, collection) = destination;
+        if zone == Zone::Clipboard || formats.iter().any(|f| f.type_id == "public.file-url") {
+            return Err(PersistenceError::ItemUnavailable);
+        }
+        let zone = if collection.is_some() {
+            Zone::Library
+        } else {
+            zone
+        };
+        let capture = Capture::new(source.0, source.1);
+        let companion = if formats.is_empty() {
+            None
+        } else {
+            Some(
+                Entry::prepare(
+                    formats.iter().map(std::borrow::Cow::Borrowed).collect(),
+                    maximum_bytes,
+                )
+                .ok_or(PersistenceError::ItemUnavailable)?,
+            )
+        };
+        if paths.is_empty() {
+            let entry = companion.ok_or(PersistenceError::ItemUnavailable)?;
+            let db = self.writer.transaction()?;
+            let row = entry.insert(&db, zone, capture)?;
+            if let Some(id) = collection {
+                collections::add_items(&db, &[row], id)?;
+            }
+            self.check(FileProgress::Committing)?;
+            db.commit()?;
+            (self.progress)(FileProgress::Committed);
+            return Ok((row, capture.id));
+        }
+        let batch = ImportBatch {
+            capture,
+            files: &[],
+            companion,
+        };
+        let row = self
+            .install_files(paths, zone, storage, collection, batch)?
+            .ok_or(PersistenceError::ItemUnavailable)?;
+        Ok((row, capture.id))
+    }
+
     pub(crate) fn store_files(
         &self,
         paths: &[PathBuf],
@@ -71,6 +145,32 @@ impl FileLifecycle<'_> {
         capture: Capture<'_>,
         files: &[CapturedFile],
     ) -> Result<Option<i64>, PersistenceError> {
+        self.install_files(
+            paths,
+            zone,
+            storage,
+            collection,
+            ImportBatch {
+                capture,
+                files,
+                companion: None,
+            },
+        )
+    }
+
+    fn install_files(
+        &self,
+        paths: &[PathBuf],
+        zone: Zone,
+        storage: StorageMode,
+        collection: Option<Uuid>,
+        input: ImportBatch<'_>,
+    ) -> Result<Option<i64>, PersistenceError> {
+        let ImportBatch {
+            capture,
+            files,
+            companion,
+        } = input;
         let zone = if storage == StorageMode::Moved || collection.is_some() {
             Zone::Library
         } else {
@@ -176,8 +276,19 @@ impl FileLifecycle<'_> {
                     source_app_name,fingerprint,bytes,health,file.bookmark,path,file.hash,original,parent,now])?;
         }
         let id = parent.unwrap_or_else(|| db.last_insert_rowid());
+        let mut roots = vec![id];
+        if let Some(entry) = companion {
+            roots.push(entry.insert(
+                &db,
+                zone,
+                Capture {
+                    id: Uuid::new_v4(),
+                    ..capture
+                },
+            )?);
+        }
         if let Some(collection) = collection {
-            collections::add_items(&db, &[id], collection)?;
+            collections::add_items(&db, &roots, collection)?;
         }
         self.commit_files(db, batch, &prepared, &ids, storage)?;
         Ok(Some(id))
@@ -457,4 +568,99 @@ fn append_text(output: &mut String, value: &str) {
             .graphemes(true)
             .take(remaining - usize::from(separator)),
     );
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn drop_targets_include_the_six_most_recent_collections_and_promote_a_used_one() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let db = sandbox.path().join("store/wdrop.sqlite");
+        let writer = DatabaseWriter::open(&db).unwrap();
+        let first = writer.create_collection("Archive").unwrap();
+        for number in 1..=6 {
+            writer
+                .create_collection(&format!("Folder {number}"))
+                .unwrap();
+        }
+        let reader = DatabaseReader::open(&db).unwrap();
+        let recent = reader.drop_collections().unwrap();
+        assert_eq!(recent.len(), 6);
+        assert!(recent.iter().all(|(id, _, _)| *id != first));
+        // Collection timestamps have millisecond precision.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        writer
+            .file_lifecycle()
+            .import_drop(
+                &[],
+                &[Representation::plain_text("Note")],
+                (Zone::Library, StorageMode::Copy, Some(first)),
+                (None, None),
+                1024,
+            )
+            .unwrap();
+        let recent = reader.drop_collections().unwrap();
+        assert_eq!(recent[0].0, first);
+        assert_eq!(recent[0].1, "Archive");
+    }
+
+    #[test]
+    fn finder_drop_keeps_source_identity_on_stack_and_members() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let db = sandbox.path().join("store/wdrop.sqlite");
+        let writer = DatabaseWriter::open(&db).unwrap();
+        let paths = ["one.txt", "two.txt"].map(|name| sandbox.path().join(name));
+        for path in &paths {
+            fs::write(path, b"fixture").unwrap();
+        }
+        let (row, _) = writer
+            .file_lifecycle()
+            .import_drop(
+                &paths,
+                &[],
+                (Zone::Shelf, StorageMode::Reference, None),
+                (Some("com.apple.finder"), Some("Finder")),
+                usize::MAX,
+            )
+            .unwrap();
+        let reader = DatabaseReader::open(&db).unwrap();
+        let mut stack = reader.recent_items("shelf", 10).unwrap();
+        stack.extend(reader.stack_members(row).unwrap());
+        assert_eq!(stack.len(), 3);
+        for item in stack {
+            assert_eq!(item.source_app.as_deref(), Some("com.apple.finder"));
+            assert_eq!(item.source_app_name.as_deref(), Some("Finder"));
+        }
+        assert_eq!(
+            reader.file_paths(row).unwrap(),
+            paths.map(|p| p.canonicalize().unwrap())
+        );
+    }
+
+    #[test]
+    fn cancelling_a_cut_restores_the_original_and_rolls_back_the_collection() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let db = sandbox.path().join("store/wdrop.sqlite");
+        let writer = DatabaseWriter::open(&db).unwrap();
+        let collection = writer.create_collection("Documents").unwrap();
+        let path = sandbox.path().join("one.txt");
+        fs::write(&path, b"fixture").unwrap();
+        let result = writer
+            .file_lifecycle()
+            .with_progress(&|event| !matches!(event, FileProgress::Moved { completed: 1, .. }))
+            .import_drop(
+                std::slice::from_ref(&path),
+                &[],
+                (Zone::Shelf, StorageMode::Moved, Some(collection)),
+                (None, None),
+                usize::MAX,
+            );
+        assert!(matches!(result, Err(PersistenceError::Cancelled)));
+        assert_eq!(fs::read(&path).unwrap(), b"fixture");
+        let reader = DatabaseReader::open(&db).unwrap();
+        assert!(reader.recent_items("library", 10).unwrap().is_empty());
+        assert!(reader.recent_items("shelf", 10).unwrap().is_empty());
+    }
 }

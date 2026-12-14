@@ -29,6 +29,39 @@ pub enum ManagementAction {
 }
 
 impl DatabaseWriter {
+    /// Apply the same volume and allocation rules as Library pinning to external files.
+    pub fn drop_confirmation_size(
+        &self,
+        paths: &[PathBuf],
+        threshold: i64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<i64>, PersistenceError> {
+        let blobs = self.root.join("blobs");
+        let library = if blobs.try_exists()? {
+            &blobs
+        } else {
+            &self.root
+        };
+        let mut crosses_volume = false;
+        for path in paths {
+            if cancelled() {
+                return Err(PersistenceError::Cancelled);
+            }
+            if !same_volume(path, library) {
+                crosses_volume = true;
+                break;
+            }
+        }
+        if !crosses_volume {
+            return Ok(None);
+        }
+        let mut bytes = 0_i64;
+        for path in paths {
+            bytes = bytes.saturating_add(allocated_size(path, cancelled)?);
+        }
+        Ok((bytes > threshold).then_some(bytes))
+    }
+
     /// Return (top-level row ID, allocated bytes) in selection order for the
     /// reference groups that need Swift's large-file confirmation before pinning.
     pub fn pin_confirmation_sizes(
@@ -405,7 +438,7 @@ fn confirmation_sizes(
         }
         let mut bytes = 0_i64;
         for source in paths {
-            bytes = bytes.saturating_add(allocated_size(&source)?);
+            bytes = bytes.saturating_add(allocated_size(&source, &|| false)?);
         }
         if bytes > threshold {
             prompts.push((group.root, bytes));
@@ -416,7 +449,10 @@ fn confirmation_sizes(
 
 // Swift counts the entries inside a directory, excluding the directory itself.
 // Only descend into real directories so links inside a folder cannot form cycles.
-fn allocated_size(source: &Path) -> io::Result<i64> {
+fn allocated_size(source: &Path, cancelled: &dyn Fn() -> bool) -> Result<i64, PersistenceError> {
+    if cancelled() {
+        return Err(PersistenceError::Cancelled);
+    }
     if !source.is_dir() {
         return Ok(allocated_bytes(source));
     }
@@ -424,6 +460,9 @@ fn allocated_size(source: &Path) -> io::Result<i64> {
     let mut bytes = 0_i64;
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(directory)? {
+            if cancelled() {
+                return Err(PersistenceError::Cancelled);
+            }
             let entry = entry?;
             let path = entry.path();
             bytes = bytes.saturating_add(allocated_bytes(&path));

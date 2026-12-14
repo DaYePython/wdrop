@@ -1,3 +1,4 @@
+mod drop_mode;
 mod shortcuts;
 
 use std::{
@@ -48,6 +49,8 @@ struct UpdateHandler {
 type ClassificationHandler = Box<dyn Fn() -> Option<&'static str>>;
 
 struct StatusState {
+    undo_cut: RefCell<Option<Box<dyn FnOnce()>>>,
+    cancel_import: RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     updates: Cell<Option<UpdateHandler>>,
     classification: RefCell<Option<ClassificationHandler>>,
     agent: RefCell<Option<String>>,
@@ -109,6 +112,16 @@ define_class!(
         #[unsafe(method(chooseAction:))]
         fn choose_action(&self, sender: &NSMenuItem) {
             let action = match sender.tag() {
+                12 => {
+                    if let Some(undo) = self.ivars().undo_cut.take() { undo(); }
+                    return;
+                }
+                11 => {
+                    if let Some(cancel) = self.ivars().cancel_import.borrow().as_ref() {
+                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    return;
+                }
                 1 => StatusAction::OpenSheet,
                 2 => StatusAction::Pause(Some(Duration::from_secs(300))),
                 3 => StatusAction::Pause(Some(Duration::from_secs(3600))),
@@ -176,6 +189,12 @@ impl StatusTarget {
         };
         let open = add(1, "Open Sheet", "打开底部栏", "");
         state.shortcuts.borrow().apply_sheet_to_menu(&open);
+        if state.cancel_import.borrow().is_some() {
+            add(11, "Cancel Import", "取消导入", "");
+        }
+        if state.undo_cut.borrow().is_some() {
+            add(12, "Undo Move", "撤销剪切", "");
+        }
         add(7, "Manager & Settings", "管理与设置", "");
 
         menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -297,6 +316,7 @@ fn badge_update(item: &NSMenuItem) {
 }
 
 pub struct StatusItem {
+    destination: Option<Retained<drop_mode::NativeDestination>>,
     item: Retained<NSStatusItem>,
     target: Retained<StatusTarget>,
 }
@@ -333,6 +353,8 @@ impl StatusItem {
         };
         GlobalHotKeyEvent::set_event_handler(Some(handle_shortcut));
         let state = Rc::new(StatusState {
+            cancel_import: RefCell::default(),
+            undo_cut: RefCell::default(),
             callback: Box::new(callback),
             updates: Cell::new(None),
             classification: RefCell::default(),
@@ -392,7 +414,11 @@ impl StatusItem {
         }
         button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         PlatformCapabilities::set_preference_bool(STATUS_ITEM_VISIBLE, item.isVisible());
-        Ok(Self { item, target })
+        Ok(Self {
+            item,
+            target,
+            destination: None,
+        })
     }
 
     #[cfg(feature = "native-smoke")]
@@ -445,6 +471,14 @@ impl StatusItem {
     /// Menu symbols in Sheet, Shelf, Library order. Unassigned slots are empty.
     pub fn shortcut_labels(&self) -> [String; 3] {
         self.target.ivars().shortcuts.borrow().labels()
+    }
+
+    pub fn offer_cut_undo(&self, undo: impl FnOnce() + 'static) {
+        self.target.ivars().undo_cut.replace(Some(Box::new(undo)));
+    }
+
+    pub fn set_import_cancel(&self, cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {
+        self.target.ivars().cancel_import.replace(cancel);
     }
 
     pub fn set_notice(&self, notice: Option<&str>) {
@@ -507,6 +541,7 @@ impl StatusItem {
 
 impl Drop for StatusItem {
     fn drop(&mut self) {
+        self.remove_imports();
         self.target.ivars().shortcuts.borrow_mut().disconnect();
         // SAFETY: This balances the observation registered during installation.
         unsafe {

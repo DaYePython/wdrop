@@ -1,4 +1,6 @@
 use super::*;
+#[path = "drop_mode.rs"]
+mod drop_mode;
 use async_channel::{Receiver, Sender};
 use chrono::{DateTime, Utc};
 use gpui::{AsyncApp, FutureExt, WeakEntity, WindowHandle};
@@ -48,9 +50,12 @@ pub(super) fn start(handle: WindowHandle<SheetWindow>, writable: bool, cx: &mut 
         .read_with(cx, |sheet, _| sheet.database.clone())
         .expect("Sheet window is open during service startup");
     cx.set_global(Runtime(handle));
-    let installed = StatusItem::install(chinese, writable, move |action| {
+    let mut installed = StatusItem::install(chinese, writable, move |action| {
         let _ = sender.try_send(action);
     });
+    if writable && let Ok(status) = &mut installed {
+        drop_mode::start(status, handle, database.clone(), chinese, cx);
+    }
     if let Some(changes) = Mac::start_updates(&database, writable, installed.as_ref().ok()) {
         cx.spawn(async move |cx| {
             while changes.recv().await.is_ok() {
