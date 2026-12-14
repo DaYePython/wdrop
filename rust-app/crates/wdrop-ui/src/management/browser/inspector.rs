@@ -372,7 +372,12 @@ impl ManagementWindow {
             fields.push(("Category", category));
         }
         if item.is_file {
-            fields.push(("Storage", self.t(menus::storage_key(item.storage))));
+            let label = match detail.and_then(|d| d.health) {
+                Some(wdrop_domain::ReferenceHealth::Missing) => "The original file can't be found.",
+                Some(wdrop_domain::ReferenceHealth::Unavailable) => "Unavailable",
+                _ => menus::storage_key(item.storage),
+            };
+            fields.push(("Storage", self.t(label)));
         }
         if let Some(bytes) = bytes.filter(|&b| b > 0) {
             fields.push(("Size", file_size(bytes, self.chinese)));

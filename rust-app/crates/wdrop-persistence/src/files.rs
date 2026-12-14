@@ -301,6 +301,23 @@ impl DatabaseReader {
     }
 }
 
+/// Selecting a stack includes its children, even when a child came first.
+pub(crate) fn selection_roots(db: &Connection, ids: &[i64]) -> Result<Vec<i64>, PersistenceError> {
+    let selected: std::collections::HashSet<_> = ids.iter().copied().collect();
+    let mut roots = Vec::new();
+    let mut lookup = db.prepare_cached("SELECT parentRowID FROM item WHERE rowID = ?")?;
+    for &id in ids {
+        let parent = lookup
+            .query_row([id], |row| row.get::<_, Option<i64>>(0))
+            .optional()?
+            .flatten();
+        if !parent.is_some_and(|row| selected.contains(&row)) {
+            roots.push(id);
+        }
+    }
+    Ok(roots)
+}
+
 pub(crate) fn detach_member(db: &Connection, id: i64) -> Result<(), PersistenceError> {
     let Some(parent) = db.query_row(
         "SELECT parentRowID FROM item WHERE rowID = ? AND parentRowID IS NOT NULL AND deletedAt IS NULL",

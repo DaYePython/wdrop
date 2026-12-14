@@ -39,6 +39,7 @@ pub(super) struct Detail {
     pub(super) text: Option<String>,
     pub(super) collection: Option<Uuid>,
     pub(super) deleted_at: Option<DateTime<Utc>>,
+    pub(super) health: Option<wdrop_domain::ReferenceHealth>,
     pub(super) bytes: Option<i64>,
 }
 
@@ -217,10 +218,24 @@ impl ManagementWindow {
         };
         let database = self.database.clone();
         let generation = self.generation;
+        let writable = self.writable;
         let deleted = self.section == Section::RecentlyDeleted;
         let read = cx.background_spawn(async move {
             let db = metadata_reader(&database);
             let mut detail = metadata(db.as_ref(), &item, true, false, deleted);
+            if item.storage == wdrop_domain::StorageMode::Reference
+                && let Some(id) = item.id
+            {
+                detail.health = if writable && !deleted {
+                    wdrop_persistence::DatabaseWriter::open(&database)
+                        .and_then(|db| db.check_reference_health(id))
+                        .ok()
+                } else {
+                    loading::reader(&database)
+                        .ok()
+                        .and_then(|db| db.reference_health(id).ok().flatten())
+                };
+            }
             if item.is_file || item.kind == "image" {
                 detail.media = card_media::load_media(&database, &item, MediaTarget::Inspector);
             } else if item.is_text_truncated

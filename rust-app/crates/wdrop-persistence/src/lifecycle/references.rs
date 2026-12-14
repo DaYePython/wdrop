@@ -40,6 +40,30 @@ fn references(db: &Connection, id: Uuid) -> Result<Vec<Reference>, PersistenceEr
     Ok(files)
 }
 
+impl crate::DatabaseReader {
+    pub fn reference_health(&self, id: Uuid) -> Result<Option<ReferenceHealth>, PersistenceError> {
+        if !self.query_schema.has_item_column("health") {
+            return Ok(None);
+        }
+        let state = self
+            .connection
+            .query_row(
+                "SELECT health FROM item WHERE id=? AND storage='reference'",
+                [id.as_bytes()],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(match state.as_deref() {
+            Some("ok") => Some(ReferenceHealth::Ok),
+            Some("relocated") => Some(ReferenceHealth::Relocated),
+            Some("missing") => Some(ReferenceHealth::Missing),
+            Some("unavailable") => Some(ReferenceHealth::Unavailable),
+            _ => None,
+        })
+    }
+}
+
 impl DatabaseWriter {
     pub fn relocate_reference(&self, id: Uuid, path: &Path) -> Result<(), PersistenceError> {
         self.file_lifecycle().relocate(id, path)
@@ -87,8 +111,10 @@ impl DatabaseWriter {
         if references(&db, id)? != files {
             return Err(PersistenceError::ItemUnavailable);
         }
+        let mut changed = false;
         for (file, (health, change)) in files.iter().zip(results) {
             if let Some((path, bookmark)) = change {
+                changed = true;
                 let name = path
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -97,12 +123,12 @@ impl DatabaseWriter {
                     searchText=?2 || CASE WHEN instr(searchText, char(10))>0 THEN substr(searchText, instr(searchText, char(10))) ELSE '' END
                     WHERE id=?4", params![bookmark, path.to_str(), name, file.id.as_bytes()])?;
             }
-            db.execute("UPDATE item SET health=?1,
+            changed |= db.execute("UPDATE item SET health=?1,
                 extractedAt=CASE WHEN ?1='ok' AND instr(searchText, char(10))=0 THEN NULL ELSE extractedAt END,
                 recognizedAt=CASE WHEN ?1='ok' AND kind='image' AND recognizedText IS NULL THEN NULL ELSE recognizedAt END
-                WHERE id=?2 AND health IS NOT ?1", params![health, file.id.as_bytes()])?;
+                WHERE id=?2 AND health IS NOT ?1", params![health, file.id.as_bytes()])? > 0;
         }
-        if let Some(parent) = files[0].parent {
+        if changed && let Some(parent) = files[0].parent {
             files::refresh_stack(&db, parent, false)?;
         }
         db.commit()?;

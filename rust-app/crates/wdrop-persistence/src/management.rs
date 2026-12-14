@@ -1,6 +1,6 @@
 use crate::{
-    DatabaseWriter, PersistenceError, Representation, collections, content, representations::Entry,
-    writer::timestamp,
+    DatabaseWriter, LibraryUndo, PersistenceError, Representation, collections, content, files,
+    representations::Entry, writer::timestamp,
 };
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -24,6 +24,7 @@ pub enum ManagementAction {
     SetCategory(Option<String>),
     Rename(String),
     EditText(String),
+    EditContent(Vec<Representation>),
     SetSensitive(bool),
 }
 
@@ -35,7 +36,7 @@ impl DatabaseWriter {
         selected: &[(i64, Uuid)],
         threshold_bytes: i64,
     ) -> Result<Vec<(i64, i64)>, PersistenceError> {
-        let groups = self.reference_snapshot(selected, &ManagementAction::Pin)?;
+        let groups = self.reference_snapshot(selected, &ManagementAction::Pin, true)?;
         // Before the first copy, blobs will be created on its parent's volume.
         let blobs = self.root.join("blobs");
         let library = if blobs.try_exists()? {
@@ -81,6 +82,36 @@ impl DatabaseWriter {
         action: ManagementAction,
         convert_ids: &HashSet<i64>,
     ) -> Result<(), PersistenceError> {
+        self.apply_selection(selected, action, convert_ids, false)
+            .map(|_| ())
+    }
+
+    /// Includes expanded members. Delete returns a receipt for undo_library_mutation.
+    pub fn mutate_library(
+        &self,
+        selected: &[(i64, Uuid)],
+        action: ManagementAction,
+    ) -> Result<LibraryUndo, PersistenceError> {
+        self.apply_selection(selected, action, &HashSet::new(), true)
+    }
+
+    /// Pin or assign individual files with per-item confirmation decisions.
+    pub fn mutate_library_with_copies(
+        &self,
+        selected: &[(i64, Uuid)],
+        action: ManagementAction,
+        convert_ids: &HashSet<i64>,
+    ) -> Result<LibraryUndo, PersistenceError> {
+        self.apply_selection(selected, action, convert_ids, true)
+    }
+
+    fn apply_selection(
+        &self,
+        selected: &[(i64, Uuid)],
+        action: ManagementAction,
+        convert_ids: &HashSet<i64>,
+        members: bool,
+    ) -> Result<LibraryUndo, PersistenceError> {
         if let ManagementAction::AddToNewCollection(name) = &action
             && name.trim().is_empty()
         {
@@ -95,7 +126,7 @@ impl DatabaseWriter {
                     | ManagementAction::AddToCollection(_)
                     | ManagementAction::AddToNewCollection(_)
             ) {
-            let groups = self.reference_snapshot(selected, &action)?;
+            let groups = self.reference_snapshot(selected, &action, members)?;
             let root = self.root.join(".").canonicalize()?;
             let mut files = Vec::new();
             for group in &groups {
@@ -110,7 +141,18 @@ impl DatabaseWriter {
             None
         };
         let db = self.transaction()?;
-        let ids = selected_ids(&db, selected, &action)?;
+        let ids = selected_ids(&db, selected, &action, members)?;
+        let mut undo = LibraryUndo::default();
+        if members
+            && matches!(
+                action,
+                ManagementAction::Pin
+                    | ManagementAction::AddToCollection(_)
+                    | ManagementAction::AddToNewCollection(_)
+            )
+        {
+            undo = LibraryUndo::detach(&db, &ids, None)?;
+        }
         let mut batch = content::Batch::new(&self.root);
         if let Some(copies) = copies {
             copies.install(&db, &ids, &mut batch)?;
@@ -119,28 +161,39 @@ impl DatabaseWriter {
             ManagementAction::Pin => pin(&db, &ids)?,
             ManagementAction::AddToCollection(collection) => {
                 pin(&db, &ids)?;
-                collections::add_items(&db, &ids, collection)?;
+                let added = collections::add_items(&db, &ids, collection)?;
+                if members {
+                    undo.membership(&db, collection, &added, true)?;
+                }
             }
             ManagementAction::AddToNewCollection(name) => {
                 let collection = collections::insert_collection(&db, name.trim())?;
                 pin(&db, &ids)?;
-                if collections::add_items(&db, &ids, collection)?.len() != ids.len() {
+                let added = collections::add_items(&db, &ids, collection)?;
+                if members {
+                    undo.membership(&db, collection, &added, true)?;
+                }
+                if added.len() != ids.len() {
                     return Err(PersistenceError::ItemUnavailable);
                 }
             }
             ManagementAction::RemoveFromCollection(collection) => {
+                if members {
+                    undo.membership(&db, collection, &ids, false)?;
+                }
                 if collections::remove_items(&db, &ids, collection)? != ids.len() {
                     return Err(PersistenceError::ItemUnavailable);
                 }
             }
-            ManagementAction::Delete | ManagementAction::Restore => {
-                let deleted_at =
-                    (action == ManagementAction::Delete).then(|| timestamp(Utc::now()));
+            ManagementAction::Delete => {
+                undo = LibraryUndo::detach(&db, &ids, Some(timestamp(Utc::now())))?;
+            }
+            ManagementAction::Restore => {
                 let mut update = db.prepare(
-                    "UPDATE item SET deletedAt = ?1 WHERE rowID = ?2 OR parentRowID = ?2",
+                    "UPDATE item SET deletedAt = NULL WHERE rowID = ?1 OR parentRowID = ?1",
                 )?;
                 for id in ids {
-                    update.execute(params![deleted_at, id])?;
+                    update.execute([id])?;
                 }
             }
             ManagementAction::DeletePermanently => {
@@ -175,12 +228,25 @@ impl DatabaseWriter {
                     "UPDATE item SET title = ?1, isRenamed = 1 WHERE rowID = ?2 AND title != ?1",
                     params![title, id],
                 )?;
+                if let Some(parent) =
+                    db.query_row("SELECT parentRowID FROM item WHERE rowID=?", [id], |r| {
+                        r.get::<_, Option<i64>>(0)
+                    })?
+                {
+                    files::refresh_stack(&db, parent, false)?;
+                }
             }
             ManagementAction::EditText(text) => {
                 let [id] = ids.as_slice() else {
                     return Err(PersistenceError::ItemUnavailable);
                 };
-                edit_text(&db, *id, &text)?;
+                edit_content(&db, *id, &[Representation::plain_text(&text)], true)?;
+            }
+            ManagementAction::EditContent(formats) => {
+                let [id] = ids.as_slice() else {
+                    return Err(PersistenceError::ItemUnavailable);
+                };
+                edit_content(&db, *id, &formats, false)?;
             }
             ManagementAction::SetSensitive(sensitive) => {
                 let mut update = db.prepare(
@@ -193,17 +259,18 @@ impl DatabaseWriter {
         }
         db.commit()?;
         batch.finish();
-        Ok(())
+        Ok(undo)
     }
 
     fn reference_snapshot(
         &self,
         selected: &[(i64, Uuid)],
         action: &ManagementAction,
+        members: bool,
     ) -> Result<Vec<ReferenceGroup>, PersistenceError> {
         // Release the read snapshot before walking directories or copying files.
         let snapshot = self.connection.unchecked_transaction()?;
-        let ids = selected_ids(&snapshot, selected, action)?;
+        let ids = selected_ids(&snapshot, selected, action, members)?;
         let groups = reference_groups(&snapshot, &ids)?;
         snapshot.commit()?;
         Ok(groups)
@@ -419,24 +486,26 @@ fn allocated_bytes(path: &Path) -> i64 {
     i64::try_from(bytes).unwrap_or(i64::MAX)
 }
 
-fn edit_text(db: &Connection, id: i64, text: &str) -> Result<(), PersistenceError> {
-    let format = Representation::plain_text(text);
-    let entry =
-        Entry::new(std::slice::from_ref(&format)).ok_or(PersistenceError::ItemUnavailable)?;
-    // Compare against the same full text the editor receives. An identical edit
-    // must preserve other pasteboard formats and the fetched title of a link.
-    let unchanged = db
-        .query_row(
-            "SELECT COALESCE((SELECT data FROM representation WHERE itemRowID = ?1 AND type = ?2
-                          ORDER BY itemIndex, position LIMIT 1), CAST(searchText AS BLOB)) = ?3
-         FROM item WHERE rowID = ?1 AND zone != 'shelf' AND kind IN ('text', 'link', 'color')
-           AND storage = 'copy' AND blobHash IS NULL AND originalPath IS NULL
-           AND isStack = 0 AND isPreviewOnly = 0",
-            params![id, format.type_id, format.data],
-            |row| row.get::<_, bool>(0),
-        )
-        .optional()?
-        .ok_or(PersistenceError::ItemUnavailable)?;
+fn edit_content(
+    db: &Connection,
+    id: i64,
+    formats: &[Representation],
+    plain: bool,
+) -> Result<(), PersistenceError> {
+    let entry = Entry::new(formats).ok_or(PersistenceError::ItemUnavailable)?;
+    if entry.kind == "image" || formats.iter().any(|f| f.type_id == "public.file-url") {
+        return Err(PersistenceError::ItemUnavailable);
+    }
+    // A plain editor only sees text. A rich editor can change formatting alone.
+    let unchanged = db.query_row(
+        "SELECT CASE WHEN ?2 THEN COALESCE((SELECT data FROM representation WHERE itemRowID=?1
+             AND type='public.utf8-plain-text' ORDER BY itemIndex,position LIMIT 1),CAST(searchText AS BLOB))=?3
+             ELSE contentHash IS ?4 END
+         FROM item WHERE rowID=?1 AND zone!='shelf' AND (kind IN ('text','link','color') OR (NOT ?2 AND kind='richText'))
+           AND storage='copy' AND blobHash IS NULL AND originalPath IS NULL AND NOT isStack AND NOT isPreviewOnly",
+        params![id, plain, formats[0].data, entry.hash],
+        |row| row.get::<_, bool>(0),
+    ).optional()?.ok_or(PersistenceError::ItemUnavailable)?;
     if unchanged {
         return Ok(());
     }
@@ -454,11 +523,17 @@ fn edit_text(db: &Connection, id: i64, text: &str) -> Result<(), PersistenceErro
         ],
     )?;
     db.execute("DELETE FROM representation WHERE itemRowID = ?", [id])?;
-    db.execute(
-        "INSERT INTO representation (itemRowID, itemIndex, position, type, data)
-         VALUES (?, 0, 0, ?, ?)",
-        params![id, format.type_id, format.data],
+    let mut insert = db.prepare_cached(
+        "INSERT INTO representation(itemRowID,itemIndex,position,type,data) VALUES(?,?,?,?,?)",
     )?;
+    let mut positions = std::collections::HashMap::new();
+    for format in &entry.formats {
+        let index =
+            i64::try_from(format.item_index).map_err(|_| PersistenceError::ItemUnavailable)?;
+        let position = positions.entry(index).or_insert(0_i64);
+        insert.execute(params![id, index, *position, format.type_id, format.data])?;
+        *position += 1;
+    }
     Ok(())
 }
 
@@ -482,6 +557,7 @@ fn selected_ids(
     db: &Connection,
     selected: &[(i64, Uuid)],
     action: &ManagementAction,
+    members: bool,
 ) -> Result<Vec<i64>, PersistenceError> {
     if selected.is_empty() {
         return Err(PersistenceError::ItemUnavailable);
@@ -512,7 +588,9 @@ fn selected_ids(
              SELECT 1 FROM item child WHERE child.parentRowID = root.rowID
                AND (child.storage = 'moved' OR child.originalPath IS NOT NULL))
          FROM item root
-         WHERE root.rowID = ?1 AND root.id = ?2 AND root.parentRowID IS NULL
+         WHERE root.rowID = ?1 AND root.id = ?2 AND (root.parentRowID IS NULL OR (?5 AND NOT root.isStack AND EXISTS (
+               SELECT 1 FROM item p WHERE p.rowID=root.parentRowID AND p.isStack
+               AND p.zone=root.zone AND p.storage=root.storage AND p.deletedAt IS NULL)))
            AND (root.deletedAt IS NOT NULL) = ?3
            AND (root.zone = 'library' OR (NOT ?4 AND root.zone IN ('clipboard', 'shelf')))
            AND NOT EXISTS (
@@ -526,12 +604,31 @@ fn selected_ids(
     for &(row_id, id) in selected {
         let moved = lookup
             .query_row(
-                params![row_id, id.as_bytes(), deleted, library_only],
+                params![
+                    row_id,
+                    id.as_bytes(),
+                    deleted,
+                    library_only,
+                    members && !deleted
+                ],
                 |row| row.get::<_, bool>(0),
             )
             .optional()?
             .ok_or(PersistenceError::ItemUnavailable)?;
-        if deleting && moved {
+        // An imported moved file is recoverable only as a coherent Library root.
+        if deleting
+            && moved
+            && !db.query_row(
+                "SELECT zone='library' AND storage='moved' AND (
+                (NOT isStack AND originalPath IS NOT NULL AND blobHash IS NOT NULL)
+                OR (isStack AND EXISTS(SELECT 1 FROM item WHERE parentRowID=?1)
+                    AND NOT EXISTS(SELECT 1 FROM item WHERE parentRowID=?1
+                       AND (storage!='moved' OR originalPath IS NULL OR blobHash IS NULL))))
+             FROM item WHERE rowID=?1",
+                [row_id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Management cannot delete moved files. Put the originals back first.",
@@ -542,7 +639,7 @@ fn selected_ids(
             ids.push(row_id);
         }
     }
-    Ok(ids)
+    files::selection_roots(db, &ids)
 }
 
 #[cfg(all(test, unix))]
@@ -581,7 +678,7 @@ mod tests {
         writer.manage(&[library], ManagementAction::Pin).unwrap();
         let selected = [single, same, stack, stack, missing, library];
         let groups = writer
-            .reference_snapshot(&selected, &ManagementAction::Pin)
+            .reference_snapshot(&selected, &ManagementAction::Pin, false)
             .unwrap();
         // Use real allocation metadata and simulate a second volume, as Swift's tests do.
         let on_library_volume = |path: &Path| path.file_name() == local.file_name();

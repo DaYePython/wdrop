@@ -176,22 +176,49 @@ impl DatabaseWriter {
     }
 
     pub fn add_text(&self, text: &str, collection: Option<Uuid>) -> Result<i64, PersistenceError> {
-        let formats = [Representation::plain_text(text)];
-        let entry = Entry::new(&formats).ok_or(PersistenceError::ItemUnavailable)?;
+        self.add_content(
+            &[Representation::plain_text(text)],
+            Zone::Library,
+            collection,
+            None,
+            None,
+        )
+        .map(|(row, _)| row)
+    }
+
+    /// Insert a distinct drop or authored entry. File URLs go through FileLifecycle.
+    pub fn add_content(
+        &self,
+        formats: &[Representation],
+        zone: Zone,
+        collection: Option<Uuid>,
+        source_app: Option<&str>,
+        source_app_name: Option<&str>,
+    ) -> Result<(i64, Uuid), PersistenceError> {
+        let zone = if collection.is_some() {
+            Zone::Library
+        } else {
+            zone
+        };
+        if zone == Zone::Clipboard || formats.iter().any(|f| f.type_id == "public.file-url") {
+            return Err(PersistenceError::ItemUnavailable);
+        }
+        let entry = Entry::new(formats).ok_or(PersistenceError::ItemUnavailable)?;
+        let capture = Capture::new(source_app, source_app_name);
         let db = self.transaction()?;
-        let id = entry.insert(&db, Zone::Library, Capture::new(None, None))?;
+        let id = entry.insert(&db, zone, capture)?;
         if let Some(collection) = collection {
             crate::collections::add_items(&db, &[id], collection)?;
         }
         db.commit()?;
-        Ok(id)
+        Ok((id, capture.id))
     }
 
     pub fn pin(&self, row_ids: &[i64]) -> Result<(), PersistenceError> {
         let db = self.transaction()?;
         let now = timestamp(Utc::now());
-        for id in row_ids {
-            crate::files::detach_member(&db, *id)?;
+        for id in crate::files::selection_roots(&db, row_ids)? {
+            crate::files::detach_member(&db, id)?;
             let changed = db.execute(
                 "UPDATE item SET addedAt = COALESCE(addedAt, createdAt), createdAt = ?, zone = 'library'
                  WHERE rowID = ? AND zone != 'library' AND deletedAt IS NULL",
@@ -211,8 +238,8 @@ impl DatabaseWriter {
     pub fn mark_deleted(&self, row_ids: &[i64]) -> Result<(), PersistenceError> {
         let db = self.transaction()?;
         let now = timestamp(Utc::now());
-        for id in row_ids {
-            crate::files::detach_member(&db, *id)?;
+        for id in crate::files::selection_roots(&db, row_ids)? {
+            crate::files::detach_member(&db, id)?;
             db.execute("UPDATE item SET deletedAt = ?1 WHERE (rowID = ?2 OR parentRowID = ?2) AND deletedAt IS NULL", params![now, id])?;
         }
         db.commit()?;

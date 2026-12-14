@@ -2,6 +2,7 @@ mod collections;
 mod content;
 mod export;
 mod files;
+mod library;
 mod lifecycle;
 mod management;
 mod migrations;
@@ -16,8 +17,9 @@ mod writer;
 
 pub use collections::CollectionSummary;
 pub use export::ClipboardExport;
+pub use library::LibraryUndo;
 pub use lifecycle::{FileLifecycle, FileMoveRecovery, FileOperationGuard, FileProgress};
-pub use management::ManagementAction;
+pub use management::{ManagementAction, ManagementAction as LibraryMutation};
 pub use paths::AppPaths;
 pub use pending::{ClipboardQueue, PendingClipboardCapture};
 pub use query::{
