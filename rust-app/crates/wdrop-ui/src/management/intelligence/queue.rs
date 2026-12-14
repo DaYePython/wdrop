@@ -60,7 +60,7 @@ impl Worker {
         let scope = db::Scope::load();
         let db = db::open(path, true)?;
         if self.pending.is_none() {
-            let Some(mut item) = db::next(&db, &scope)? else {
+            let Some(item) = db::next(&db, &scope)? else {
                 // Without work, connect() never runs and the queue would report Working
                 // even after the model was cleared. Probe once per settings revision.
                 if self
@@ -91,17 +91,14 @@ impl Worker {
                     return Ok(false);
                 }
                 // Keychain access can block while the user unlocks it. Read the eligible row again.
-                let Some(current) = db::next(&db, &scope)? else {
+                if !db::matches_request(&db, &scope, &item)? {
                     return Ok(false);
-                };
-                item = current;
+                }
                 let mut response = client.decide(path, &item.state, &choices);
                 if matches!(&response, Err(Failure::Length))
                     && scope.current()
                     && revision() == version
-                    && let Some(current) = db::next(&db, &scope)?
-                    && current.id == item.id
-                    && current.state == item.state
+                    && db::matches_request(&db, &scope, &item)?
                     && let Some(text) = item.state["text_excerpt"].as_str()
                 {
                     let mut short = item.state.clone();
@@ -170,6 +167,12 @@ pub(super) fn start(path: PathBuf, cx: &mut App) {
                 continue;
             }
             let (status_key, delay) = match result {
+                Ok(false)
+                    if enabled()
+                        && Mac::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) =>
+                {
+                    ("API key is invalid", 3)
+                }
                 Ok(progress) => {
                     backoff = 1;
                     ("Working", if progress { 0 } else { 3 })
@@ -183,9 +186,14 @@ pub(super) fn start(path: PathBuf, cx: &mut App) {
                     ("Too many requests, retrying later", delay.clamp(1, 300))
                 }
                 Err(Failure::MissingKey | Failure::Keychain) => ("Not set up: add an API key", 10),
-                Err(_) => {
+                Err(error) => {
                     backoff = (backoff * 2).min(300);
-                    ("Service unavailable, retrying later", backoff)
+                    let message = if error == Failure::Offline {
+                        "Network unavailable, will continue when online"
+                    } else {
+                        "Service unavailable, retrying later"
+                    };
+                    (message, backoff)
                 }
             };
             let saved = matches!(result, Ok(true));

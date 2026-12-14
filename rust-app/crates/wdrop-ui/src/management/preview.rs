@@ -212,6 +212,91 @@ mod tests {
     use std::time::Duration;
 
     #[gpui::test]
+    #[ignore = "Scripts/test-rust-extraction.sh prepares a temporary Swift library"]
+    fn swift_extraction_in_library_previews(cx: &mut TestAppContext) {
+        let root = std::env::var_os("WDROP_EXTRACTION_FIXTURE").unwrap();
+        let path = PathBuf::from(root).join("Library/wdrop.sqlite");
+        let reader = loading::reader(&path).unwrap();
+        assert!(
+            reader
+                .search_items("library", "ExcludedPage", 1)
+                .unwrap()
+                .is_empty()
+        );
+        let (manager, cx) = cx.add_window_view(|window, cx| {
+            let mut m = ManagementWindow::new(path, false, false, Destination::Manage, window, cx);
+            m.shows_inspector = true;
+            m.layout = Layout::List;
+            m
+        });
+        cx.simulate_resize(gpui::size(px(1120.), px(720.)));
+        cx.run_until_parked();
+        for (needle, title) in [
+            ("Solstice", "report.pdf"),
+            ("星河纪要", "notes.txt"),
+            ("Quarterly", "image.png"),
+        ] {
+            manager.update(cx, |m, cx| {
+                m.query = needle.into();
+                m.refresh(cx);
+            });
+            cx.run_until_parked();
+            let row = manager.read_with(cx, |m, _| {
+                assert_eq!(m.rows.len(), 1, "{needle}");
+                assert_eq!(m.rows[0].title, title);
+                m.rows[0].row_id
+            });
+            for selector in ["row-0", "inspector-text"] {
+                let bounds = cx.debug_bounds(selector).expect(selector);
+                cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+            }
+            cx.simulate_keystrokes("cmd-a cmd-c");
+            let excerpt = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+            assert!(excerpt.contains(needle), "inspector for {title}");
+            assert!(!excerpt.contains(title));
+            manager.update(cx, |m, cx| m.preview_item(row, cx));
+            cx.run_until_parked();
+            let preview = cx
+                .windows()
+                .into_iter()
+                .find_map(|w| w.downcast::<Preview>())
+                .unwrap();
+            let text = preview.read_with(cx, |p, _| p.data.text.clone()).unwrap();
+            assert!(text.contains(&excerpt), "View Item for {title}");
+        }
+    }
+
+    #[gpui::test]
+    fn library_ocr_hit_is_readable_in_view_item(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wdrop.sqlite");
+        let db = DatabaseWriter::open(&path).unwrap();
+        let row = db.add_text("Screenshot", None).unwrap();
+        rusqlite::Connection::open(&path).unwrap().execute(
+            "UPDATE item SET kind='image',searchText='',recognizedText='Orbit receipt',recognizedAt=createdAt WHERE rowID=?", [row]
+        ).unwrap();
+        let reader = loading::reader(&path).unwrap();
+        let hits = reader.search_items("library", "orbit", 10).unwrap();
+        assert_eq!(hits[0].row_id, row);
+        let (manager, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(path, false, false, Destination::Manage, window, cx)
+        });
+        cx.run_until_parked();
+        manager.update(cx, |m, cx| m.preview_item(row, cx));
+        cx.run_until_parked();
+        let preview = cx
+            .windows()
+            .into_iter()
+            .find_map(|w| w.downcast::<Preview>())
+            .unwrap();
+        assert_eq!(
+            preview.read_with(cx, |p, _| p.data.text.clone()).unwrap(),
+            "Orbit receipt"
+        );
+    }
+
+    #[gpui::test]
     fn preview_reuses_window_and_tracks_only_the_open_item(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wdrop.sqlite");
@@ -295,6 +380,14 @@ impl PreviewData {
         use unicode_segmentation::UnicodeSegmentation;
         let item = db.item_summary(row, id)?;
         let mut text = db.item_preview(&item)?;
+        if item.kind == "image"
+            && let Some(ocr) = db.extracted_preview(&item)?
+        {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&ocr);
+        }
         if let Some((end, _)) = text.grapheme_indices(true).nth(20_000) {
             text.truncate(end);
         }

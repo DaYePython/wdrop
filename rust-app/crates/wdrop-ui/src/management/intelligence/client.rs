@@ -187,6 +187,8 @@ impl Settings {
             .timeout_global(Some(Duration::from_secs(timeout)))
             .build()
             .into();
+        #[cfg(all(test, feature = "native-smoke"))]
+        let agent = queue_tests::TRANSPORT.get().cloned().unwrap_or(agent);
         Ok(Client {
             purpose,
             settings: self.clone(),
@@ -203,6 +205,7 @@ pub(super) enum Failure {
     MissingKey,
     Model,
     Connection,
+    Offline,
     InvalidKey,
     RateLimit(u64),
     Server(u16),
@@ -218,6 +221,24 @@ pub(super) enum Failure {
 }
 
 impl Failure {
+    fn transport(error: ureq::Error) -> Self {
+        use std::io::ErrorKind;
+        match error {
+            ureq::Error::Io(io)
+                if matches!(
+                    io.kind(),
+                    ErrorKind::NetworkUnreachable
+                        | ErrorKind::NetworkDown
+                        | ErrorKind::NotConnected
+                ) =>
+            {
+                Self::Offline
+            }
+            ureq::Error::BodyExceedsLimit(_) => Self::Response,
+            _ => Self::Connection,
+        }
+    }
+
     pub fn item_error(self) -> bool {
         matches!(
             self,
@@ -238,6 +259,7 @@ impl Failure {
             Self::KeychainSave => "The API key couldn't be saved to the keychain.",
             Self::MissingKey => "Not set up: add an API key",
             Self::Model => "Choose a model first.",
+            Self::Offline => "The network is unavailable.",
             Self::Connection => "Couldn't connect to the server. Check the server address.",
             Self::InvalidKey => "The API key is invalid.",
             Self::RateLimit(_) => "Too many requests. Try again later.",
@@ -340,7 +362,7 @@ impl Client {
                 .extend(headers);
             request.call()
         }
-        .map_err(|_| Failure::Connection)?;
+        .map_err(Failure::transport)?;
         if !response.status().is_success() {
             let retry = response
                 .headers()
@@ -371,12 +393,15 @@ impl Client {
                 _ => Failure::Rejected(status),
             });
         }
-        response
+        // A connection lost while reading a successful response is retryable.
+        // Only a completely received, malformed answer consumes the item.
+        let bytes = response
             .body_mut()
             .with_config()
             .limit(4 * 1024 * 1024)
-            .read_json()
-            .map_err(|_| Failure::Response)
+            .read_to_vec()
+            .map_err(Failure::transport)?;
+        serde_json::from_slice(&bytes).map_err(|_| Failure::Response)
     }
 
     // A compatible endpoint may reflect a credential in a field shown or persisted as a model name.
@@ -576,3 +601,6 @@ mod tests {
 
 #[cfg(test)]
 mod credential_tests;
+
+#[cfg(all(test, feature = "native-smoke"))]
+mod queue_tests;

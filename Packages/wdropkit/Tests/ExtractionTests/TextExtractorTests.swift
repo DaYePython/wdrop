@@ -1,6 +1,8 @@
 import AppKit
+import Core
 import CoreText
 import Foundation
+import Storage
 import Testing
 import UniformTypeIdentifiers
 
@@ -44,6 +46,27 @@ final class TextExtractorTests {
         }
         context.closePDF()
         return url
+    }
+
+    /// Scripts/test-rust-extraction.sh opens this same temporary database in GPUI.
+    @Test func extractedLibraryForRust() async throws {
+        let root =
+            ProcessInfo.processInfo.environment["WDROP_EXTRACTION_FIXTURE"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? directory
+        let store = root.appending(path: "Library")
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: false)
+        let library = Library.open(at: AppPaths(root: store))
+        if let error = library.databaseError { throw error }
+        let report = try pdf("report.pdf", pages: ["Solstice report", "Second page", "Third page", "ExcludedPage"])
+        let note = try file("notes.txt", Data((String(repeating: "段落", count: 600) + "\n星河纪要").utf8))
+        let image = try file("image.png", TestImages.png(["Quarterly budget review"]))
+        for url in [report, note, image] {
+            _ = try library.addFiles([url], to: .library, as: .copy)
+        }
+        await ExtractionService(library: library).processBacklog()
+        await TextRecognitionService(library: library).processBacklog()
+        #expect(try library.database.itemsNeedingExtraction(limit: 1).isEmpty)
+        #expect(try library.database.itemsNeedingRecognition(limit: 1).isEmpty)
     }
 
     // MARK: - PDF

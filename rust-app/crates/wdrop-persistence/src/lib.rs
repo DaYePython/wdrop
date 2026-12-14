@@ -1,6 +1,7 @@
 mod collections;
 mod content;
 mod export;
+mod extraction;
 mod files;
 mod library;
 mod lifecycle;

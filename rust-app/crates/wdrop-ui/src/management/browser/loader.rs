@@ -238,6 +238,9 @@ impl ManagementWindow {
             }
             if item.is_file || item.kind == "image" {
                 detail.media = card_media::load_media(&database, &item, MediaTarget::Inspector);
+                if let Ok(reader) = loading::reader(&database) {
+                    detail.text = reader.extracted_preview(&item).ok().flatten();
+                }
             } else if item.is_text_truncated
                 && let Ok(reader) = loading::reader(&database)
                 && let Ok(text) = reader.item_preview(&item)

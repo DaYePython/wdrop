@@ -154,7 +154,9 @@ impl ManagementWindow {
         let detail = inspector.detail.as_ref();
         if item.is_file || item.kind == "image" {
             let thumbnail = detail.and_then(|d| d.media.thumbnail.clone());
-            return surface
+            let media = div()
+                .flex()
+                .w_full()
                 .h(px(164.))
                 .p(px(8.))
                 .items_center()
@@ -164,8 +166,14 @@ impl ManagementWindow {
                 })
                 .when_some(thumbnail, |el, image| {
                     el.child(img(image).size_full().object_fit(ObjectFit::Contain))
-                })
-                .into_any_element();
+                });
+            let surface = surface.child(media);
+            return match detail.and_then(|d| d.text.as_deref()) {
+                Some(text) => surface
+                    .child(self.inspector_text(item, text, cx))
+                    .into_any_element(),
+                None => surface.into_any_element(),
+            };
         }
         let text = detail
             .and_then(|d| d.text.as_deref())
@@ -175,7 +183,14 @@ impl ManagementWindow {
         {
             return surface.child(color_preview(color)).into_any_element();
         }
-        let selection = inspector.text_selection.clone();
+        surface
+            .child(self.inspector_text(item, text, cx))
+            .into_any_element()
+    }
+
+    fn inspector_text(&self, item: &ItemSummary, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let id = item.row_id;
+        let selection = self.browser.inspector.text_selection.clone();
         let mut preview = StyledText::new(text.to_owned());
         if !selection.is_empty() && text.get(selection.clone()).is_some() {
             preview = preview.with_highlights([(
@@ -189,7 +204,8 @@ impl ManagementWindow {
         let layout = preview.layout().clone();
         let drag = layout.clone();
         let copy = layout.clone();
-        surface
+        div()
+            .w_full()
             .min_h(px(120.))
             .max_h(px(220.))
             .child(

@@ -88,6 +88,7 @@ const COLUMNS: &str = "id, classificationRequest, title, kind, byteSize, sourceA
     (storage != 'copy' OR blobHash IS NOT NULL) AND extractedAt IS NULL,
     contentHash, blobHash, classificationForcesRequest";
 
+#[derive(PartialEq)]
 pub(super) struct Item {
     pub id: Vec<u8>,
     request: Option<String>,
@@ -208,6 +209,27 @@ pub(super) fn reuse(
     )
 }
 
+// Compare the actual approved payload as well as the request token. An edit
+// can leave the row eligible and keep the same request token.
+pub(super) fn matches_request(db: &Connection, scope: &Scope, item: &Item) -> Result<bool> {
+    let [clipboard, shelf, library] = scope.since;
+    let current = db
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM item WHERE id=?6 AND {ELIGIBLE} AND {PENDING}"),
+            params![
+                clipboard,
+                shelf,
+                library,
+                scope.ignored,
+                scope.length as i64,
+                item.id
+            ],
+            Item::read,
+        )
+        .optional()?;
+    Ok(current.as_ref() == Some(item))
+}
+
 pub(super) fn save(
     db: &Connection,
     scope: &Scope,
@@ -216,10 +238,14 @@ pub(super) fn save(
     cutoff: f64,
 ) -> Result<()> {
     let [clipboard, shelf, library] = scope.since;
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    if !matches_request(&tx, scope, item)? {
+        return Ok(());
+    }
     let category = answer.filter(|d| d.confidence >= cutoff).map(|d| &d.choice);
     let suggestion = answer.filter(|d| d.confidence < cutoff).map(|d| &d.choice);
     // A failed or low-confidence recategorization consumes the request and keeps the old result.
-    db.execute(&format!("UPDATE item SET
+    tx.execute(&format!("UPDATE item SET
         category = COALESCE(?7,category), categorySource = CASE WHEN ?7 IS NULL THEN categorySource ELSE 'jev' END,
         categoryConfidence = CASE WHEN ?7 IS NULL AND category IS NOT NULL THEN categoryConfidence ELSE ?8 END,
         categoryModel = CASE WHEN ?7 IS NULL AND category IS NOT NULL THEN categoryModel ELSE ?9 END,
@@ -228,7 +254,7 @@ pub(super) fn save(
         WHERE id = ?5 AND classificationRequest IS ?6 AND {ELIGIBLE} AND {PENDING}"),
         params![clipboard,shelf,library,scope.ignored,item.id,item.request,category,answer.map(|d| d.confidence),
             answer.and_then(|d| d.model.as_ref()),suggestion])?;
-    Ok(())
+    tx.commit()
 }
 
 pub(super) struct Plan {
@@ -413,6 +439,18 @@ mod tests {
             model: None,
             tokens: None,
         };
+        db.execute(
+            "UPDATE item SET searchText='replacement.pdf'||char(10)||'edited body'",
+            [],
+        )
+        .unwrap();
+        save(&db, &scope, &item, Some(&decision), 0.6).unwrap();
+        assert_eq!(
+            count(&path, None).unwrap(),
+            0,
+            "an edited excerpt invalidates the response"
+        );
+        let item = next(&db, &scope).unwrap().unwrap();
         db.execute("UPDATE item SET classificationRequest='new'", [])
             .unwrap();
         save(&db, &scope, &item, Some(&decision), 0.6).unwrap();
