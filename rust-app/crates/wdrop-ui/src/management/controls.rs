@@ -178,7 +178,7 @@ impl ManagementWindow {
         if self.writable
             && let Some(handle) = cx.try_global::<Runtime>().map(|runtime| runtime.0)
         {
-            let _ = handle.update(cx, |sheet, _, cx| sheet.resume(cx));
+            let _ = handle.update(cx, |sheet, _, _| sheet.retry_pending_saves());
         }
         cx.notify();
     }

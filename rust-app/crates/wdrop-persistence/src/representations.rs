@@ -1,9 +1,7 @@
-use crate::writer::timestamp;
+use crate::writer::{Capture, timestamp};
 use crate::{DatabaseReader, PersistenceError};
-use chrono::Utc;
 use rusqlite::{Connection, params};
 use unicode_segmentation::UnicodeSegmentation;
-use uuid::Uuid;
 use wdrop_domain::{Zone, contains_sensitive_content, representation_fingerprint};
 
 const UTF8: &str = "public.utf8-plain-text";
@@ -32,6 +30,7 @@ pub(crate) struct Entry<'a> {
     pub(crate) kind: &'static str,
     pub(crate) title: String,
     pub(crate) search: String,
+    preview_only: bool,
     formats: Vec<&'a Representation>,
 }
 
@@ -98,36 +97,50 @@ impl<'a> Entry<'a> {
             .graphemes(true)
             .take(200)
             .collect();
+        let sensitive =
+            matches!(kind, "text" | "richText" | "link") && contains_sensitive_content(&search);
+        Some(Self::from_snapshot(
+            formats, kind, title, search, sensitive, false,
+        ))
+    }
+
+    /// Swift classifies the original copy before it limits the stored representations.
+    pub(crate) fn from_snapshot(
+        formats: Vec<&'a Representation>,
+        kind: &'static str,
+        title: String,
+        search: String,
+        sensitive: bool,
+        preview_only: bool,
+    ) -> Self {
         let hash = representation_fingerprint(
             &formats
                 .iter()
                 .map(|f| (f.item_index, f.type_id.as_str(), f.data.as_slice()))
                 .collect::<Vec<_>>(),
         );
-        let sensitive =
-            matches!(kind, "text" | "richText" | "link") && contains_sensitive_content(&search);
-        Some(Self {
+        Self {
             hash,
             sensitive,
             kind,
             title,
             search,
+            preview_only,
             formats,
-        })
+        }
     }
 
     pub fn insert(
         &self,
         db: &Connection,
         zone: Zone,
-        source_app: Option<&str>,
-        source_app_name: Option<&str>,
+        capture: Capture<'_>,
     ) -> Result<i64, PersistenceError> {
         db.execute(
             "INSERT INTO item (id, zone, storage, kind, title, searchText, sourceApp, sourceAppName,
              isSensitive, contentHash, isPreviewOnly, createdAt, lastUsedAt, useCount, syncVersion)
-             VALUES (?1,?2,'copy',?3,?4,?5,?6,?7,?8,?9,0,?10,?10,0,0)",
-            params![Uuid::new_v4().as_bytes(), zone.as_db_value(), self.kind, self.title, self.search, source_app, source_app_name, self.sensitive, self.hash, timestamp(Utc::now())],
+             VALUES (?1,?2,'copy',?3,?4,?5,?6,?7,?8,?9,?10,?11,?11,0,0)",
+            params![capture.id.as_bytes(), zone.as_db_value(), self.kind, self.title, self.search, capture.source_app, capture.source_app_name, self.sensitive, self.hash, self.preview_only, timestamp(capture.at)],
         )?;
         let id = db.last_insert_rowid();
         let mut insert = db.prepare_cached("INSERT INTO representation (itemRowID, itemIndex, position, type, data) VALUES (?, ?, ?, ?, ?)")?;

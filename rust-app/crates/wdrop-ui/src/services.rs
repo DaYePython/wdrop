@@ -1,10 +1,10 @@
 use super::*;
 use async_channel::{Receiver, Sender};
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use gpui::{AsyncApp, FutureExt, WeakEntity, WindowHandle};
 use std::time::Duration;
-use wdrop_domain::{RegisteredPreferenceDefaults, contains_sensitive_content};
-use wdrop_persistence::{DatabaseWriter, PersistenceError};
+use wdrop_domain::RegisteredPreferenceDefaults;
+use wdrop_persistence::{ClipboardQueue, DatabaseWriter, PendingClipboardCapture};
 use wdrop_platform_macos::{ClipboardMonitor, ClipboardSnapshot, StatusAction, StatusItem};
 
 #[cfg(test)]
@@ -24,24 +24,6 @@ pub(super) struct Recorder {
 struct Capture {
     at: DateTime<Utc>,
     snapshot: ClipboardSnapshot,
-}
-
-impl Capture {
-    fn expired(&self, policy: &RegisteredPreferenceDefaults) -> bool {
-        let age = Utc::now() - self.at;
-        let exceeded = |limit: TimeDelta| limit > TimeDelta::zero() && age > limit;
-        if TimeDelta::try_days(policy.clipboard_retention_days).is_some_and(exceeded) {
-            return true;
-        }
-        TimeDelta::try_hours(policy.clipboard_sensitive_retention_hours).is_some_and(exceeded)
-            && self.snapshot.formats.iter().any(|format| {
-                matches!(
-                    format.type_id.as_str(),
-                    "public.utf8-plain-text" | "public.plain-text" | "public.url"
-                ) && std::str::from_utf8(&format.data)
-                    .is_ok_and(|text| contains_sensitive_content(text.trim()))
-            })
-    }
 }
 
 enum Command {
@@ -89,6 +71,7 @@ pub(super) fn start(handle: WindowHandle<SheetWindow>, writable: bool, cx: &mut 
                 StatusAction::OpenLibrary => sheet.toggle_tab(Zone::Library, window, cx),
                 StatusAction::Pause(duration) => sheet.pause(duration, cx),
                 StatusAction::Resume => sheet.resume(cx),
+                StatusAction::RetrySaving => sheet.retry_pending_saves(),
                 StatusAction::Quit => cx.quit(),
                 StatusAction::OpenManagement => {
                     sheet.open_manager(management::Destination::LastViewed, window, cx)
@@ -184,6 +167,19 @@ impl SheetWindow {
         self.recorder.failed
     }
 
+    pub(super) fn retry_pending_saves(&self) {
+        if self.writable
+            && self.recorder.failed
+            && let Some(commands) = &self.recorder.commands
+        {
+            let _ = commands.try_send(Command::Retry);
+        }
+    }
+
+    pub(super) fn manually_paused(&self) -> bool {
+        self.recorder.manual_pause
+    }
+
     pub(super) fn pause(&mut self, duration: Option<Duration>, cx: &mut Context<Self>) {
         self.recorder.manual_pause = true;
         self.resume_task = duration.map(|delay| {
@@ -201,9 +197,6 @@ impl SheetWindow {
     pub(super) fn resume(&mut self, cx: &mut Context<Self>) {
         self.resume_task = None;
         self.recorder.manual_pause = false;
-        if self.recorder.failed && self.writable {
-            let _ = self.capture_worker(cx).try_send(Command::Retry);
-        }
         self.update_pause(cx);
     }
 
@@ -219,7 +212,7 @@ impl SheetWindow {
         }
         self.paused = paused;
         if let Some(status) = &self.status {
-            status.set_paused(paused);
+            status.set_recording_state(self.recorder.manual_pause, self.recorder.failed);
         }
         cx.notify();
     }
@@ -247,6 +240,7 @@ impl SheetWindow {
             return commands.clone();
         }
         let (commands, receiver) = async_channel::unbounded();
+        let _ = commands.try_send(Command::Retry);
         self.recorder.commands = Some(commands.clone());
         self.capture_task = Some(cx.spawn(async move |weak, cx| {
             run_recorder(weak, receiver, cx).await;
@@ -284,29 +278,24 @@ impl SheetWindow {
     }
 
     fn set_save_failure(&mut self, failed: bool, cx: &mut Context<Self>) {
-        const NOTICE: &str = "Can't Save · Recording Paused";
         self.recorder.failed = failed;
         self.update_pause(cx);
-        if failed {
-            self.show_notice(NOTICE, cx);
-        } else if self.notice.as_deref() == Some(self.t(NOTICE)) {
-            self.notice = None;
-            self.notice_task = None;
-            if let Some(status) = &self.status {
-                status.set_notice(None);
-            }
-        }
     }
 }
 
-// A single worker owns the failed snapshot and awaits every write. A clear can therefore
-// neither overtake an in-flight save nor leave a matching retry behind after its reply.
+// Recovery, capture and management commands use the same worker. Once a clear
+// returns, neither a queued retry nor a restart can restore a discarded copy.
 async fn run_recorder(
     weak: WeakEntity<SheetWindow>,
     commands: Receiver<Command>,
     cx: &mut AsyncApp,
 ) {
-    let mut pending: Option<Capture> = None;
+    let Ok(Some(root)) = weak.read_with(cx, |sheet, _| {
+        sheet.database.parent().map(std::path::Path::to_owned)
+    }) else {
+        return;
+    };
+    let queue = ClipboardQueue::new(AppPaths { root });
     while let Ok(interval) = weak.read_with(cx, |sheet, _| sheet.poll_interval()) {
         let received = match interval {
             Some(delay) => {
@@ -340,35 +329,31 @@ async fn run_recorder(
         }) else {
             break;
         };
-        if matches!(
-            command,
-            Command::Retry | Command::Maintain { history: true, .. }
-        ) && let Some(copy) = pending.take()
-        {
-            let limits = policy.clone();
-            pending = cx
-                .background_spawn(async move { (!copy.expired(&limits)).then_some(copy) })
-                .await;
-            if pending.is_none() {
-                let _ = weak.update(cx, |sheet, cx| sheet.set_save_failure(false, cx));
+        let queue = queue.clone();
+        match command {
+            Command::Save(copy) => {
+                let snapshot = copy.snapshot;
+                if let Err(error) = queue.enqueue(PendingClipboardCapture {
+                    capture_id: uuid::Uuid::new_v4(),
+                    captured_at: copy.at,
+                    formats: snapshot.formats,
+                    file_paths: snapshot.file_paths,
+                    source_app: snapshot.source_app,
+                    source_app_name: snapshot.source_app_name,
+                }) {
+                    eprintln!("Invalid Clipboard capture: {error}");
+                    continue;
+                }
             }
-        }
-        let copy = match command {
-            Command::Save(copy) => copy,
-            Command::Retry => {
-                let Some(copy) = pending.take() else { continue };
-                copy
-            }
+            Command::Retry => {}
             Command::Clear { since, reply } => {
                 let result = cx
                     .background_spawn(async move {
-                        DatabaseWriter::open(&path)?.clear_clipboard_history(since)
+                        DatabaseWriter::open(&path)?.clear_clipboard_history(since)?;
+                        queue.is_empty()
                     })
                     .await;
-                if result.is_ok() {
-                    let discarded = pending
-                        .take_if(|copy| since.is_none_or(|start| copy.at >= start))
-                        .is_some();
+                if let Ok(discarded) = result {
                     let _ = weak.update(cx, |sheet, cx| {
                         if discarded {
                             sheet.set_save_failure(false, cx);
@@ -386,13 +371,28 @@ async fn run_recorder(
                 continue;
             }
             Command::Maintain { history, storage } => {
-                let changed = cx
-                    .background_spawn(async move { maintain(&path, &policy, history, storage) })
+                let (changed, empty) = cx
+                    .background_spawn(async move {
+                        let empty = history
+                            && match queue
+                                .prune(&policy, Utc::now())
+                                .and_then(|_| queue.is_empty())
+                            {
+                                Ok(empty) => empty,
+                                Err(error) => {
+                                    eprintln!("Pending Clipboard cleanup failed: {error}");
+                                    false
+                                }
+                            };
+                        (maintain(&path, &policy, history, storage), empty)
+                    })
                     .await;
-                // Startup cleanup can commit before the Sheet's observer gets its baseline.
-                if changed {
+                if changed || empty {
                     let _ = weak.update(cx, |sheet, cx| {
-                        if sheet.shown {
+                        if empty && sheet.pending_save_failure() {
+                            sheet.set_save_failure(false, cx);
+                        }
+                        if changed && sheet.shown {
                             sheet.refresh(!sheet.loading, cx);
                         }
                     });
@@ -402,27 +402,19 @@ async fn run_recorder(
             Command::Reconfigure => continue,
         };
         let result = cx
-            .background_spawn(async move {
-                let saved = DatabaseWriter::open(&path).and_then(|db| {
-                    if capture(&db, &copy.snapshot)?.is_some() {
-                        trim_history(&db, &policy);
-                    }
-                    Ok(())
-                });
-                saved.map_err(|error| (error, copy))
-            })
+            .background_spawn(async move { queue.flush(&policy, Utc::now()) })
             .await;
-        if let Err((error, copy)) = result {
+        if let Err(error) = &result {
             eprintln!("Clipboard save failed: {error}");
-            pending = Some(copy);
-            let _ = weak.update(cx, |sheet, cx| sheet.set_save_failure(true, cx));
-        } else {
-            let _ = weak.update(cx, |sheet, cx| {
-                if sheet.pending_save_failure() {
-                    sheet.set_save_failure(false, cx);
-                }
-            });
         }
+        let _ = weak.update(cx, |sheet, cx| {
+            if result.is_err() != sheet.pending_save_failure() {
+                sheet.set_save_failure(result.is_err(), cx);
+            }
+            if sheet.shown {
+                sheet.refresh(!sheet.loading, cx);
+            }
+        });
     }
 }
 
@@ -456,25 +448,5 @@ fn trim_history(db: &DatabaseWriter, policy: &RegisteredPreferenceDefaults) -> b
             eprintln!("Clipboard cleanup failed: {error}");
             false
         }
-    }
-}
-
-fn capture(
-    db: &DatabaseWriter,
-    snapshot: &ClipboardSnapshot,
-) -> Result<Option<i64>, PersistenceError> {
-    if snapshot.file_paths.is_empty() {
-        db.save_clipboard(
-            &snapshot.formats,
-            snapshot.source_app.as_deref(),
-            snapshot.source_app_name.as_deref(),
-        )
-    } else {
-        db.save_clipboard_files(
-            &snapshot.file_paths,
-            snapshot.source_app.as_deref(),
-            snapshot.source_app_name.as_deref(),
-        )
-        .map(Some)
     }
 }

@@ -815,15 +815,17 @@ impl SheetWindow {
     pub(super) fn more_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use wdrop_platform_macos::StatusAction;
         let mut entries = vec![];
+        if self.pending_save_failure() {
+            entries.push(MenuEntry::Item(
+                self.t("Retry Saving").into(),
+                StatusAction::RetrySaving,
+                false,
+            ));
+        }
         if self.writable && Mac::clipboard_preferences().records_clipboard {
-            if self.paused {
-                let label = if self.pending_save_failure() {
-                    "Retry Saving"
-                } else {
-                    "Resume Recording"
-                };
+            if self.manually_paused() {
                 entries.push(MenuEntry::Item(
-                    self.t(label).into(),
+                    self.t("Resume Recording").into(),
                     StatusAction::Resume,
                     false,
                 ));
@@ -855,6 +857,7 @@ impl SheetWindow {
                     }
                     StatusAction::Pause(duration) => sheet.pause(duration, cx),
                     StatusAction::Resume => sheet.resume(cx),
+                    StatusAction::RetrySaving => sheet.retry_pending_saves(),
                     _ => {}
                 });
             }

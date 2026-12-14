@@ -351,3 +351,75 @@ fn search_results_scroll_highlight_and_ordered_selection_update_together(cx: &mu
     view.read_with(cx, |sheet, _| assert!(sheet.selection.ordered.is_empty()));
     assert!(cx.debug_bounds("empty").is_some());
 }
+
+#[gpui::test]
+fn recovery_retries_from_disk_even_when_new_recording_is_disabled(cx: &mut TestAppContext) {
+    use wdrop_persistence::{
+        ClipboardQueue, DatabaseReader, DatabaseWriter, PendingClipboardCapture, Representation,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths {
+        root: dir.path().to_owned(),
+    };
+    DatabaseWriter::open(&paths.database()).unwrap();
+    let db = Connection::open(paths.database()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER blocked BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT,'blocked'); END",
+    )
+    .unwrap();
+    let queue = ClipboardQueue::new(paths.clone());
+    let policy = wdrop_domain::RegisteredPreferenceDefaults {
+        records_clipboard: false,
+        ..Default::default()
+    };
+    queue
+        .enqueue(PendingClipboardCapture {
+            capture_id: uuid::Uuid::new_v4(),
+            captured_at: chrono::Utc::now(),
+            formats: vec![Representation::plain_text("saved before restart")],
+            file_paths: Vec::new(),
+            source_app: None,
+            source_app_name: None,
+        })
+        .unwrap();
+    assert!(queue.flush(&policy, chrono::Utc::now()).is_err());
+    drop(queue);
+    let (sheet, cx) = open(&dir, cx);
+    sheet.update(cx, |sheet, cx| {
+        sheet.writable = true;
+        sheet.apply_preferences(policy, cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(4));
+    click(cx, "save-failure", Modifiers::none());
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "Can't Save · Recording Paused".into(),
+            "Pending items are kept. Free up disk space or reconnect the storage, then retry."
+                .into(),
+        ))
+    );
+    cx.simulate_prompt_answer("Cancel");
+    db.execute_batch("DROP TRIGGER blocked").unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let reader = DatabaseReader::open(&paths.database()).unwrap();
+    assert!(reader.recent_items("clipboard", 10).unwrap().is_empty());
+    sheet.update(cx, |sheet, cx| sheet.pause(None, cx));
+    cx.run_until_parked();
+    click(cx, "save-failure", Modifiers::none());
+    cx.simulate_prompt_answer("Retry Saving");
+    cx.run_until_parked();
+    let items = reader.recent_items("clipboard", 10).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "saved before restart");
+    sheet.read_with(cx, |sheet, _| {
+        assert!(sheet.paused && !sheet.pending_save_failure() && sheet.monitor.is_none());
+        assert_eq!(sheet.items()[0].title, "saved before restart");
+    });
+    click(cx, "resume-recording", Modifiers::none());
+    sheet.read_with(cx, |sheet, _| {
+        assert!(!sheet.paused && sheet.monitor.is_none())
+    });
+}

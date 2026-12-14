@@ -34,12 +34,14 @@ pub enum StatusAction {
     OpenSettings,
     Pause(Option<Duration>),
     Resume,
+    RetrySaving,
     Quit,
 }
 
 struct StatusState {
     callback: Box<dyn Fn(StatusAction)>,
     paused: Cell<bool>,
+    save_failed: Cell<bool>,
     can_record: bool,
     recording: Cell<bool>,
     chinese: bool,
@@ -101,6 +103,7 @@ define_class!(
                 6 => StatusAction::Quit,
                 7 => StatusAction::OpenManagement,
                 8 => StatusAction::OpenSettings,
+                9 => StatusAction::RetrySaving,
                 _ => return,
             };
             (self.ivars().callback)(action);
@@ -154,6 +157,18 @@ impl StatusTarget {
             &text("Clipboard History", "剪贴板记录"),
             mtm,
         ));
+        if state.save_failed.get() {
+            let failure = NSMenuItem::sectionHeaderWithTitle(
+                &text("Can't Save · Recording Paused", "暂时无法保存 · 已暂停记录"),
+                mtm,
+            );
+            failure.setToolTip(Some(&text(
+                "Pending items are kept. Free up disk space or reconnect the storage, then retry.",
+                "待保存的内容已保留。请腾出磁盘空间或重新连接存储设备，然后重试。",
+            )));
+            menu.addItem(&failure);
+            add(9, "Retry Saving", "重试保存", "");
+        }
         if !state.can_record {
             menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
                 &text("Read Only", "只读"),
@@ -199,6 +214,7 @@ impl StatusItem {
         let state = Rc::new(StatusState {
             callback: Box::new(callback),
             paused: Cell::new(false),
+            save_failed: Cell::new(false),
             can_record,
             recording: Cell::new(true),
             chinese,
@@ -303,8 +319,9 @@ impl StatusItem {
         (!title.is_empty() && title != "W").then_some(title)
     }
 
-    pub fn set_paused(&self, paused: bool) {
+    pub fn set_recording_state(&self, paused: bool, save_failed: bool) {
         self.target.ivars().paused.set(paused);
+        self.target.ivars().save_failed.set(save_failed);
         self.update_recording_appearance();
     }
 
@@ -316,7 +333,9 @@ impl StatusItem {
     fn update_recording_appearance(&self) {
         let state = self.target.ivars();
         if let Some(button) = self.item.button(self.target.mtm()) {
-            button.setAppearsDisabled(!state.recording.get() || state.paused.get());
+            button.setAppearsDisabled(
+                !state.recording.get() || state.paused.get() || state.save_failed.get(),
+            );
         }
     }
 }

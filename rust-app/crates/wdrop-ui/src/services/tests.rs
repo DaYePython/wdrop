@@ -116,13 +116,12 @@ fn clear_and_retry_respect_pending_capture_time_and_manual_pause(cx: &mut TestAp
     let db = Connection::open(&path).unwrap();
     let reader = DatabaseReader::open(&path).unwrap();
     let since = Utc::now() - TimeDelta::hours(1);
+    let earlier = since - TimeDelta::seconds(1);
     let fail_insert = "CREATE TRIGGER fail_insert BEFORE INSERT ON item BEGIN
         SELECT RAISE(ABORT, 'fixture save failure'); END;";
     db.execute_batch(fail_insert).unwrap();
     let worker = view.update(cx, |sheet, cx| sheet.capture_worker(cx));
-    worker
-        .try_send(copy("earlier", since - TimeDelta::seconds(1)))
-        .unwrap();
+    worker.try_send(copy("earlier", earlier)).unwrap();
     cx.run_until_parked();
     let result = view.update(cx, |sheet, cx| {
         assert!(sheet.pending_save_failure() && sheet.paused);
@@ -138,9 +137,9 @@ fn clear_and_retry_respect_pending_capture_time_and_manual_pause(cx: &mut TestAp
     cx.run_until_parked();
     result.try_recv().unwrap().unwrap();
     db.execute_batch("DROP TRIGGER fail_insert").unwrap();
-    view.update(cx, |sheet, cx| {
+    view.read_with(cx, |sheet, _| {
         assert!(sheet.pending_save_failure() && sheet.paused);
-        sheet.resume(cx);
+        sheet.retry_pending_saves();
     });
     cx.run_until_parked();
     assert_eq!(
@@ -167,7 +166,29 @@ fn clear_and_retry_respect_pending_capture_time_and_manual_pause(cx: &mut TestAp
         sheet.resume(cx);
     });
     cx.run_until_parked();
-    assert!(reader.recent_items("clipboard", 10).unwrap().is_empty());
+    let check_history = || {
+        let rows = reader.recent_items("clipboard", 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "earlier");
+        assert_eq!(
+            rows[0].created_at,
+            earlier.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
+        );
+    };
+    check_history();
+    view.update(cx, |sheet, _| {
+        sheet.capture_task = None;
+        sheet.maintenance_task = None;
+    });
+    view.update(cx, |sheet, cx| sheet.apply_preferences(disabled(), cx));
+    cx.run_until_parked();
+    check_history();
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("clipboard-pending"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[gpui::test]
@@ -203,7 +224,7 @@ fn failed_clear_keeps_the_retry_and_successful_clear_discards_it(cx: &mut TestAp
     let result = view.update(cx, |sheet, cx| {
         assert!(sheet.pending_save_failure() && sheet.paused);
         let result = sheet.clear_history(None, cx);
-        sheet.resume(cx);
+        sheet.retry_pending_saves();
         result
     });
     cx.run_until_parked();
@@ -244,7 +265,7 @@ fn shortening_retention_expires_blocked_copies_before_retry(cx: &mut TestAppCont
                 },
                 cx,
             );
-            sheet.resume(cx);
+            sheet.retry_pending_saves();
         });
         cx.run_until_parked();
         view.read_with(cx, |sheet, _| {

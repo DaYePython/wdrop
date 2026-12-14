@@ -126,6 +126,91 @@ mod tests {
     }
 
     #[gpui::test]
+    fn settings_retry_recovers_the_copy_without_resuming_recording(cx: &mut TestAppContext) {
+        use crate::{AppPaths, Runtime, SheetWindow};
+        use chrono::Utc;
+        use wdrop_domain::{RegisteredPreferenceDefaults, SheetCardSize, Zone};
+        use wdrop_persistence::{ClipboardQueue, PendingClipboardCapture, Representation};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            root: dir.path().to_owned(),
+        };
+        let database = paths.database();
+        DatabaseWriter::open(&database).unwrap();
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER block_insert BEFORE INSERT ON item BEGIN
+            SELECT RAISE(ABORT, 'fixture save failure'); END;",
+        )
+        .unwrap();
+        let policy = RegisteredPreferenceDefaults {
+            records_clipboard: false,
+            ..Default::default()
+        };
+        let queue = ClipboardQueue::new(paths);
+        queue
+            .enqueue(PendingClipboardCapture {
+                capture_id: uuid::Uuid::new_v4(),
+                captured_at: Utc::now(),
+                formats: vec![Representation::plain_text("recover from settings")],
+                file_paths: vec![],
+                source_app: None,
+                source_app_name: None,
+            })
+            .unwrap();
+        assert!(queue.flush(&policy, Utc::now()).is_err());
+        drop(queue);
+
+        let (sheet, _) = cx.add_window_view(|window, cx| {
+            let mut sheet = SheetWindow::new(
+                database.clone(),
+                Zone::Clipboard,
+                SheetCardSize::Medium,
+                false,
+                window,
+                cx,
+            );
+            sheet.writable = true;
+            sheet.apply_preferences(policy, cx);
+            sheet.pause(None, cx);
+            sheet
+        });
+        let handle = cx.windows()[0].downcast::<SheetWindow>().unwrap();
+        cx.update(|app| app.set_global(Runtime(handle)));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(
+                database.clone(),
+                true,
+                false,
+                Destination::Settings,
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(size(px(1040.), px(900.)));
+        cx.run_until_parked();
+        click(cx, "nav-Settings(Clipboard)");
+        let recording = wdrop_domain::PreferenceKey::RECORDS_CLIPBOARD;
+        let recording_below_warning = cx.debug_bounds(recording).unwrap().top();
+        db.execute_batch("DROP TRIGGER block_insert").unwrap();
+        click(cx, "retry-saving");
+        let rows = DatabaseReader::open(&database)
+            .unwrap()
+            .recent_items("clipboard", 10)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "recover from settings");
+        // GPUI retains old debug bounds for removed elements. The recording
+        // control moves up when the warning above it disappears.
+        assert!(cx.debug_bounds(recording).unwrap().top() < recording_below_warning);
+        sheet.read_with(cx, |sheet, _| {
+            assert!(sheet.manually_paused() && sheet.paused);
+            assert!(!sheet.pending_save_failure());
+        });
+    }
+
+    #[gpui::test]
     fn cleanup_preserves_active_items_and_waits_for_confirmation(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let database = directory.path().join("wdrop.sqlite");

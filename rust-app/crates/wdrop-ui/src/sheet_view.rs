@@ -2,7 +2,7 @@ use super::*;
 use cards::Card;
 use gpui::{
     AnyElement, ClickEvent, ElementInputHandler, FontWeight, MouseButton, PathBuilder,
-    WindowAppearance, canvas, div, rgb, rgba,
+    PromptButton, PromptLevel, WindowAppearance, canvas, div, rgb, rgba,
 };
 use menus::Menu;
 
@@ -55,6 +55,35 @@ impl Render for SheetWindow {
 }
 
 impl SheetWindow {
+    pub(super) fn prompt_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.save_prompt_open || !self.pending_save_failure() {
+            return;
+        }
+        self.save_prompt_open = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            self.t("Can't Save · Recording Paused"),
+            Some(self.t(
+                "Pending items are kept. Free up disk space or reconnect the storage, then retry.",
+            )),
+            &[
+                PromptButton::ok(self.t("Retry Saving")),
+                PromptButton::cancel(self.t("Cancel")),
+            ],
+            cx,
+        );
+        cx.spawn(async move |weak, cx| {
+            let retry = matches!(answer.await, Ok(0));
+            let _ = weak.update(cx, |sheet, _| {
+                sheet.save_prompt_open = false;
+                if retry {
+                    sheet.retry_pending_saves();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn search_control(
         &self,
         focused: bool,
@@ -196,14 +225,37 @@ impl SheetWindow {
                     .items_center()
                     .child(self.search_control(focused, dark, cx))
                     .when(self.paused, |bar| {
+                        let (id, icon, title) = if self.pending_save_failure() {
+                            ("save-failure", "⚠︎", "Can't Save · Recording Paused")
+                        } else {
+                            ("resume-recording", "⏸︎", "Recording Paused · Resume")
+                        };
                         bar.child(
                             div()
-                                .id("resume-recording")
+                                .id(id)
+                                .debug_selector(move || id.into())
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .h(px(24.))
+                                .px(px(10.))
                                 .ml(px(8.))
+                                .min_w_0()
+                                .rounded_full()
+                                .bg(rgba(0xff950029))
+                                .text_color(if dark { rgb(0xff9f0a) } else { rgb(0xff9500) })
                                 .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .cursor_pointer()
-                                .child(self.t("Recording Paused · Resume"))
-                                .on_click(cx.listener(|this, _, _, cx| this.resume(cx))),
+                                .child(icon)
+                                .child(div().min_w_0().truncate().child(self.t(title)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.pending_save_failure() {
+                                        this.prompt_retry(window, cx);
+                                    } else {
+                                        this.resume(cx);
+                                    }
+                                })),
                         )
                     })
                     .when_some(self.notice.clone(), |bar, text| {

@@ -30,10 +30,14 @@ pub enum PersistenceError {
     CollectionUnavailable,
     #[error("invalid collection color: {0}")]
     InvalidColor(String),
+    #[error("invalid pending Clipboard capture: {0}")]
+    InvalidPendingCapture(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

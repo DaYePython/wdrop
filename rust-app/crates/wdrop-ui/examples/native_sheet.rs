@@ -1,6 +1,12 @@
 use wdrop_persistence::{AppPaths, DatabaseWriter};
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--clipboard-restart")
+    {
+        return clipboard_restart();
+    }
     let directory = tempfile::tempdir().unwrap();
     let paths = AppPaths {
         root: directory.path().join("store"),
@@ -47,4 +53,40 @@ fn main() {
             drop(directory)
         });
     }
+}
+
+fn clipboard_restart() {
+    const FIXTURE: &str = "WDROP_NATIVE_RESTART_FIXTURE";
+    if let Some(root) = std::env::var_os(FIXTURE) {
+        let paths = AppPaths { root: root.into() };
+        let fail_write = std::env::args().nth(2).unwrap() == "capture";
+        return wdrop_ui::native_smoke::run_clipboard_restart(paths, fail_write);
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let paths = AppPaths {
+        root: directory.path().join("store"),
+    };
+    DatabaseWriter::open(&paths.database()).unwrap();
+    let db = rusqlite::Connection::open(paths.database()).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_insert BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT,'fixture save failure'); END").unwrap();
+    for phase in ["capture", "recover"] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--clipboard-restart")
+            .arg(phase)
+            .env(FIXTURE, &paths.root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "native Clipboard {phase} failed");
+        if phase == "capture" {
+            db.execute_batch("DROP TRIGGER reject_insert").unwrap();
+        }
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM clipboardSaveReceipt", [], |row| row
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
 }

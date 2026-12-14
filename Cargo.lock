@@ -898,6 +898,7 @@ checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "num-traits",
+ "serde",
  "windows-link 0.2.1",
 ]
 
@@ -6722,7 +6723,9 @@ dependencies = [
 name = "wdrop-persistence"
 version = "1.0.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "libc",
  "objc2-foundation",
  "objc2-uniform-type-identifiers",
  "rusqlite",

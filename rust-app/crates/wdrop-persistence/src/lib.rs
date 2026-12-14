@@ -5,6 +5,7 @@ mod files;
 mod management;
 mod migrations;
 mod paths;
+mod pending;
 mod query;
 mod reader;
 mod representations;
@@ -16,6 +17,7 @@ pub use collections::CollectionSummary;
 pub use export::ClipboardExport;
 pub use management::ManagementAction;
 pub use paths::AppPaths;
+pub use pending::{ClipboardQueue, PendingClipboardCapture};
 pub use query::{
     ItemFacets, ItemFilter, ItemQuery, ItemQueryPage, QueryScope, QuerySort, QuerySortField,
     SourceAppFacet,
