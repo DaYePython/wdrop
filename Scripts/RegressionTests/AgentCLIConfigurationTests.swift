@@ -81,12 +81,20 @@ struct AgentCLIConfigurationTests {
                 try await verifyCodexOptionsArePreserved(
                     configuration, file: profile, currentHelper: relocated, otherHelper: helper)
             }
+            let collisionRemoval = await configuration.remove(client, name: "wdrop-dev", helper: helper)
+            expect(collisionRemoval, .conflict, client)
+            let removed = await configuration.remove(client, name: "wdrop-dev", helper: relocated)
+            expect(removed, .unconfigured, client)
+            if client == .claudeCode { precondition(removed.projectOverride) }
+            let repeatRemoval = await configuration.remove(client, name: "wdrop-dev", helper: relocated)
+            expect(repeatRemoval, .unconfigured, client)
             for (name, path) in [("another-server", unrelated), ("wdrop", release), ("wdrop-beta", beta)] {
                 let untouched = await configuration.status(for: client, name: name, helper: path, previousHelper: nil)
                 expect(untouched, .configured, client)
             }
             print(
-                "\(client.rawValue): isolated add, readback, repeat, conflict, relocation and build separation passed")
+                "\(client.rawValue): isolated add, readback, repeat, conflict, relocation, removal and build separation passed"
+            )
         }
         try await verifyCodexListing(in: root, helper: helper)
         try await verifyManagedCLIPaths(in: root, claude: arguments[2], helper: helper)
@@ -105,8 +113,11 @@ struct AgentCLIConfigurationTests {
         let protected = await configuration.configure(
             .codex, name: "wdrop-dev", helper: otherHelper, previousHelper: currentHelper, update: true)
         expect(protected, .conflict, .codex)
+        let removal = await configuration.remove(.codex, name: "wdrop-dev", helper: currentHelper)
+        expect(removal, .conflict, .codex)
         let unchanged = try String(contentsOf: file, encoding: .utf8)
         precondition(unchanged == custom, "a moved entry must keep custom tool restrictions")
+        try original.write(to: file, atomically: true, encoding: .utf8)
     }
 
     private static func verifyCodexListing(in root: URL, helper: String) async throws {

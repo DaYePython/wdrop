@@ -62,6 +62,35 @@ import UniformTypeIdentifiers
         #expect(revoked.error == .accessDenied)
     }
 
+    @Test func reopenedLibraryAppliesTheApprovedScopeToReadsAndWrites() async throws {
+        let fixture = try AgentServiceFixture()
+        defer { fixture.remove() }
+        let service = fixture.service()
+        let note = try fixture.database.insert(Item(zone: .library, kind: .text, title: "Approved note"))
+        #expect(await fixture.get(service, note).error == .approvalRequired)
+        try fixture.allow()
+        try fixture.database.updateAgentAccess(for: fixture.peer.key) { access in
+            access.readZones = [.library]
+            access.mayWrite = false
+        }
+        let reopened = Library.open(at: fixture.library.store.paths)
+        let restored = AgentAccessService(
+            library: reopened,
+            policy: {
+                var policy = AgentAccessPolicy(isEnabled: true)
+                policy.mayWrite = true
+                return policy
+            })
+        let hidden = try reopened.database.insert(Item(zone: .shelf, kind: .text, title: "Outside scope"))
+        #expect(await fixture.get(restored, note).error == nil)
+        #expect(await fixture.get(restored, hidden).error == .zoneNotAllowed)
+        #expect(await fixture.call(restored, .addToShelf, ["text": "blocked"]).error == .writeNotAllowed)
+        let stale = Item(zone: .library, kind: .text, title: "Missing")
+        #expect(await fixture.get(restored, stale).error == .notFound)
+        try reopened.database.setAgentDecision(.denied, for: fixture.peer.key)
+        #expect(await fixture.get(service, note).error == .accessDenied)
+    }
+
     @Test func hiddenItemsAreFilteredBeforePagingAndCannotBeReadByID() async throws {
         let fixture = try AgentServiceFixture()
         defer { fixture.remove() }

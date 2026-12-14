@@ -541,6 +541,18 @@ fn connection(
         } else {
             value_label(&manager.t(state), dark).into_any_element()
         };
+        let mut controls = div().flex().gap(px(6.)).child(copy).child(action);
+        if status.is_some_and(|setup| setup.state == "configured") {
+            let remove = button(
+                ElementId::Name(format!("agent-remove-{id}").into()),
+                manager.t("Remove"),
+                dark,
+            )
+            .on_click(cx.listener(move |manager, _, _, cx| {
+                manager.agent.send(json!({"action":"remove", "id":id}), cx);
+            }));
+            controls = controls.child(remove);
+        }
         let notice = if status.is_some_and(|setup| setup.project) {
             Some(manager.t("A project-specific entry may take precedence."))
         } else if id == "claude" {
@@ -548,12 +560,7 @@ fn connection(
         } else {
             None
         };
-        rows.push(row(
-            label,
-            notice.as_deref(),
-            div().flex().gap(px(6.)).child(copy).child(action),
-            dark,
-        ));
+        rows.push(row(label, notice.as_deref(), controls, dark));
     }
     let json_copy = button("agent-copy-json", manager.t("Copy"), dark).on_click(cx.listener(
         |manager, _, _, cx| {
@@ -645,9 +652,15 @@ fn clients(
             manager.agent.send(json!({"action":"refresh"}), cx);
         }));
         let age = relative(client.last_call_at, manager.chinese);
+        let identity = client
+            .signing_identifier
+            .as_deref()
+            .or(client.executable_path.as_deref())
+            .unwrap_or(&client.client_key);
+        let detail = format!("{identity} · {age}");
         rows.push(row(
             &client.display_name,
-            Some(&age),
+            Some(&detail),
             div()
                 .flex()
                 .items_center()
@@ -731,17 +744,6 @@ fn clients(
                 }));
                 rows.push(row(&manager.t("Write Access"), None, action, dark));
             }
-            let identity = client
-                .signing_identifier
-                .as_deref()
-                .or(client.executable_path.as_deref())
-                .unwrap_or(&client.display_name);
-            rows.push(row(
-                &manager.t("Permissions"),
-                Some(identity),
-                value_label("", dark),
-                dark,
-            ));
         }
     }
     for session in &manager.agent.sessions {

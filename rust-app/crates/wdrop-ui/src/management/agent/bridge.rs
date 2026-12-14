@@ -7,6 +7,8 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc,
+    time::Duration,
 };
 use wdrop_persistence::AppPaths;
 
@@ -69,6 +71,8 @@ pub(super) struct Setup {
     pub id: String,
     pub state: String,
     pub project: bool,
+    #[serde(default)]
+    editing: bool,
 }
 
 #[derive(Clone, Deserialize, Default)]
@@ -84,6 +88,7 @@ pub(super) struct Status {
 #[serde(tag = "event", rename_all = "lowercase")]
 enum Event {
     Status(Status),
+    Update { id: String },
     Clients { clients: Vec<Client> },
     Activity { activity: Vec<Activity> },
     Item(Preview),
@@ -104,6 +109,7 @@ pub(super) struct Bridge {
     pub setups: HashMap<String, Setup>,
     pub notice: Option<&'static str>,
     configuring: Option<String>,
+    pending_update: Option<(String, mpsc::Sender<()>)>,
 }
 
 impl Global for Bridge {}
@@ -117,10 +123,14 @@ impl Bridge {
         let Some(input) = self.input.as_mut() else {
             return;
         };
-        if command["action"] == "configure" {
+        if command["action"] == "view" {
+            self.preview = None;
+        }
+        if command["action"] == "configure" || command["action"] == "remove" {
             if self.configuring.is_some() {
                 return;
             }
+            self.notice = None;
             self.configuring = command["id"].as_str().map(str::to_owned);
         }
         // The helper has a separate defaults cache. Close the pipe on a failed policy update.
@@ -132,8 +142,17 @@ impl Bridge {
     }
 
     fn accept(&mut self, event: Event) {
-        self.notice = None;
         match event {
+            Event::Update { id } => {
+                if self
+                    .pending_update
+                    .as_ref()
+                    .is_some_and(|(expected, _)| expected == &id)
+                    && let Some((_, reply)) = self.pending_update.take()
+                {
+                    let _ = reply.send(());
+                }
+            }
             Event::Status(status) => self.status = status,
             Event::Clients { clients } => self.clients = clients,
             Event::Activity { activity } => {
@@ -142,9 +161,9 @@ impl Bridge {
             }
             Event::Item(item) => self.preview = Some(item),
             Event::Setup(setup) => {
-                if self.configuring.as_ref() == Some(&setup.id) {
+                if setup.editing && self.configuring.as_ref() == Some(&setup.id) {
                     self.configuring = None;
-                    if setup.state == "configured" {
+                    if matches!(setup.state.as_str(), "configured" | "unconfigured") {
                         self.notice = Some(
                             "Configuration saved. Reopen the session or restart the client to apply it.",
                         );
@@ -160,6 +179,7 @@ impl Bridge {
                 Mac::set_preference_string(LAST_COPY, &self.status.helper);
             }
             Event::Error { message } => {
+                self.preview = None;
                 self.notice = Some(match message.as_str() {
                     "Couldn’t Save Installer" => "Couldn’t Save Installer",
                     "Unavailable" => "Unavailable",
@@ -194,6 +214,52 @@ fn launch(database: &Path) -> io::Result<Child> {
         .spawn()
 }
 
+struct UpdateRequest {
+    action: &'static str,
+    reply: mpsc::Sender<()>,
+}
+
+// Sparkle calls these serially on a worker. Only GPUI owns the command pipe,
+// so quitting still closes it even though the callbacks live for the process.
+fn install_update_handler(cx: &mut App) {
+    let (requests, receiver) = async_channel::unbounded::<UpdateRequest>();
+    let request = move |action: &'static str| -> Result<(), String> {
+        let (reply, result) = mpsc::channel();
+        requests
+            .try_send(UpdateRequest { action, reply })
+            .map_err(|_| "Agent bridge closed".to_owned())?;
+        result
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|error| format!("Agent {action}: {error}"))
+    };
+    let prepare = request.clone();
+    Mac::set_update_agent_handler(
+        move || prepare("suspend"),
+        move || {
+            if let Err(error) = request("resume") {
+                eprintln!("{error}");
+            }
+        },
+    );
+    cx.spawn(async move |cx| {
+        while let Ok(request) = receiver.recv().await {
+            if cx
+                .update_global::<Bridge, _>(|bridge, _| {
+                    if bridge.input.is_some() {
+                        let id = uuid::Uuid::new_v4().to_string();
+                        bridge.pending_update = Some((id.clone(), request.reply));
+                        bridge.send(json!({"action":request.action, "id":id}));
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 pub(crate) fn start(database: &Path, cx: &mut App) {
     if cx.has_global::<Bridge>() {
         return;
@@ -216,6 +282,7 @@ pub(crate) fn start(database: &Path, cx: &mut App) {
         input: child.stdin.take(),
         ..Default::default()
     });
+    install_update_handler(cx);
     // Close the only command pipe on quit. The adapter stops its server on EOF.
     cx.on_app_quit(|cx| {
         cx.global_mut::<Bridge>().input.take();

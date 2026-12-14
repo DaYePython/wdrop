@@ -20,6 +20,7 @@ private final class Adapter {
     private var observers: [Task<Void, Never>] = []
     private var checking = Set<AgentSetupClient>()
     private var saving = false
+    private var updateTask: Task<Void, Never>?
 
     static func main() throws {
         let paths = AppPaths.standard
@@ -138,6 +139,18 @@ private final class Adapter {
             let id = command.id ?? ""
             let database = access.database
             switch command.action {
+            case "suspend", "resume":
+                guard !id.isEmpty else { return }
+                // A timeout can enqueue resume while the previous drain is still pending.
+                updateTask = Task { [previous = updateTask] in
+                    await previous?.value
+                    if command.action == "suspend" {
+                        await access.prepareForUpdate()
+                    } else {
+                        access.updateDidEnd()
+                    }
+                    send(["event": "update", "id": id])
+                }
             case "apply":
                 try applySettings()
                 sendStatus()
@@ -145,6 +158,9 @@ private final class Adapter {
                 observeRecords()
             case "check":
                 for client in AgentSetupClient.allCases { configure(client, update: nil) }
+            case "remove":
+                guard let client = AgentSetupClient(rawValue: id) else { return }
+                configure(client, update: nil, remove: true)
             case "configure":
                 guard let client = AgentSetupClient(rawValue: id), let update = command.value else { return }
                 configure(client, update: update)
@@ -247,8 +263,9 @@ private final class Adapter {
                 "outcome": record.outcome, "items": items]
     }
 
-    private func configure(_ client: AgentSetupClient, update: Bool?) {
-        guard checking.insert(client).inserted else { return }
+    private func configure(_ client: AgentSetupClient, update: Bool?, remove: Bool = false) {
+        let editing = remove || update != nil
+        if !checking.insert(client).inserted && !editing { return }
         Task {
             defer { checking.remove(client) }
             let name = AgentSetupCommands.name
@@ -256,7 +273,10 @@ private final class Adapter {
             let key = "agentAccess.lastConfiguredHelperPath.\(client.rawValue)"
             let previous = UserDefaults.standard.string(forKey: key)
             let status: AgentCLIConfiguration.Status
-            if let update {
+            if remove {
+                status = await setup.remove(client, name: name, helper: helper)
+                if status.state == .unconfigured { UserDefaults.standard.removeObject(forKey: key) }
+            } else if let update {
                 status = await setup.configure(client, name: name, helper: helper, previousHelper: previous, update: update)
             } else {
                 status = await setup.status(for: client, name: name, helper: helper, previousHelper: previous)
@@ -265,7 +285,7 @@ private final class Adapter {
                 UserDefaults.standard.set(helper, forKey: key)
             }
             send(["event": "setup", "id": client.rawValue, "state": String(describing: status.state),
-                  "project": status.projectOverride])
+                  "project": status.projectOverride, "editing": editing])
         }
     }
 

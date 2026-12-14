@@ -80,6 +80,29 @@ nonisolated final class AgentCLIConfiguration: Sendable {
         }
     }
 
+    func remove(_ client: AgentSetupClient, name: String, helper: String) async -> Status {
+        await onQueue { [self] in
+            guard let executable = executable(for: client) else { return Status(state: .missingCLI) }
+            do {
+                let before = try status(of: client, executable: executable, name: name, helper: helper, previous: nil)
+                guard before.status.state == .configured, case .helper(let path) = before.entry else {
+                    return before.status
+                }
+                // A listing omits Codex tool restrictions. Recheck the full entry before removing it.
+                if client == .codex, try !canMoveCodexEntry(executable: executable, name: name, path: path) {
+                    return Status(state: .conflict)
+                }
+                let scope = client == .claudeCode ? ["--scope", "user"] : []
+                let result = try run(client, executable: executable, arguments: ["mcp", "remove"] + scope + [name])
+                let after = try status(of: client, executable: executable, name: name, helper: helper, previous: nil)
+                guard result.code == 0, after.entry == .missing else { return Status(state: .failed) }
+                return after.status
+            } catch {
+                return Status(state: .failed)
+            }
+        }
+    }
+
     private func onQueue<Value: Sendable>(_ body: @escaping @Sendable () -> Value) async -> Value {
         await withCheckedContinuation { continuation in
             queue.async { continuation.resume(returning: body()) }

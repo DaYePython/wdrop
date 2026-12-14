@@ -8,6 +8,10 @@ module_map="$derived_data/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite
 test_dir="$(mktemp -d "${TMPDIR:-/tmp}/wdrop-agent-approval.XXXXXX")"
 trap 'rm -rf "$test_dir"' EXIT
 
+if [[ "${1:-}" == --swiftpm ]]; then
+    products="$repo_root/Packages/wdropkit/.build/debug"
+    module_map="$repo_root/Packages/wdropkit/.build/checkouts/GRDB.swift/Sources/GRDBSQLite/module.modulemap"
+fi
 if [[ ! -f "$products/Core.o" ]]; then
     echo "Build wdrop Debug with xcodebuild before running the approval test." >&2
     exit 1
@@ -23,5 +27,6 @@ xcrun swiftc -swift-version 6 -default-isolation MainActor -parse-as-library -pr
     "$shared/ToastController.swift" "$shared/ToastView.swift" \
     "$repo_root/Scripts/RegressionTests/AgentApprovalTests.swift" \
     "$products/"{Agent,AgentProtocol,Capture,Classification,Core,Extraction,GRDB,Search,Storage}.o \
-    -o "$test_dir/approval-tests"
+    -lsqlite3 -o "$test_dir/approval-tests"
+codesign --force --sign - "$test_dir/approval-tests"
 LLVM_PROFILE_FILE="$test_dir/approval.profraw" "$test_dir/approval-tests" "$test_dir"
