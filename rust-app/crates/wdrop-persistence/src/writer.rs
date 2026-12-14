@@ -1,4 +1,4 @@
-use crate::{PersistenceError, Representation};
+use crate::{PersistenceError, Representation, representations::Entry};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,74 @@ pub struct DatabaseWriter {
 
 pub(crate) fn timestamp(time: DateTime<Utc>) -> String {
     time.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
+}
+
+// GRDB writes millisecond UTC strings. Older rows can contain Unix seconds or
+// ISO dates with offsets. SQLite otherwise sorts every number before every string.
+pub(crate) const CREATED_AT_SECONDS: &str = "CASE
+    WHEN typeof(createdAt) IN ('integer', 'real') THEN createdAt
+    WHEN typeof(createdAt) = 'text' THEN unixepoch(createdAt, 'subsec') END";
+
+/// Metadata shared by format and file writes, including the original time on replay.
+#[derive(Clone, Copy)]
+pub(crate) struct Capture<'a> {
+    pub id: Uuid,
+    pub at: DateTime<Utc>,
+    pub source_app: Option<&'a str>,
+    pub source_app_name: Option<&'a str>,
+    pub pending: bool,
+}
+
+impl<'a> Capture<'a> {
+    pub fn new(source_app: Option<&'a str>, source_app_name: Option<&'a str>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            at: Utc::now(),
+            source_app,
+            source_app_name,
+            pending: false,
+        }
+    }
+
+    /// The target of a deduplicated save can be edited, pinned or removed before
+    /// cleanup. Only the capture ID identifies a completed save in all those cases.
+    pub fn begin(
+        self,
+        writer: &DatabaseWriter,
+    ) -> Result<Option<Transaction<'_>>, PersistenceError> {
+        let tx = writer.transaction()?;
+        if self.pending {
+            let done = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM clipboardSaveReceipt WHERE captureID = ?1)
+                    OR EXISTS (SELECT 1 FROM item WHERE id = ?1)",
+                [self.id.as_bytes()],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if done {
+                return Ok(None);
+            }
+            tx.execute(
+                "INSERT INTO clipboardSaveReceipt (captureID) VALUES (?)",
+                [self.id.as_bytes()],
+            )?;
+        }
+        Ok(Some(tx))
+    }
+
+    pub fn update_duplicate(
+        self,
+        db: &Connection,
+        id: i64,
+        sensitive: bool,
+    ) -> Result<i64, PersistenceError> {
+        db.execute(
+            &format!("UPDATE item SET createdAt = ?1, addedAt = NULL, sourceApp = ?2, sourceAppName = ?3,
+             isSensitive = COALESCE(sensitivityOverride, ?4)
+             WHERE rowID = ?5 AND (NOT ?6 OR {CREATED_AT_SECONDS} < unixepoch(?1, 'subsec'))"),
+            params![timestamp(self.at), self.source_app, self.source_app_name, sensitive, id, self.pending],
+        )?;
+        Ok(id)
+    }
 }
 
 impl DatabaseWriter {
@@ -56,40 +124,44 @@ impl DatabaseWriter {
         source_app: Option<&str>,
         source_app_name: Option<&str>,
     ) -> Result<Option<i64>, PersistenceError> {
-        let Some(entry) = crate::representations::Entry::new(formats) else {
+        let Some(entry) = Entry::new(formats) else {
             return Ok(None);
         };
-        let db = self.transaction()?;
+        self.store_clipboard(&entry, Capture::new(source_app, source_app_name))
+    }
+
+    pub(crate) fn store_clipboard(
+        &self,
+        entry: &Entry<'_>,
+        capture: Capture<'_>,
+    ) -> Result<Option<i64>, PersistenceError> {
+        let Some(db) = capture.begin(self)? else {
+            return Ok(None);
+        };
         let duplicate = db
             .query_row(
-                "SELECT rowID FROM item WHERE zone = 'clipboard' AND parentRowID IS NULL
-             AND deletedAt IS NULL AND storage = 'copy' AND isStack = 0 AND blobHash IS NULL
-             AND contentHash = ? ORDER BY createdAt DESC, rowID DESC LIMIT 1",
+                &format!(
+                    "SELECT rowID FROM item WHERE zone = 'clipboard' AND parentRowID IS NULL
+                 AND deletedAt IS NULL AND storage = 'copy' AND isStack = 0 AND blobHash IS NULL
+                 AND contentHash = ? ORDER BY {CREATED_AT_SECONDS} DESC, rowID DESC LIMIT 1"
+                ),
                 [&entry.hash],
                 |row| row.get::<_, i64>(0),
             )
             .optional()?;
-        let id =
-            if let Some(id) = duplicate {
-                db.execute(
-                "UPDATE item SET createdAt = ?, addedAt = NULL, sourceApp = ?, sourceAppName = ?,
-                 isSensitive = COALESCE(sensitivityOverride, ?) WHERE rowID = ?",
-                params![timestamp(Utc::now()), source_app, source_app_name, entry.sensitive, id],
-            )?;
-                id
-            } else {
-                entry.insert(&db, Zone::Clipboard, source_app, source_app_name)?
-            };
+        let id = match duplicate {
+            Some(id) => capture.update_duplicate(&db, id, entry.sensitive)?,
+            None => entry.insert(&db, Zone::Clipboard, capture)?,
+        };
         db.commit()?;
         Ok(Some(id))
     }
 
     pub fn add_text(&self, text: &str, collection: Option<Uuid>) -> Result<i64, PersistenceError> {
         let formats = [Representation::plain_text(text)];
-        let entry = crate::representations::Entry::new(&formats)
-            .ok_or(PersistenceError::ItemUnavailable)?;
+        let entry = Entry::new(&formats).ok_or(PersistenceError::ItemUnavailable)?;
         let db = self.transaction()?;
-        let id = entry.insert(&db, Zone::Library, None, None)?;
+        let id = entry.insert(&db, Zone::Library, Capture::new(None, None))?;
         if let Some(collection) = collection {
             crate::collections::add_items(&db, &[id], collection)?;
         }

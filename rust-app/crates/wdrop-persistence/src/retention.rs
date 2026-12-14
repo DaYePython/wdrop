@@ -1,7 +1,38 @@
-use crate::{DatabaseWriter, PersistenceError, writer::timestamp};
+use crate::{
+    DatabaseWriter, PersistenceError,
+    writer::{CREATED_AT_SECONDS, timestamp},
+};
 use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::params;
 use wdrop_domain::RegisteredPreferenceDefaults;
+
+pub(crate) struct ClipboardCutoffs {
+    oldest_ms: Option<i64>,
+    sensitive_ms: Option<i64>,
+}
+
+impl ClipboardCutoffs {
+    pub fn new(policy: &RegisteredPreferenceDefaults, now: DateTime<Utc>) -> Self {
+        let cutoff = |duration: Option<TimeDelta>| {
+            duration
+                .filter(|d| *d > TimeDelta::zero())
+                .and_then(|age| now.checked_sub_signed(age))
+                .map(|date| date.timestamp_millis())
+        };
+        Self {
+            oldest_ms: cutoff(TimeDelta::try_days(policy.clipboard_retention_days)),
+            sensitive_ms: cutoff(TimeDelta::try_hours(
+                policy.clipboard_sensitive_retention_hours,
+            )),
+        }
+    }
+
+    pub fn expired(&self, at: DateTime<Utc>, sensitive: bool) -> bool {
+        let at = at.timestamp_millis();
+        self.oldest_ms.is_some_and(|date| at < date)
+            || (sensitive && self.sensitive_ms.is_some_and(|date| at < date))
+    }
+}
 
 impl DatabaseWriter {
     /// Mirror ClipboardHistory.trimClipboardHistory. Only a top-level clipboard row
@@ -11,17 +42,8 @@ impl DatabaseWriter {
         policy: &RegisteredPreferenceDefaults,
         now: DateTime<Utc>,
     ) -> Result<usize, PersistenceError> {
-        let cutoff = |duration: Option<TimeDelta>| {
-            duration
-                .filter(|d| *d > TimeDelta::zero())
-                .and_then(|age| now.checked_sub_signed(age))
-                .map(timestamp)
-        };
-        let oldest = cutoff(TimeDelta::try_days(policy.clipboard_retention_days));
-        let sensitive = cutoff(TimeDelta::try_hours(
-            policy.clipboard_sensitive_retention_hours,
-        ));
-        let undo = cutoff(TimeDelta::try_hours(1));
+        let cutoff = ClipboardCutoffs::new(policy, now);
+        let undo = now.checked_sub_signed(TimeDelta::hours(1)).map(timestamp);
         let limit = policy.clipboard_maximum_item_count.max(1);
         let bytes = policy
             .clipboard_maximum_total_size_mb
@@ -29,14 +51,17 @@ impl DatabaseWriter {
             .saturating_mul(1_048_576);
         let tx = self.transaction()?;
         let mut removed = tx.execute(
-            "DELETE FROM item WHERE zone='clipboard' AND parentRowID IS NULL
-             AND (deletedAt < ?1 OR (deletedAt IS NULL AND (createdAt < ?2 OR (isSensitive AND createdAt < ?3))))",
-            params![undo, oldest, sensitive],
+            &format!(
+                "DELETE FROM item WHERE zone='clipboard' AND parentRowID IS NULL
+             AND (deletedAt < ?1 OR (deletedAt IS NULL AND ({CREATED_AT_SECONDS} < ?2 / 1000.0
+                 OR (isSensitive AND {CREATED_AT_SECONDS} < ?3 / 1000.0))))"
+            ),
+            params![undo, cutoff.oldest_ms, cutoff.sensitive_ms],
         )?;
         removed += tx.execute(
-            "DELETE FROM item WHERE rowID IN (
+            &format!("DELETE FROM item WHERE rowID IN (
                 SELECT rowID FROM item WHERE zone='clipboard' AND deletedAt IS NULL AND parentRowID IS NULL
-                ORDER BY createdAt DESC, rowID DESC LIMIT -1 OFFSET ?)", [limit],
+                ORDER BY {CREATED_AT_SECONDS} DESC, rowID DESC LIMIT -1 OFFSET ?)"), [limit],
         )?;
         let total: i64 = tx.query_row(
             "SELECT coalesce(sum(r.totalBytes),0) FROM item i JOIN itemRepSize r ON i.rowID=r.itemRowID
@@ -45,15 +70,15 @@ impl DatabaseWriter {
         if total > bytes {
             // Remove just enough rows, starting with the oldest images and files.
             removed += tx.execute(
-                "DELETE FROM item WHERE rowID IN (
+                &format!("DELETE FROM item WHERE rowID IN (
                   SELECT id FROM (
                     SELECT i.rowID AS id, sum(r.totalBytes) OVER (
                       ORDER BY (i.kind='image' OR i.storage!='copy' OR i.blobHash IS NOT NULL OR i.isStack) DESC,
-                               i.createdAt, i.rowID ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                               {CREATED_AT_SECONDS}, i.rowID ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
                     ) AS freed
                     FROM item i JOIN itemRepSize r ON r.itemRowID=i.rowID
                     WHERE i.zone='clipboard' AND i.deletedAt IS NULL AND i.parentRowID IS NULL AND r.totalBytes>0
-                  ) WHERE coalesce(freed,0) < ?)", [total-bytes],
+                  ) WHERE coalesce(freed,0) < ?)"), [total-bytes],
             )?;
         }
         if removed != 0 {

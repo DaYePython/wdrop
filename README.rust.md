@@ -11,9 +11,17 @@ Scripts/build-rust-app.sh
 open .build/rust/wdrop-dev.app
 ```
 
-On first launch, the app creates `~/Library/Application Support/wdrop-rust-dev/wdrop.sqlite`. It uses the `com.yepyeel.wdrop.rust.dev` preferences domain. The app records new clipboard changes by default, including while the Sheet is hidden. Right-click the menu bar icon to pause, resume, or quit. After a save failure, resume to retry the original copy before quitting. The pending copy stays in memory until you quit.
+On first launch, the app creates `~/Library/Application Support/wdrop-rust-dev/wdrop.sqlite`. It uses the `com.yepyeel.wdrop.rust.dev` preferences domain. The app records new clipboard changes by default, including while the Sheet is hidden. Right-click the menu bar icon to pause, resume, or quit.
 
 The default history limits are 30 days, 5,000 entries, and 2,048 MB. Sensitive entries expire after 24 hours. The app checks these limits at startup, after saves, and every ten minutes. The limits apply to Clipboard history. Pinned Library items keep their contents.
+
+## Recover a pending copy
+
+When **Can't Save · Recording Paused** appears, free up disk space or reconnect the storage. Click the warning in the Sheet and choose **Retry Saving**. You can also choose **Retry Saving** from the menu bar icon. **Cancel** leaves the copy pending. A retry uses the original copy and skips clipboard changes made during the pause. If you paused recording manually, choose **Resume Recording** separately.
+
+The app writes each supported copy to the private `clipboard-pending` directory beside `wdrop.sqlite` before saving it to SQLite. If the app quits after that write, the next launch recovers pending copies in order, even when recording is off. Recovery keeps the original capture time and source app. It skips expired copies and removes temporary files after a successful save.
+
+If the temporary directory itself is unwritable, the app holds one copy in memory. Retry before quitting. A copy that never reached disk cannot survive a restart.
 
 ## Browse a copy of the Swift database
 
@@ -23,7 +31,7 @@ Pass the directory that contains `wdrop.sqlite`. Include `blobs` if you want to 
 cargo run -p wdrop -- /path/to/copied-data
 ```
 
-You can also set `WDROP_DATA_DIRECTORY`. A command-line path takes precedence. Both options open the database for reading only. The app skips schema changes, recording, retention cleanup, and usage updates for that directory. File exports go to a temporary outbox. A missing database produces an error in the Sheet.
+You can also set `WDROP_DATA_DIRECTORY`. A command-line path takes precedence. Both options open the database for reading only. The app skips schema changes, recording, pending copy recovery, retention cleanup, and usage updates for that directory. File exports go to a temporary outbox. A missing database produces an error in the Sheet.
 
 ## Use the Sheet
 
@@ -59,15 +67,20 @@ Scripts/test-rust-search-parity.sh
 Scripts/test-rust-storage-parity.sh
 ```
 
-The search script compares Swift and Rust on the same queries and data. The storage script creates a temporary v19 database with Rust. Swift checks the schema, formats, bookmarks, and file hashes, then adds its own records. Rust reads those records and checks deduplication.
+The search script compares Swift and Rust on the same queries and data. The storage script creates a temporary v19 database with Rust. Swift checks the schema, formats, bookmarks, and file hashes, then adds its own records. Rust checks deduplication and recovers Swift v1 pending copies, including an archived color and a renamed file.
 
 In a logged-in macOS desktop session, keep another app in front and run the native checks.
 
 ```sh
+cargo run -p wdrop-ui --features native-smoke --example native_sheet -- --clipboard-restart
 cargo run -p wdrop-ui --features native-smoke --example native_sheet -- /tmp/wdrop-sheet.png
 Scripts/test-rust-bundle.sh
 ```
 
-The native example uses a temporary database and a private `NSPasteboard`. It sends AppKit events to the test app and invokes its text input client for marked text. It deliberately causes one save failure to test retry. Omit the PNG path to skip window capture. The bundle test requires a fresh build from `Scripts/build-rust-app.sh` and Python 3. It launches the executable twice against a temporary store.
+Both native checks use a temporary database and a private `NSPasteboard`. With `--clipboard-restart`, the first process exits after SQLite rejects a copy. The second verifies the recovered card, clears another pending copy, and checks that only the next new copy appears. The `Clipboard save failed` messages come from deliberate failures in the test database.
+
+The full Sheet check sends AppKit events to the test app and invokes its text input client for marked text. It presses **Cancel** and **Retry Saving** in the native alert. The PNG argument saves the initial view and a second image ending in `.save-failure.png`. Omit the path to skip both captures.
+
+The bundle test requires a fresh build from `Scripts/build-rust-app.sh` and Python 3. It launches the executable twice against an external store and checks that the database and pending files stay unchanged.
 
 The native checks do not send `⌘V` to another app. Physical keyboard input, interactive IME candidate selection, and the receiving app's paste behavior still need manual checks.

@@ -122,7 +122,7 @@ fn open_sheet(
             sheet.native = true;
             sheet.present(window);
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() && this.shown {
+                if !window.is_window_active() && this.shown && !this.save_prompt_open {
                     this.hide(window, cx);
                 }
             })
@@ -172,6 +172,8 @@ struct SheetWindow {
     capture_task: Option<Task<()>>,
     maintenance_task: Option<Task<()>>,
     paused: bool,
+    retry_save: Option<async_channel::Sender<()>>,
+    save_prompt_open: bool,
     resume_task: Option<Task<()>>,
     notice: Option<String>,
     notice_task: Option<Task<()>>,
@@ -254,6 +256,8 @@ impl SheetWindow {
             capture_task: None,
             maintenance_task: None,
             paused: false,
+            retry_save: None,
+            save_prompt_open: false,
             resume_task: None,
             notice: None,
             notice_task: None,

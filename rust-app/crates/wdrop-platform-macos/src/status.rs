@@ -25,12 +25,14 @@ pub enum StatusAction {
     OpenSheet,
     Pause(Option<Duration>),
     Resume,
+    RetrySaving,
     Quit,
 }
 
 struct StatusState {
     callback: Box<dyn Fn(StatusAction)>,
     paused: Cell<bool>,
+    save_failed: Cell<bool>,
     can_record: bool,
     chinese: bool,
     hotkey: Option<GlobalHotKeyManager>,
@@ -107,6 +109,7 @@ define_class!(
                 4 => StatusAction::Pause(None),
                 5 => StatusAction::Resume,
                 6 => StatusAction::Quit,
+                9 => StatusAction::RetrySaving,
                 _ => return,
             };
             (self.ivars().callback)(action);
@@ -151,14 +154,26 @@ impl StatusTarget {
             &text("Clipboard History", "剪贴板记录"),
             mtm,
         ));
-        if !state.can_record {
+        if state.save_failed.get() {
+            let failure = NSMenuItem::sectionHeaderWithTitle(
+                &text("Can't Save · Recording Paused", "暂时无法保存 · 已暂停记录"),
+                mtm,
+            );
+            failure.setToolTip(Some(&text(
+                "Pending items are kept. Free up disk space or reconnect the storage, then retry.",
+                "待保存的内容已保留。请腾出磁盘空间或重新连接存储设备，然后重试。",
+            )));
+            menu.addItem(&failure);
+            add(9, "Retry Saving", "重试保存", "");
+        }
+        if !state.can_record && !state.save_failed.get() {
             menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
                 &text("Read Only", "只读"),
                 mtm,
             ));
         } else if state.paused.get() {
             add(5, "Resume Recording", "恢复记录", "");
-        } else {
+        } else if state.can_record {
             add(2, "Pause for 5 Minutes", "暂停 5 分钟", "");
             add(3, "Pause for 1 Hour", "暂停 1 小时", "");
             add(4, "Pause Until Resumed", "暂停，直到手动恢复", "");
@@ -193,6 +208,7 @@ impl StatusItem {
         let state = Rc::new(StatusState {
             callback: Box::new(callback),
             paused: Cell::new(false),
+            save_failed: Cell::new(false),
             can_record,
             chinese,
             hotkey,
@@ -254,10 +270,11 @@ impl StatusItem {
         (!title.is_empty() && title != "W").then_some(title)
     }
 
-    pub fn set_paused(&self, paused: bool) {
+    pub fn set_recording_state(&self, paused: bool, save_failed: bool) {
         self.target.ivars().paused.set(paused);
+        self.target.ivars().save_failed.set(save_failed);
         if let Some(button) = self.item.button(self.target.mtm()) {
-            button.setAppearsDisabled(paused);
+            button.setAppearsDisabled(paused || save_failed);
         }
     }
 }

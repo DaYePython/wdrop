@@ -20,7 +20,10 @@ pub(crate) struct PreparedFile {
 
 /// Swift fingerprints the file URL as copied. Resolving symlinks here changes
 /// the deduplication key, even for the common /tmp -> /private/tmp alias.
-pub(crate) fn clipboard_reference(path: &Path) -> Result<PreparedFile, PersistenceError> {
+pub(crate) fn clipboard_reference(
+    path: &Path,
+    saved_bookmark: Option<Vec<u8>>,
+) -> Result<PreparedFile, PersistenceError> {
     if !path.is_absolute() {
         return Err(PersistenceError::ItemUnavailable);
     }
@@ -37,7 +40,7 @@ pub(crate) fn clipboard_reference(path: &Path) -> Result<PreparedFile, Persisten
         kind: kind(path),
         size: 0,
         hash: None,
-        bookmark: bookmark(path).ok().flatten(),
+        bookmark: saved_bookmark.or_else(|| bookmark(path).ok().flatten()),
         staging: None,
     })
 }
@@ -271,7 +274,7 @@ use objc2_foundation::{
 };
 
 #[cfg(target_os = "macos")]
-fn bookmark(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn bookmark(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let url = NSURL::from_file_path(path).ok_or(io::ErrorKind::InvalidInput)?;
     let data = url
         .bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
@@ -372,7 +375,7 @@ fn kind(path: &Path) -> &'static str {
     if path.is_dir() { "folder" } else { "file" }
 }
 #[cfg(not(target_os = "macos"))]
-fn bookmark(_path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn bookmark(_path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(None)
 }
 #[cfg(not(target_os = "macos"))]

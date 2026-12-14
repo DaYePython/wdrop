@@ -1,7 +1,7 @@
 //! Fixture producer and verifier for Scripts/test-rust-storage-parity.sh.
 use std::{error::Error, fs, path::PathBuf};
 use wdrop_domain::{StorageMode, Zone};
-use wdrop_persistence::{DatabaseReader, DatabaseWriter, Representation};
+use wdrop_persistence::{AppPaths, ClipboardQueue, DatabaseReader, DatabaseWriter, Representation};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1);
@@ -89,6 +89,65 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
         assert_eq!(reader.recent_items("clipboard", 10)?.len(), 3);
         assert_eq!(reader.collections()?[0].item_count, 3);
+        let paths = AppPaths {
+            root: dir.join("store"),
+        };
+        let queue = ClipboardQueue::new(paths.clone());
+        let now = chrono::DateTime::from_timestamp(1_800_000_001, 0).unwrap();
+        let policy = wdrop_domain::RegisteredPreferenceDefaults {
+            clipboard_retention_days: 0,
+            ..Default::default()
+        };
+        queue.flush(&policy, now)?;
+        let rows = reader.recent_items("clipboard", 10)?;
+        let color = rows
+            .iter()
+            .find(|row| row.kind == "color")
+            .ok_or("lost pending Swift color")?;
+        assert_eq!(color.title, "#00FF00");
+        assert_eq!(reader.representations(color.row_id)?.len(), 1);
+        let preview = rows
+            .iter()
+            .find(|row| row.title == "Partial text")
+            .ok_or("lost preview")?;
+        assert!(preview.is_sensitive);
+        let conn = rusqlite::Connection::open(&path)?;
+        assert!(conn.query_row(
+            "SELECT isPreviewOnly FROM item WHERE rowID=?",
+            [preview.row_id],
+            |row| row.get::<_, bool>(0)
+        )?);
+        let moved = rows
+            .iter()
+            .find(|row| row.title == "before.txt")
+            .ok_or("lost reference")?;
+        assert_eq!(
+            reader.file_paths(moved.row_id)?[0].canonicalize()?,
+            dir.join("after.txt").canonicalize()?
+        );
+        assert_eq!(rows.len(), 8);
+        let queued = rows
+            .iter()
+            .find(|row| row.title == "Queued")
+            .ok_or("pending rich text")?;
+        assert_eq!(queued.created_at, "2027-01-15 08:00:00.125");
+        assert_eq!(queued.source_app.as_deref(), Some("fixture.swift"));
+        assert_eq!(
+            reader.representations(queued.row_id)?[0].data,
+            b"<b>Queued</b>"
+        );
+        let reversed = rows
+            .iter()
+            .find(|row| row.is_stack && row.row_id != stack.row_id)
+            .ok_or("pending file stack")?;
+        assert_eq!(
+            reader.file_paths(reversed.row_id)?[0].canonicalize()?,
+            files[1].canonicalize()?
+        );
+        assert_eq!(fs::read_dir(paths.clipboard_pending())?.count(), 0);
+        println!(
+            "Rust recovered Swift v1 rich text, native color, preview flags, a stack and a renamed file"
+        );
         println!(
             "Rust read Swift formats, FTS results, bookmarks and collection membership, then reused the Swift row"
         );

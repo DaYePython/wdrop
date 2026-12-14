@@ -1,7 +1,7 @@
 use crate::{
-    DatabaseReader, DatabaseWriter, PersistenceError, collections, content, writer::timestamp,
+    DatabaseReader, DatabaseWriter, PersistenceError, collections, content,
+    writer::{CREATED_AT_SECONDS, Capture, timestamp},
 };
-use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     fs,
@@ -11,6 +11,12 @@ use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
 use wdrop_domain::{StorageMode, Zone, file_paths_fingerprint};
 
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct CapturedFile {
+    pub id: Uuid,
+    pub bookmark: Option<Vec<u8>>,
+}
+
 impl DatabaseWriter {
     pub fn import_files(
         &self,
@@ -19,7 +25,15 @@ impl DatabaseWriter {
         storage: StorageMode,
         collection: Option<Uuid>,
     ) -> Result<i64, PersistenceError> {
-        self.store_files(paths, zone, storage, collection, None, None)
+        self.store_files(
+            paths,
+            zone,
+            storage,
+            collection,
+            Capture::new(None, None),
+            &[],
+        )?
+        .ok_or(PersistenceError::ItemUnavailable)
     }
 
     pub fn save_clipboard_files(
@@ -33,20 +47,21 @@ impl DatabaseWriter {
             Zone::Clipboard,
             StorageMode::Reference,
             None,
-            source_app,
-            source_app_name,
-        )
+            Capture::new(source_app, source_app_name),
+            &[],
+        )?
+        .ok_or(PersistenceError::ItemUnavailable)
     }
 
-    fn store_files(
+    pub(crate) fn store_files(
         &self,
         paths: &[PathBuf],
         zone: Zone,
         storage: StorageMode,
         collection: Option<Uuid>,
-        source_app: Option<&str>,
-        source_app_name: Option<&str>,
-    ) -> Result<i64, PersistenceError> {
+        capture: Capture<'_>,
+        files: &[CapturedFile],
+    ) -> Result<Option<i64>, PersistenceError> {
         let zone = if storage == StorageMode::Moved || collection.is_some() {
             Zone::Library
         } else {
@@ -58,14 +73,22 @@ impl DatabaseWriter {
         let root = self.root.canonicalize()?;
         let prepared = paths
             .iter()
-            .map(|path| match zone {
-                Zone::Clipboard => content::clipboard_reference(path),
+            .enumerate()
+            .map(|(index, path)| match zone {
+                Zone::Clipboard => content::clipboard_reference(
+                    path,
+                    files.get(index).and_then(|file| file.bookmark.clone()),
+                ),
                 Zone::Shelf | Zone::Library => content::prepare(path, &root, storage),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let db = self.transaction()?;
+        let Some(db) = capture.begin(self)? else {
+            return Ok(None);
+        };
         let mut batch = content::Batch::new(&root);
-        let now = timestamp(Utc::now());
+        let now = timestamp(capture.at);
+        let source_app = capture.source_app;
+        let source_app_name = capture.source_app_name;
         let names: Vec<_> = prepared.iter().map(|file| file.name.as_str()).collect();
         let locations: Vec<_> = prepared.iter().map(|file| file.path.as_str()).collect();
         let hash = (zone == Zone::Clipboard)
@@ -73,9 +96,9 @@ impl DatabaseWriter {
         if let Some(hash) = &hash
             && let Some(existing) = duplicate_files(&db, hash, &locations)?
         {
-            db.execute("UPDATE item SET sourceApp = ?, sourceAppName = ?, createdAt = ?, addedAt = NULL, isSensitive = COALESCE(sensitivityOverride, 0) WHERE rowID = ?",params![source_app,source_app_name,now,existing])?;
+            capture.update_duplicate(&db, existing, false)?;
             db.commit()?;
-            return Ok(existing);
+            return Ok(Some(existing));
         }
         let mode = match storage {
             StorageMode::Reference => "reference",
@@ -100,22 +123,29 @@ impl DatabaseWriter {
             db.execute("INSERT INTO item (id, zone, storage, kind, title, searchText, isStack, sourceApp, sourceAppName, contentHash,
                         byteSize, health, isSensitive, isPreviewOnly, createdAt, lastUsedAt, useCount, syncVersion)
                         VALUES (?1,?2,?3,?4,?5,?6,1,?7,?8,?9,?10,?11,0,0,?12,?12,0,0)",
-                params![Uuid::new_v4().as_bytes(),zone.as_db_value(),mode,kind,title,search,source_app,source_app_name,hash,bytes,health,now])?;
+                params![capture.id.as_bytes(),zone.as_db_value(),mode,kind,title,search,source_app,source_app_name,hash,bytes,health,now])?;
             Some(db.last_insert_rowid())
         } else {
             None
         };
-        for file in &prepared {
+        for (index, file) in prepared.iter().enumerate() {
             batch.install(file)?;
             let path = (storage != StorageMode::Moved).then_some(&file.path);
             let original = (storage == StorageMode::Moved).then_some(&file.path);
             let bytes = (zone != Zone::Clipboard).then_some(file.size);
             let fingerprint = hash.as_deref().filter(|_| parent.is_none());
+            let item_id = if parent.is_none() {
+                capture.id
+            } else {
+                files
+                    .get(index)
+                    .map_or_else(Uuid::new_v4, |member| member.id)
+            };
             db.execute("INSERT INTO item (id,zone,storage,kind,title,searchText,sourceApp,sourceAppName,contentHash,
                         byteSize,health,bookmark,lastKnownPath,blobHash,originalPath,parentRowID,
                         isSensitive,isPreviewOnly,createdAt,lastUsedAt,useCount,syncVersion)
                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,0,0,?17,?17,0,0)",
-                params![Uuid::new_v4().as_bytes(),zone.as_db_value(),mode,file.kind,file.name,file.path,source_app,
+                params![item_id.as_bytes(),zone.as_db_value(),mode,file.kind,file.name,file.path,source_app,
                     source_app_name,fingerprint,bytes,health,file.bookmark,path,file.hash,original,parent,now])?;
         }
         let id = parent.unwrap_or_else(|| db.last_insert_rowid());
@@ -127,7 +157,7 @@ impl DatabaseWriter {
         }
         db.commit()?;
         batch.finish();
-        Ok(id)
+        Ok(Some(id))
     }
 }
 
@@ -136,7 +166,7 @@ fn duplicate_files(
     hash: &str,
     paths: &[&str],
 ) -> Result<Option<i64>, PersistenceError> {
-    let mut candidates = db.prepare("SELECT rowID, isStack FROM item WHERE contentHash = ? AND zone = 'clipboard' AND storage = 'reference' AND parentRowID IS NULL AND deletedAt IS NULL")?;
+    let mut candidates = db.prepare(&format!("SELECT rowID, isStack FROM item WHERE contentHash = ? AND zone = 'clipboard' AND storage = 'reference' AND parentRowID IS NULL AND deletedAt IS NULL ORDER BY {CREATED_AT_SECONDS} DESC, rowID DESC"))?;
     let mut files = db.prepare("SELECT lastKnownPath, zone = 'clipboard' AND storage = 'reference' AND deletedAt IS NULL FROM item WHERE CASE WHEN ?1 THEN parentRowID ELSE rowID END = ?2 ORDER BY rowID")?;
     for row in candidates.query_map([hash], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?))

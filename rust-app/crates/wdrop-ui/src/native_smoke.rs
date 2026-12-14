@@ -5,8 +5,8 @@ use objc2::{
     AnyThread, Encode, Encoding, MainThreadMarker, msg_send, rc::Retained, runtime::ProtocolObject,
 };
 use objc2_app_kit::{
-    NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags,
-    NSEventType, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSEvent,
+    NSEventModifierFlags, NSEventType, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSTextInputClient, NSTextInputContext,
@@ -135,10 +135,51 @@ fn data(board: &NSPasteboard, index: usize, ty: &str) -> Option<Vec<u8>> {
         .map(|value| value.to_vec())
 }
 
+fn press_button(view: &NSView, title: &str) -> bool {
+    if let Some(button) = view.downcast_ref::<NSButton>()
+        && button.title().to_string() == title
+    {
+        // SAFETY: Only click a button in this test panel's attached AppKit alert.
+        unsafe { button.performClick(None) };
+        return true;
+    }
+    view.subviews()
+        .iter()
+        .any(|child| press_button(&child, title))
+}
+
+async fn answer_save_prompt(
+    handle: WindowHandle<SheetWindow>,
+    panel: &NSWindow,
+    title: &'static str,
+    cx: &mut AsyncApp,
+) {
+    let label = handle
+        .update(cx, |sheet, window, cx| {
+            sheet.prompt_retry(window, cx);
+            sheet.t(title)
+        })
+        .unwrap();
+    check(
+        wait_until(&handle, cx, |s| s.shown && panel.attachedSheet().is_some()).await,
+        "save alert stays attached to the visible Sheet",
+    );
+    let alert = panel.attachedSheet().unwrap();
+    check(press_button(&alert.contentView().unwrap(), label), title);
+    check(
+        wait_until(&handle, cx, |s| {
+            s.shown && !s.save_prompt_open && panel.attachedSheet().is_none()
+        })
+        .await,
+        "dismissing the alert keeps the Sheet open",
+    );
+}
+
 async fn test_clipboard(
     handle: WindowHandle<SheetWindow>,
     panel: &NSWindow,
     paths: &AppPaths,
+    failure_image: Option<PathBuf>,
     cx: &mut AsyncApp,
 ) {
     const TEXT: &str = "public.utf8-plain-text";
@@ -161,7 +202,7 @@ async fn test_clipboard(
         .update(cx, |sheet, _, cx| {
             sheet.writable = true;
             sheet.start_monitor(
-                monitor,
+                Some(monitor),
                 wdrop_domain::RegisteredPreferenceDefaults::default(),
                 cx,
             );
@@ -393,12 +434,39 @@ async fn test_clipboard(
     db.execute_batch("CREATE TRIGGER fail_capture BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT, 'fixture save failure'); END").unwrap();
     publish(&board, &[&[(TEXT, b"retry original")]]);
     check(
-        wait_until(&handle, cx, |s| s.paused).await,
+        wait_until(&handle, cx, SheetWindow::pending_save_failure).await,
         "a failed write pauses capture",
     );
     publish(&board, &[&[(TEXT, b"unrelated while paused")]]);
     db.execute_batch("DROP TRIGGER fail_capture").unwrap();
-    handle.update(cx, |sheet, _, cx| sheet.resume(cx)).unwrap();
+    handle
+        .update(cx, |sheet, window, cx| {
+            sheet.show(Zone::Clipboard, window, cx)
+        })
+        .unwrap();
+    check(
+        wait_until(&handle, cx, |s| {
+            s.shown && !s.loading && panel.isKeyWindow()
+        })
+        .await,
+        "reopen with a pending save",
+    );
+    if let Some(path) = failure_image {
+        Timer::after(Duration::from_millis(250)).await;
+        capture(panel, path);
+    }
+    answer_save_prompt(handle, panel, "Cancel", cx).await;
+    check(
+        handle
+            .read_with(cx, |s, _| s.pending_save_failure())
+            .unwrap()
+            && reader
+                .search_items("clipboard", "retry original", 1)
+                .unwrap()
+                .is_empty(),
+        "cancel keeps the pending copy without retrying",
+    );
+    answer_save_prompt(handle, panel, "Retry Saving", cx).await;
     check(
         wait_until(&handle, cx, |_| {
             reader
@@ -408,7 +476,7 @@ async fn test_clipboard(
                 == 1
         })
         .await,
-        "resume retries original snapshot",
+        "retry saves the original snapshot",
     );
     Timer::after(Duration::from_millis(650)).await;
     check(
@@ -417,8 +485,11 @@ async fn test_clipboard(
                 .search_items("clipboard", "unrelated", 10)
                 .unwrap()
                 .is_empty(),
-        "resume skipped unrelated clipboard changes",
+        "retry skipped unrelated clipboard changes",
     );
+    handle
+        .update(cx, |sheet, window, cx| sheet.hide(window, cx))
+        .unwrap();
     board.clearContents();
 }
 
@@ -527,22 +598,28 @@ pub fn run(paths: AppPaths, destination: Option<PathBuf>, cleanup: impl FnOnce()
             );
             Timer::after(Duration::from_millis(500)).await;
             let frame = panel.frame();
-            let visible = panel.isVisible()
-                && panel.isKeyWindow()
-                && panel
-                    .styleMask()
-                    .contains(NSWindowStyleMask::NonactivatingPanel);
-            let external =
-                prior.is_some() && prior == frontmost() && prior != Some(std::process::id() as i32);
+            let visible = panel.isVisible();
+            let key = panel.isKeyWindow();
+            let nonactivating = panel.styleMask().contains(NSWindowStyleMask::NonactivatingPanel);
+            let current = frontmost();
+            let external = prior.is_some() && prior == current && prior != Some(std::process::id() as i32);
+            println!("Sheet visible={visible} key={key} nonactivating={nonactivating} foreground_preserved={external} height={}", frame.size.height);
+            if NSWorkspace::sharedWorkspace().frontmostApplication().and_then(|app| app.bundleIdentifier())
+                .is_some_and(|id| id.to_string() == "com.apple.loginwindow") {
+                fail("loginwindow is in front. Run the focus check on an unlocked desktop. Use --clipboard-restart for the independent recovery check.");
+            }
             check(
-                visible && external && frame.size.height == 316.,
+                visible && key && nonactivating && external && frame.size.height == 316.,
                 "nonactivating key panel preserves foreground",
             );
+            let failure_image = destination
+                .as_ref()
+                .map(|path| path.with_extension("save-failure.png"));
             if let Some(path) = destination {
                 capture(&panel, path);
             }
             test_input(handle, &panel, cx).await;
-            test_clipboard(handle, &panel, &paths, cx).await;
+            test_clipboard(handle, &panel, &paths, failure_image, cx).await;
             check(prior == frontmost(), "foreground preserved after dismissal");
             handle
                 .update(cx, |sheet, _, _| {
@@ -556,5 +633,57 @@ pub fn run(paths: AppPaths, destination: Option<PathBuf>, cleanup: impl FnOnce()
             let _ = cx.update(|cx| cx.quit());
         })
         .detach();
+    });
+}
+
+/// Run the recorder without requiring focus or keyboard access to any other app.
+pub fn run_clipboard_restart(paths: AppPaths, fail_write: bool) {
+    Application::new().run(move |cx: &mut App| {
+        TextInput::bind_keys(cx);
+        let handle = open_sheet(paths.clone(), Zone::Clipboard, SheetCardSize::Medium, false, cx).unwrap();
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let monitor = ClipboardMonitor::on_pasteboard(board.clone()).unwrap();
+        handle.update(cx, |sheet, _, cx| {
+            sheet.writable = true;
+            sheet.start_monitor(Some(monitor), Default::default(), cx);
+        }).unwrap();
+        cx.spawn(async move |cx| {
+            const TEXT: &str = "public.utf8-plain-text";
+            const REMOTE: &str = "com.apple.is-remote-clipboard";
+            let reader = DatabaseReader::open(&paths.database()).unwrap();
+            if fail_write {
+                publish(&board, &[&[("public.html", b"<b>retry</b>"), (TEXT, b"retry original"), (REMOTE, b"1")]]);
+                check(wait_until(&handle, cx, SheetWindow::pending_save_failure).await, "database failure pauses recording");
+                check(reader.recent_items("clipboard", 10).unwrap().is_empty(), "failed capture rolled back");
+                check(std::fs::read_dir(paths.clipboard_pending()).unwrap().count() == 1, "original copy staged before exit");
+            } else {
+                check(wait_until(&handle, cx, |sheet| {
+                    sheet.items().len() == 1 && sheet.items()[0].title == "retry original"
+                        && reader.recent_items("clipboard", 10).unwrap().len() == 1
+                        && std::fs::read_dir(paths.clipboard_pending()).unwrap().next().is_none()
+                }).await, "GPUI startup recovered the copy and removed its temporary files");
+                let row = reader.recent_items("clipboard", 1).unwrap().remove(0);
+                let formats = reader.representations(row.row_id).unwrap();
+                check(row.title == "retry original" && row.source_app.as_deref() == Some(REMOTE)
+                    && formats.len() == 2 && formats[0].data == b"<b>retry</b>" && formats[1].data == b"retry original",
+                    "rich text, type order and source survived restart");
+                let db = rusqlite::Connection::open(paths.database()).unwrap();
+                db.execute_batch("CREATE TRIGGER blocked BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT,'blocked'); END").unwrap();
+                publish(&board, &[&[(TEXT, b"clear before resume"), (REMOTE, b"1")]]);
+                check(wait_until(&handle, cx, SheetWindow::pending_save_failure).await, "capture resumes after recovery");
+                wdrop_persistence::DatabaseWriter::open(&paths.database()).unwrap().clear_clipboard_history(None).unwrap();
+                publish(&board, &[&[(TEXT, b"changed while paused"), (REMOTE, b"1")]]);
+                db.execute_batch("DROP TRIGGER blocked").unwrap();
+                handle.update(cx, |sheet, _, _| sheet.retry_pending_saves()).unwrap();
+                check(wait_until(&handle, cx, |sheet| !sheet.pending_save_failure() && sheet.items().is_empty()).await, "retry reflects the cleared history");
+                publish(&board, &[&[(TEXT, b"new copy"), (REMOTE, b"1")]]);
+                check(wait_until(&handle, cx, |_| {
+                    let rows = reader.recent_items("clipboard", 10).unwrap();
+                    rows.len() == 1 && rows[0].title == "new copy"
+                }).await, "resume skips both cleared and paused copies");
+            }
+            board.clearContents();
+            std::process::exit(0);
+        }).detach();
     });
 }

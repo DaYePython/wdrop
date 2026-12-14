@@ -20,6 +20,10 @@ impl AppPaths {
     pub fn database(&self) -> PathBuf {
         self.root.join("wdrop.sqlite")
     }
+
+    pub fn clipboard_pending(&self) -> PathBuf {
+        self.root.join("clipboard-pending")
+    }
 }
 
 #[cfg(test)]
@@ -32,6 +36,10 @@ mod tests {
             root: PathBuf::from("/tmp/wdrop"),
         };
         assert_eq!(paths.database(), PathBuf::from("/tmp/wdrop/wdrop.sqlite"));
+        assert_eq!(
+            paths.clipboard_pending(),
+            PathBuf::from("/tmp/wdrop/clipboard-pending")
+        );
     }
 
     #[test]

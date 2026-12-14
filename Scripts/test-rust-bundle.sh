@@ -28,6 +28,11 @@ app = Path(sys.argv[1]).resolve()
 root = Path(sys.argv[2]).resolve()
 store = root / 'store'
 database = store / 'wdrop.sqlite'
+pending = store / 'clipboard-pending'
+unfinished = pending / '.external.writing'
+unfinished.mkdir(parents=True, mode=0o700)
+payload = unfinished / '0.data'
+payload.write_bytes(b'external copy')
 with (app / 'Contents/Info.plist').open('rb') as stream:
     info = plistlib.load(stream)
 if info.get('CFBundleIdentifier') != 'com.yepyeel.wdrop.rust.dev' or not info.get('LSUIElement'):
@@ -58,7 +63,9 @@ def verify(mode, connection, version, digest):
             raise RuntimeError('The expired fixture changed')
         if hashlib.sha256(database.read_bytes()).digest() != digest or ignored.exists():
             raise RuntimeError('Database content or directory selection changed')
-        print(f'PASS {mode}: read-only SQLite descriptor, no commits or expired-row removal', flush=True)
+        if payload.read_bytes() != b'external copy' or list(pending.iterdir()) != [unfinished]:
+            raise RuntimeError('Read-only launch changed the pending Clipboard directory')
+        print(f'PASS {mode}: read-only SQLite, unchanged expired rows and pending files', flush=True)
     finally:
         if process.poll() is None:
             process.terminate()
