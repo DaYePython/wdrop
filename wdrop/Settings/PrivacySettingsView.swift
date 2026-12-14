@@ -4,11 +4,11 @@ import Core
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 设置 → 隐私与权限（PRD-00 §7、§10，D-61）：辅助功能权限、敏感内容（CB-15）、忽略的 App（CB-11）、
+/// 设置 → 隐私与权限（PRD-00 §7、§10，D-61）：系统权限、敏感内容（CB-15）、忽略的 App（CB-11）、
 /// 获取链接标题和网站图标（CB-09、D-37）。改动立即生效（见 `AppServices`）。
 struct PrivacySettingsView: View {
-    /// OB-03：打开拖拽授权。
-    let onOpenAccessibilityGuide: () -> Void
+    /// OB-03：打开与首次启动相同的权限引导。
+    let onOpenPermissionGuide: (GuidedPermission) -> Void
 
     @AppStorage(Preferences.Key.clipboardSensitiveRetentionHours) private var sensitiveRetentionHours = 24
     @AppStorage(Preferences.Key.fetchesLinkTitles) private var fetchesLinkTitles = false
@@ -22,21 +22,25 @@ struct PrivacySettingsView: View {
             // PRD-00 §10：回车后自动粘贴需要辅助功能权限
             SettingsSection("Permissions") {
                 SettingsRow(
-                    // 和系统设置中的名称一致（D-71）
-                    title: Text(verbatim: AccessibilityGuideController.settingsPaneName),
-                    description: Text(
-                        "Lets wdrop paste into the app you're using when you press Return in the Sheet."),
+                    title: Text(GuidedPermission.accessibility.title),
+                    description: isAccessibilityTrusted
+                        ? Text("Lets wdrop paste into the app you're using when you press Return in the Sheet.")
+                        : Text("Turn this on to paste with Return. Otherwise, press Return to copy and ⌘V to paste."),
                     icon: "accessibility"
                 ) {
                     if isAccessibilityTrusted {
                         SettingsStatusBadge(title: "Allowed", systemImage: "checkmark.circle.fill", color: .green)
                     } else {
-                        Button("Open System Settings", action: onOpenAccessibilityGuide)
+                        Button("Open System Settings") { onOpenPermissionGuide(.accessibility) }
                     }
                 }
-            } footer: {
-                if !isAccessibilityTrusted {
-                    Text("Without it, pressing Return copies the item, and you press ⌘V to paste.")
+                // macOS 没有可靠的完全磁盘访问权限状态查询。保留管理入口，不探测用户的私有文件。
+                SettingsRow(
+                    GuidedPermission.fullDiskAccess.title,
+                    description: GuidedPermission.diskAccessDescription,
+                    icon: "externaldrive"
+                ) {
+                    Button("Open System Settings") { onOpenPermissionGuide(.fullDiskAccess) }
                 }
             }
 

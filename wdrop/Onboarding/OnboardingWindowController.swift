@@ -1,17 +1,14 @@
 import AppKit
-import Core
 import KeyboardShortcuts
 import SwiftUI
 
-/// 首次启动的授权引导（OB-01、D-71）：先说明要开启什么、怎么开启，再交给 `AccessibilityGuideController`
-/// 在系统设置旁边带着用户拖；授权成功后回到这个窗口，告诉用户接下来怎么用。
+/// 首次启动的授权引导（OB-01、D-71）：自动粘贴、完全磁盘访问权限和使用提示共用一个窗口。
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
-    private let model = OnboardingModel()
-    private let guide: AccessibilityGuideController
+    private let model: OnboardingModel
     private let onClose: () -> Void
 
-    init(guide: AccessibilityGuideController, onClose: @escaping () -> Void) {
-        self.guide = guide
+    init(guide: PermissionGuideController, onClose: @escaping () -> Void) {
+        model = OnboardingModel(guide: guide)
         self.onClose = onClose
         let hostingController = NSHostingController(rootView: AnyView(EmptyView()))
         let window = NSWindow(contentViewController: hostingController)
@@ -44,33 +41,19 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         DockIcon.present(self)
     }
 
-    /// 拖的时候只留系统设置和卡片；结束后回到这里。用户中途关掉系统设置时可以重试或跳过。
+    /// 仅在系统设置成功打开后让出窗口。中途取消时回到原来那一步，可以重试或跳过。
     private func openSettings() {
-        window?.orderOut(nil)
-        guide.start { [weak self] outcome in
-            if outcome == .granted {
-                self?.model.step = .done
-            }
-            self?.show()
+        if model.openSettings(onReturn: { [weak self] in self?.show() }) {
+            window?.orderOut(nil)
         }
     }
 
     // 只有关闭窗口才算看过：引导中途退出 App，下次启动再显示
     func windowWillClose(_ notification: Notification) {
-        UserDefaults.standard.set(true, forKey: Preferences.Key.hasFinishedOnboarding)
+        model.finish()
         DockIcon.windowWillClose(window)
         onClose()
     }
-}
-
-@Observable
-private final class OnboardingModel {
-    enum Step {
-        case intro
-        case done
-    }
-
-    var step = Step.intro
 }
 
 private struct OnboardingView: View {
@@ -84,8 +67,8 @@ private struct OnboardingView: View {
     var body: some View {
         Group {
             switch model.step {
-            case .intro: intro
-            case .done: done
+            case .permission(let permission): intro(permission)
+            case .tips: done
             }
         }
         .padding(.horizontal, 36)
@@ -94,33 +77,65 @@ private struct OnboardingView: View {
         .frame(width: Self.width, height: Self.height)
     }
 
-    private var intro: some View {
-        VStack(spacing: 20) {
+    private func intro(_ permission: GuidedPermission) -> some View {
+        VStack(spacing: 16) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .frame(width: 84, height: 84)
             VStack(spacing: 6) {
-                Text("Turn On Automatic Paste")
-                    .font(.title2.weight(.semibold))
-                Text("Press Return to paste straight into the current app.")
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                switch permission {
+                case .accessibility:
+                    Text("Turn On Automatic Paste")
+                        .font(.title2.weight(.semibold))
+                    Text("Press Return to paste straight into the current app.")
+                        .foregroundStyle(.secondary)
+                case .fullDiskAccess:
+                    Text(permission.title)
+                        .font(.title2.weight(.semibold))
+                    Text(GuidedPermission.diskAccessDescription)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 12) {
                 StepRow(number: 1) { Text("Open System Settings") }
-                StepRow(number: 2) { Text("Drag wdrop into the list") }
-                StepRow(number: 3) { Text("Confirm with Touch ID or your password") }
+                StepRow(number: 2) {
+                    if GuidedPermission.usesAppPicker {
+                        Text("Select wdrop from the list")
+                    } else {
+                        Text("Drag wdrop into the list")
+                    }
+                }
+                StepRow(number: 3) {
+                    if GuidedPermission.usesAppPicker {
+                        Text("Choose what to allow in System Settings")
+                    } else if permission == .fullDiskAccess {
+                        Text("Confirm access and reopen wdrop if asked")
+                    } else {
+                        Text("Confirm with Touch ID or your password")
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             Spacer(minLength: 0)
-            Text("If you skip this, Return only copies.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            Group {
+                if permission == .accessibility {
+                    Text("If you skip this, Return only copies.")
+                } else {
+                    Text(
+                        "Full access includes private data like mail and messages. You can skip this and change it later."
+                    )
+                }
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
             HStack {
-                Button("Not Now", action: onClose)
+                Button("Not Now", action: model.advance)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Open System Settings", action: onOpenSettings)
@@ -133,12 +148,16 @@ private struct OnboardingView: View {
 
     private var done: some View {
         VStack(spacing: 16) {
-            Image(systemName: "checkmark.circle.fill")
+            let automaticPasteEnabled = model.automaticPasteEnabled
+            Image(systemName: automaticPasteEnabled ? "checkmark.circle.fill" : "hand.wave.fill")
                 .font(.system(size: 52))
-                .foregroundStyle(.green)
+                .foregroundStyle(automaticPasteEnabled ? Color.green : Color.accentColor)
             VStack(spacing: 4) {
-                Text("Automatic paste is on")
-                    .font(.title2.weight(.semibold))
+                if automaticPasteEnabled {
+                    Text("Automatic paste is on").font(.title2.weight(.semibold))
+                } else {
+                    Text("Welcome to wdrop").font(.title2.weight(.semibold))
+                }
                 Text("Here are the two quickest ways to use wdrop.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -149,7 +168,9 @@ private struct OnboardingView: View {
                 OnboardingTipCard(
                     systemImage: "magnifyingglass",
                     title: "Type to search",
-                    detail: "Open the Sheet, start typing, then press Return to paste."
+                    detail: automaticPasteEnabled
+                        ? "Open the Sheet, start typing, then press Return to paste."
+                        : "Open the Sheet, start typing, then press Return to copy."
                 )
                 OnboardingTipCard(
                     systemImage: "cursorarrow.motionlines",

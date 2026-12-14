@@ -17,7 +17,7 @@
         private static let clipboardProbe = ClipboardProbe()
 
         static func install(
-            sheetController: SheetController, updates: UpdateController, guide: AccessibilityGuideController,
+            sheetController: SheetController, updates: UpdateController, guide: PermissionGuideController,
             onboarding: @escaping @MainActor @Sendable () -> Void,
             manager: @escaping @MainActor @Sendable () -> ManagementWindowController?
         ) {
@@ -113,14 +113,14 @@
                 "stopClipboardProbe": { clipboardProbe.stop() },
                 // OB-01、OB-02：假装没有权限走一遍引导，不改动系统权限；simulateAccessibilityGranted 假装用户已经授权
                 "showOnboarding": {
-                    guide.isTrusted = { false }
+                    guide.isAccessibilityTrusted = { false }
                     onboarding()
                 },
                 "startAccessibilityGuide": {
-                    guide.isTrusted = { false }
-                    guide.start()
+                    guide.isAccessibilityTrusted = { false }
+                    guide.start(.accessibility)
                 },
-                "simulateAccessibilityGranted": { guide.isTrusted = { true } },
+                "simulateAccessibilityGranted": { guide.isAccessibilityTrusted = { true } },
                 "captureGuide": { capture(guide.panel) },
                 "logGuide": { logGuide(guide.panel) },
                 // 用真实的鼠标事件（需要辅助功能权限）拖动卡片上的图标，这次拖拽不让任何目标接收，松手时什么都不会发生
@@ -386,7 +386,7 @@
         /// 找不到或不可见时不截图，脚本据此判定失败，
         /// 不会退回截取别的窗口。
         private static func windowSnapshot(
-            _ role: WindowRole, sheet: SheetController, guide: AccessibilityGuideController
+            _ role: WindowRole, sheet: SheetController, guide: PermissionGuideController
         ) {
             let window: NSWindow?
             var detail = ""
