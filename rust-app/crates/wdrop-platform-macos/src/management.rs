@@ -9,11 +9,62 @@ use objc2_foundation::{NSArray, NSBundle, NSPoint, NSRect, NSSize, NSString, NSU
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use objc2_uniform_type_identifiers::UTTypeApplicationBundle;
 
+#[path = "updates.rs"]
+mod updates;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginItemStatus {
     Enabled,
     RequiresApproval,
     Disabled,
+}
+
+impl LoginItemStatus {
+    pub fn is_registered(self) -> bool {
+        matches!(self, Self::Enabled | Self::RequiresApproval)
+    }
+}
+
+trait LoginItemControl {
+    fn status(&self) -> LoginItemStatus;
+    fn register(&self, enabled: bool) -> Result<(), String>;
+
+    fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+        if self.status().is_registered() == enabled {
+            return Ok(());
+        }
+        let result = self.register(enabled);
+        // ServiceManagement can report an error even though it registered the item
+        // and is now waiting for the user to approve it in System Settings.
+        match self.status() {
+            LoginItemStatus::RequiresApproval => Ok(()),
+            status if status.is_registered() == enabled => Ok(()),
+            _ => result.and(Err("Login item status did not change".into())),
+        }
+    }
+}
+
+impl LoginItemControl for SMAppService {
+    fn status(&self) -> LoginItemStatus {
+        // SAFETY: self is the ServiceManagement service for the main app bundle.
+        match unsafe { SMAppService::status(self) } {
+            SMAppServiceStatus::Enabled => LoginItemStatus::Enabled,
+            SMAppServiceStatus::RequiresApproval => LoginItemStatus::RequiresApproval,
+            _ => LoginItemStatus::Disabled,
+        }
+    }
+
+    fn register(&self, enabled: bool) -> Result<(), String> {
+        // SAFETY: Both operations are scoped to this signed app bundle.
+        let result = unsafe {
+            if enabled {
+                self.registerAndReturnError()
+            } else {
+                self.unregisterAndReturnError()
+            }
+        };
+        result.map_err(|error| error.localizedDescription().to_string())
+    }
 }
 
 // A modal panel spins a nested event loop. Present it only once GPUI has released its window borrow.
@@ -258,29 +309,65 @@ impl PlatformCapabilities {
     }
 
     pub fn login_item_status() -> LoginItemStatus {
-        // SAFETY: This returns the ServiceManagement registration for the main app bundle.
-        match unsafe { SMAppService::mainAppService().status() } {
-            SMAppServiceStatus::Enabled => LoginItemStatus::Enabled,
-            SMAppServiceStatus::RequiresApproval => LoginItemStatus::RequiresApproval,
-            _ => LoginItemStatus::Disabled,
-        }
+        let service = unsafe { SMAppService::mainAppService() };
+        LoginItemControl::status(&*service)
     }
 
     pub fn set_login_item_enabled(enabled: bool) -> Result<(), String> {
-        // SAFETY: Registration is scoped to this signed app bundle and uses Apple's public API.
         let service = unsafe { SMAppService::mainAppService() };
-        let result = unsafe {
-            if enabled {
-                service.registerAndReturnError()
-            } else {
-                service.unregisterAndReturnError()
-            }
-        };
-        result.map_err(|error| error.localizedDescription().to_string())
+        service.set_enabled(enabled)
     }
 
     pub fn open_login_items_settings() {
         // SAFETY: This opens the public System Settings destination for login items.
         unsafe { SMAppService::openSystemSettingsLoginItems() };
+    }
+}
+
+#[cfg(test)]
+mod application_tests {
+    use super::*;
+
+    #[test]
+    fn login_toggle_uses_the_registration_after_system_approval_or_denial() {
+        use std::cell::Cell;
+        struct LoginService(Cell<LoginItemStatus>);
+        impl LoginItemControl for LoginService {
+            fn status(&self) -> LoginItemStatus {
+                self.0.get()
+            }
+
+            fn register(&self, enabled: bool) -> Result<(), String> {
+                if enabled {
+                    self.0.set(LoginItemStatus::RequiresApproval);
+                    Err("needs approval".into())
+                } else if self.status() == LoginItemStatus::Enabled {
+                    Err("denied".into())
+                } else {
+                    self.0.set(LoginItemStatus::Disabled);
+                    Ok(())
+                }
+            }
+        }
+        let service = LoginService(Cell::new(LoginItemStatus::Disabled));
+        service.set_enabled(true).unwrap();
+        assert!(service.status().is_registered());
+        service.set_enabled(false).unwrap();
+        assert!(!service.status().is_registered());
+        service.0.set(LoginItemStatus::Enabled);
+        service.set_enabled(true).unwrap();
+        assert_eq!(service.status(), LoginItemStatus::Enabled);
+        assert_eq!(service.set_enabled(false).unwrap_err(), "denied");
+        assert!(service.status().is_registered());
+    }
+
+    #[test]
+    fn development_build_cannot_start_an_update_check() {
+        let updates = PlatformCapabilities::updates();
+        assert!(!updates.can_check());
+        assert!(!updates.automatic());
+        assert!(updates.check().is_err());
+        assert!(updates.set_automatic(true).is_err());
+        assert!(!updates.has_feed());
     }
 }

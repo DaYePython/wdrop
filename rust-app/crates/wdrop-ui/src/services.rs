@@ -51,6 +51,16 @@ pub(super) fn start(handle: WindowHandle<SheetWindow>, writable: bool, cx: &mut 
     let installed = StatusItem::install(chinese, writable, move |action| {
         let _ = sender.try_send(action);
     });
+    if let Some(changes) = Mac::start_updates(&database, writable, installed.as_ref().ok()) {
+        cx.spawn(async move |cx| {
+            while changes.recv().await.is_ok() {
+                if cx.update(App::refresh_windows).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
     let _ = handle.update(cx, |sheet, _, cx| {
         match installed {
             Ok(status) => sheet.status = Some(status),

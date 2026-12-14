@@ -5,14 +5,12 @@ use wdrop_platform_macos::LoginItemStatus;
 impl Form<'_, '_> {
     pub(super) fn general(&self) -> Vec<AnyElement> {
         let status = Mac::login_item_status();
-        let enabled = status != LoginItemStatus::Disabled;
+        let enabled = status.is_registered();
         let login = self.action(
             switch("login-item", enabled),
             self.manager.can_write(),
             move |manager, _, cx| {
-                manager.login_error = Mac::set_login_item_enabled(!enabled)
-                    .err()
-                    .filter(|_| Mac::login_item_status() != LoginItemStatus::RequiresApproval);
+                manager.login_error = Mac::set_login_item_enabled(!enabled).err();
                 cx.notify();
             },
         );
@@ -80,11 +78,16 @@ impl Form<'_, '_> {
                 .replace("%@", &build),
             _ => self.t("Version %@").replace("%@", &version),
         };
-        let check = disabled(button(
-            "check-for-updates",
-            self.t("Check for Updates"),
-            self.dark,
-        ));
+        let updates = Mac::updates();
+        let writable = self.manager.can_write();
+        let check = self.action(
+            button("check-for-updates", self.t("Check for Updates"), self.dark),
+            writable && updates.can_check(),
+            |_, _, cx| {
+                Mac::check_for_updates();
+                cx.notify();
+            },
+        );
         let product = div()
             .flex()
             .items_center()
@@ -111,22 +114,49 @@ impl Form<'_, '_> {
                     ),
             )
             .child(check);
+        let enabled = updates.automatic();
         let automatic = self.labeled(
             "arrow.triangle.2.circlepath",
             "Check for updates automatically",
             None,
-            disabled(switch("auto-updates", false)),
+            self.action(
+                switch("auto-updates", enabled),
+                writable && updates.started(),
+                move |_, _, cx| {
+                    let _ = Mac::updates().set_automatic(!enabled);
+                    cx.notify();
+                },
+            ),
         );
-        let message = if self.manager.chinese {
-            "开发版未配置更新源，无法手动或自动检查更新。"
+        let chinese = self.manager.chinese;
+        let footer = if !updates.has_feed() {
+            self.footer(if chinese {
+                "开发版未配置更新源，无法手动或自动检查更新。"
+            } else {
+                "This development build has no update feed. Manual and automatic update checks are unavailable."
+            })
+        } else if !writable {
+            self.footer(if chinese {
+                "只读模式下无法检查更新。"
+            } else {
+                "Update checks are unavailable in read-only mode."
+            })
+        } else if !updates.started() {
+            self.footer(if chinese {
+                "无法启动更新程序，请检查更新配置。"
+            } else {
+                "The updater couldn’t start. Check the update configuration."
+            })
+        } else if Mac::update_available() {
+            self.footer("Update Available")
         } else {
-            "This development build has no update feed. Manual and automatic update checks are unavailable."
+            None
         };
         group(
             &self.t("About"),
             vec![product.into_any_element(), automatic],
             None,
-            self.footer(message),
+            footer,
             self.dark,
         )
     }

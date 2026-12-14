@@ -14,7 +14,7 @@ stage="$(mktemp -d "$output_root/.wdrop.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/wdrop-dev.app"
 mkdir -p "$app/Contents/MacOS"
-cp "$repo_root/target/release/wdrop" "$app/Contents/MacOS/wdrop"
+cp "${CARGO_TARGET_DIR:-$repo_root/target}/release/wdrop" "$app/Contents/MacOS/wdrop"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -46,6 +46,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+# To enable Sparkle, set WDROP_UPDATE_FEED_URL, WDROP_UPDATE_PUBLIC_KEY and
+# WDROP_SPARKLE_FRAMEWORK (the full path to Sparkle.framework, including headers).
+rust-app/native/updates/embed.sh "$app"
 Scripts/build-rust-agent.sh "$app"
 icons="$stage/AppIcon.iconset"
 mkdir -p "$icons"
