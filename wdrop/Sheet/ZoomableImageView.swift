@@ -1,19 +1,27 @@
 import AppKit
+import Core
 import Observation
 import SwiftUI
 
-/// SH-12：使用 AppKit 原生滚动和捏合缩放；视图只持有一份已限额解码的图片。
+/// SH-12：使用 AppKit 原生滚动和捏合缩放，播放时沿用封面的画布尺寸。
 struct ZoomableImageView: NSViewRepresentable {
-    let image: NSImage
+    let image: PreviewLoader.Image
+    let item: Item
+    let previews: PreviewLoader
+    let maximumPixelSize: Int
 
-    func makeNSView(context: Context) -> ImagePreviewCanvas { ImagePreviewCanvas(image: image) }
+    func makeNSView(context: Context) -> ImagePreviewCanvas { ImagePreviewCanvas(image: image.image) }
 
     func updateNSView(_ view: ImagePreviewCanvas, context: Context) {
-        view.setImage(image)
+        view.setImage(image.image)
+        if image.mayAnimate {
+            view.scrollView.imageView.configure(
+                image: image.image, item: item, previews: previews, maximumPixelSize: maximumPixelSize)
+        }
     }
 
     static func dismantleNSView(_ view: ImagePreviewCanvas, coordinator: ()) {
-        view.scrollView.imageView.image = nil
+        view.scrollView.imageView.resetPlayback()
         view.scrollView.onZoom = nil
     }
 }
@@ -76,7 +84,8 @@ final class ImagePreviewCanvas: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func setImage(_ image: NSImage) {
-        guard scrollView.imageView.image !== image else { return }
+        guard scrollView.imageView.poster !== image else { return }
+        scrollView.imageView.resetPlayback()
         // SH-12：直接重用已解码的位图，不为每种放大比例额外缓存一张图。
         image.cacheMode = .never
         scrollView.imageView.image = image
@@ -319,7 +328,7 @@ private final class CenteredImageClipView: NSClipView {
     }
 }
 
-final class PannablePreviewImageView: NSImageView {
+final class PannablePreviewImageView: AnimatedPreviewImageView {
     private var lastPoint: NSPoint?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 

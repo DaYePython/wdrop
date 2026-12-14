@@ -57,6 +57,7 @@ Download the latest Apple-notarized `.dmg` from [**GitHub Releases**](https://gi
 - **Bottom Sheet (`⇧⌘V`)**
   - Pops up without stealing focus from your active app.
   - Start typing immediately to search content, OCR text from images, and source apps; press `Return` to paste directly back into your window, `Space` to preview, or `Esc` to dismiss.
+  - Hover over a GIF, animated PNG, or animated WebP for one second to play it. Move the pointer away to stop, or press `Space` to play it immediately in the preview window.
 - **File Shelf (Temporary Stash)**
   - Drag files and shake your mouse (or use Finder Services) to open Drop Mode and stash files, images, links, or text.
   - Multiple dropped files group into expandable stacks; supports **Reference**, **Copy**, and **Cut** modes with Trash/safety guarantees so files are never silently lost.

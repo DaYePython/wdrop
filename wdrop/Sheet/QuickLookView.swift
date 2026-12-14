@@ -26,7 +26,7 @@ struct QuickLookView: View {
                     .id(item.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     // SH-12、U-05：图片与色块延伸到透明标题区，系统工具栏以悬浮玻璃显示，不裁出整条顶栏。
-                    .ignoresSafeArea(.container, edges: item.kind == .image || item.kind == .color ? .top : [])
+                    .ignoresSafeArea(.container, edges: item.usesImagePreview || item.kind == .color ? .top : [])
             }
         }
         .frame(
@@ -173,7 +173,7 @@ private struct QuickLookContent: View {
     let previews: PreviewLoader
 
     var body: some View {
-        if item.kind == .image {
+        if item.usesImagePreview {
             ImageQuickLook(item: item, previews: previews)
         } else if item.isFile {
             FileQuickLook(item: item, previews: previews)
@@ -622,7 +622,7 @@ private struct ImageQuickLook: View {
     var body: some View {
         ZStack {
             if let image {
-                ZoomableImageView(image: image.image)
+                ZoomableImageView(image: image, item: item, previews: previews, maximumPixelSize: Self.pixelSize)
             } else if isLoading {
                 ProgressView()
             } else if item.isFile {

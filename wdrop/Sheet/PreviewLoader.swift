@@ -10,6 +10,13 @@ import Storage
 import UniformTypeIdentifiers
 import os
 
+extension Item {
+    /// 部分系统未将 .apng 扩展名注册为图片；解码仍以 ImageIO 识别的文件内容为准。
+    var usesImagePreview: Bool {
+        kind == .image || (isFile && kind == .file && (lastKnownPath ?? title).lowercased().hasSuffix(".apng"))
+    }
+}
+
 /// 卡片预览用到的图片和文字（SH-20、SH-21）：在后台生成，缓存在内存中。
 final class PreviewLoader {
     /// 图片预览：缩小后的图片和原图的像素尺寸（卡片底部显示，PRD-01 §5）。
@@ -18,6 +25,8 @@ final class PreviewLoader {
         let pixelSize: CGSize?
         /// 实际生成的解码位图大小；不是压缩文件大小，也不包含视图或系统额外分配。
         let decodedByteCount: Int
+        /// 经 ImageIO 解码时就能排除单帧图。Quick Look 和磁盘缩略图没有帧信息，留到悬停时再判断。
+        var mayAnimate = true
     }
 
     /// PRD-00 §13、D-95：Sheet 和管理窗口共用加载器，两类图片分别按解码字节数限制。
@@ -269,6 +278,9 @@ final class PreviewLoader {
     var activeImageLoadCount: Int { imageLoads.count }
     #if DEBUG
         private(set) var imageLoadStartCount = 0
+        private(set) var animationStartCount = 0
+        private(set) var activeAnimationCount = 0
+        private(set) var animationFrameCount = 0
     #endif
 
     private func cancelImageLoads(largeOnly: Bool = false) {
@@ -334,9 +346,39 @@ final class PreviewLoader {
         return image
     }
 
+    /// SH-20、SH-12：只在预览可见时由视图的任务驱动。缓存始终是静态封面，播放帧不写入内存或磁盘缓存。
+    func playAnimation(
+        for item: Item, maximumPixelSize: Int, display: @MainActor (NSImage) -> Void
+    ) async {
+        let large = maximumPixelSize > Self.thumbnailPixelSize
+        guard item.usesImagePreview, !item.isStack, !item.isPreviewOnly, !Task.isCancelled,
+            acceptsContent, !large || acceptsLargePreviews
+        else { return }
+        let content = contentGeneration
+        let generation = largePreviewGeneration
+        #if DEBUG
+            animationStartCount += 1
+            activeAnimationCount += 1
+            defer { activeAnimationCount -= 1 }
+        #endif
+        let decoder = large ? PreviewImageDecoder.largePreviews : .thumbnails
+        await decoder.playAnimation(for: item, in: library, maximumPixelSize: maximumPixelSize) { frame in
+            guard !Task.isCancelled, self.acceptsContent, self.contentGeneration == content,
+                !large || (self.acceptsLargePreviews && self.largePreviewGeneration == generation)
+            else { return false }
+            let image = NSImage(cgImage: frame, size: .zero)
+            image.cacheMode = .never
+            #if DEBUG
+                self.animationFrameCount += 1
+            #endif
+            display(image)
+            return true
+        }
+    }
+
     private func loadImage(for item: Item, maximumPixelSize: Int) async -> Image? {
         guard !Task.isCancelled else { return nil }
-        if item.isFile, item.kind != .image || maximumPixelSize <= Self.thumbnailPixelSize {
+        if item.isFile, !item.usesImagePreview || maximumPixelSize <= Self.thumbnailPixelSize {
             return await fileThumbnail(for: item)
         }
         let library = library
@@ -347,20 +389,20 @@ final class PreviewLoader {
                 && item.deletedAt == nil
             ? library.store.paths.thumbnails : nil
         guard
-            let (thumbnail, pixelSize) = await Self.imageThumbnail(
+            let (thumbnail, pixelSize, mayAnimate) = await Self.imageThumbnail(
                 for: item, in: database, fileURL: fileURL, maximumPixelSize: maximumPixelSize,
                 diskCacheDirectory: diskCacheDirectory), !Task.isCancelled
         else { return nil }
         return Image(
             image: NSImage(cgImage: thumbnail, size: .zero), pixelSize: pixelSize,
-            decodedByteCount: thumbnail.bytesPerRow * thumbnail.height)
+            decodedByteCount: thumbnail.bytesPerRow * thumbnail.height, mayAnimate: mayAnimate)
     }
 
     /// SH-12、D-95：大预览有专用通道，不排在卡片后面；非敏感缩略图优先命中磁盘 LZ4 位图缓存（~0.2 ms，零 CIContext 开销）。
     private static func imageThumbnail(
         for item: Item, in database: AppDatabase, fileURL: URL?, maximumPixelSize: Int,
         diskCacheDirectory: URL?
-    ) async -> (CGImage, CGSize?)? {
+    ) async -> PreviewImageDecoder.Thumbnail? {
         if let diskCacheDirectory,
             let key = DiskThumbnailCache.key(for: item, maximumPixelSize: maximumPixelSize)
         {
@@ -370,7 +412,7 @@ final class PreviewLoader {
                     DiskThumbnailCache.load(named: key.filename, in: diskCacheDirectory)
                 }
             ).value {
-                return hit
+                return (hit.0, hit.1, true)
             }
             let decoder =
                 maximumPixelSize > thumbnailPixelSize
@@ -379,8 +421,8 @@ final class PreviewLoader {
                 let decoded = await decoder.thumbnail(
                     for: item, in: database, fileURL: fileURL, maximumPixelSize: maximumPixelSize)
             else { return nil }
-            let image = decoded.0
-            let pixelSize = decoded.1
+            let image = decoded.image
+            let pixelSize = decoded.pixelSize
             let itemID = item.id
             Task.detached(priority: .utility) {
                 await DiskThumbnailCache.shared.store(
@@ -781,6 +823,9 @@ final class PreviewLoader {
 /// SH-12、D-95：ImageIO 读取和降采样，Core Image 输出限额位图并显式释放中间缓存。
 /// 缩略图与大预览各自独立 actor，彻底脱离 MainActor 且互不阻塞；`CIContext` 惰性创建，闲置 30 秒后主动释放。
 private actor PreviewImageDecoder {
+    typealias Thumbnail = (image: CGImage, pixelSize: CGSize?, mayAnimate: Bool)
+    private static let animatedTypes = [UTType.gif.identifier, UTType.webP.identifier, UTType.png.identifier]
+    private static let animationCandidates = animatedTypes + [UTType.image.identifier]
     static let thumbnails = PreviewImageDecoder(prioritizesInteraction: false)
     static let largePreviews = PreviewImageDecoder(prioritizesInteraction: true)
 
@@ -813,7 +858,7 @@ private actor PreviewImageDecoder {
 
     func thumbnail(
         for item: Item, in database: AppDatabase, fileURL: URL?, maximumPixelSize: Int
-    ) -> (CGImage, CGSize?)? {
+    ) -> Thumbnail? {
         guard !Task.isCancelled else { return nil }
         let context = acquireContext()
         let result = autoreleasepool {
@@ -821,6 +866,80 @@ private actor PreviewImageDecoder {
         }
         context.clearCaches()
         return result
+    }
+
+    /// 复用缩略图和大图各自的串行解码通道。显示当前帧的同时最多提前解码一帧，等待时让出 actor。
+    func playAnimation(
+        for item: Item, in library: Library, maximumPixelSize: Int,
+        display: @MainActor @Sendable (CGImage) -> Bool
+    ) async {
+        guard !Task.isCancelled, let source = autoreleasepool(invoking: { animationSource(for: item, in: library) })
+        else { return }
+        let count = CGImageSourceGetCount(source)
+        var index = 0
+        var deadline = ContinuousClock.now
+        defer { context?.clearCaches() }
+        while !Task.isCancelled {
+            let decoded = autoreleasepool {
+                decode(source, at: index, maximumPixelSize: maximumPixelSize, context: acquireContext())
+            }
+            guard let decoded else { return }
+            let delay = frameDuration(decoded.properties)
+            if deadline > .now {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+            }
+            guard !Task.isCancelled, await display(decoded.image) else { return }
+            deadline = .now + delay
+            index = (index + 1) % count
+        }
+    }
+
+    private func isAnimated(_ source: CGImageSource) -> Bool {
+        // 多页 TIFF、图标等也有多张图，不能把它们当成动图。
+        guard let type = CGImageSourceGetType(source) as String? else { return false }
+        return Self.animatedTypes.contains(type) && CGImageSourceGetCount(source) > 1
+    }
+
+    private func animationSource(for item: Item, in library: Library) -> CGImageSource? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        if item.isFile {
+            guard let url = library.currentURL(of: item), !ContentStore.isDataless(url),
+                let source = CGImageSourceCreateWithURL(url as CFURL, options), isAnimated(source)
+            else { return nil }
+            return source
+        }
+
+        // 同一张图可能先给静态 TIFF / PNG，再给 GIF。只检查首张图的备选格式，不能播到下一张。
+        let database = library.database
+        guard let types = try? database.representationTypes(ofItemID: item.id),
+            let first = types.first(where: { UTType($0.type)?.conforms(to: .image) == true })
+        else { return nil }
+        for type in Self.animationCandidates
+        where types.contains(where: { $0.itemIndex == first.itemIndex && $0.type == type }) {
+            guard !Task.isCancelled else { return nil }
+            if let data = try? database.firstRepresentationData(of: item.id, type: type),
+                let source = CGImageSourceCreateWithData(data as CFData, options), isAnimated(source)
+            {
+                return source
+            }
+        }
+        return nil
+    }
+
+    private func frameDuration(_ properties: [CFString: Any]?) -> Duration {
+        func delay(_ dictionary: CFString, _ raw: CFString, _ adjusted: CFString) -> Double? {
+            let values = properties?[dictionary] as? [CFString: Any]
+            return values?[raw] as? Double ?? values?[adjusted] as? Double
+        }
+        let seconds =
+            delay(kCGImagePropertyGIFDictionary, kCGImagePropertyGIFUnclampedDelayTime, kCGImagePropertyGIFDelayTime)
+            ?? delay(
+                kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGUnclampedDelayTime, kCGImagePropertyAPNGDelayTime)
+            ?? delay(
+                kCGImagePropertyWebPDictionary, kCGImagePropertyWebPUnclampedDelayTime, kCGImagePropertyWebPDelayTime)
+        // 零时长或损坏的帧不能形成空转循环。优先使用原始时长，避免系统把短帧统一放慢到 100 ms。
+        guard let seconds, seconds.isFinite, seconds > 0 else { return .milliseconds(100) }
+        return .seconds(max(seconds, 1.0 / 60))
     }
 
     /// CB-27、D-105：富文本中的图片。返回降采样后的图片和原图按分辨率换算的显示尺寸（pt）。
@@ -831,10 +950,10 @@ private actor PreviewImageDecoder {
             guard
                 let source = CGImageSourceCreateWithData(
                     data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-                let (image, pixelSize) = decode(source, maximumPixelSize: maximumPixelSize, context: context),
+                let (image, pixelSize, properties) = decode(
+                    source, maximumPixelSize: maximumPixelSize, context: context),
                 let pixelSize
             else { return nil }
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
             let dpi = (properties?[kCGImagePropertyDPIWidth] as? Double).flatMap { $0 > 0 ? $0 : nil } ?? 72
             let orientation = properties?[kCGImagePropertyOrientation] as? Int32 ?? 1
             let size = CGSize(width: pixelSize.width * 72 / dpi, height: pixelSize.height * 72 / dpi)
@@ -847,30 +966,40 @@ private actor PreviewImageDecoder {
 
     private func decode(
         for item: Item, in database: AppDatabase, fileURL: URL?, maximumPixelSize: Int, context: CIContext
-    ) -> (CGImage, CGSize?)? {
+    ) -> Thumbnail? {
         guard !Task.isCancelled else { return nil }
         let source: CGImageSource?
+        var hasAlternatives = false
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         if let fileURL {
             // D-11：只在进程内读取原图，不把库路径交给系统预览或其他 App。
             source = CGImageSourceCreateWithURL(fileURL as CFURL, options)
-        } else if let data = try? database.firstRepresentationData(
-            of: item.id,
-            matchingType: {
-                UTType($0)?.conforms(to: .image) == true
-            })
-        {
-            source = CGImageSourceCreateWithData(data as CFData, options)
         } else {
-            return nil
+            // 只读第一份图片数据。若同一项还有可能是动图的格式，播放时再读，不改变静态封面和粘贴顺序。
+            let first = try? database.withRepresentationSnapshot(of: item.id, inlineByteLimit: 0) {
+                _, metadata, load -> (data: Data?, hasAlternatives: Bool) in
+                guard let first = metadata.first(where: { UTType($0.type)?.conforms(to: .image) == true })
+                else { return (nil, false) }
+                let alternate = metadata.contains {
+                    $0.itemIndex == first.itemIndex && $0.position != first.position
+                        && Self.animationCandidates.contains($0.type)
+                }
+                return (try load(first.itemIndex, first.position), alternate)
+            }
+            guard let first, let data = first.data else { return nil }
+            hasAlternatives = first.hasAlternatives
+            source = CGImageSourceCreateWithData(data as CFData, options)
         }
-        guard let source else { return nil }
-        return decode(source, maximumPixelSize: maximumPixelSize, context: context)
+        guard let source, let (image, size, _) = decode(source, maximumPixelSize: maximumPixelSize, context: context)
+        else { return nil }
+        return (image, size, hasAlternatives || isAnimated(source))
     }
 
-    private func decode(_ source: CGImageSource, maximumPixelSize: Int, context: CIContext) -> (CGImage, CGSize?)? {
+    private func decode(
+        _ source: CGImageSource, at index: Int = 0, maximumPixelSize: Int, context: CIContext
+    ) -> (image: CGImage, pixelSize: CGSize?, properties: [CFString: Any]?)? {
         guard !Task.isCancelled else { return nil }
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
         let width = properties?[kCGImagePropertyPixelWidth] as? Int
         let height = properties?[kCGImagePropertyPixelHeight] as? Int
         let depth = properties?[kCGImagePropertyDepth] as? Int ?? 8
@@ -885,7 +1014,7 @@ private actor PreviewImageDecoder {
         let subsample = [8, 4, 2].first { longestEdge / $0 >= pixelLimit } ?? 1
         guard
             let original = CGImageSourceCreateImageAtIndex(
-                source, 0,
+                source, index,
                 [
                     kCGImageSourceShouldCache: false,
                     kCGImageSourceShouldCacheImmediately: false,
@@ -912,7 +1041,7 @@ private actor PreviewImageDecoder {
                 scaled, from: outputRect, format: depth > 8 ? .RGBA16 : .RGBA8,
                 colorSpace: colorSpace, deferred: false)
         else { return nil }
-        return (thumbnail, width.flatMap { width in height.map { CGSize(width: width, height: $0) } })
+        return (thumbnail, width.flatMap { width in height.map { CGSize(width: width, height: $0) } }, properties)
     }
 }
 
