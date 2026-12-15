@@ -12,6 +12,8 @@ mod categories;
 mod classification;
 mod client;
 mod credentials;
+#[cfg(all(test, feature = "native-smoke"))]
+pub(super) use credentials::in_fixture_process;
 mod db;
 mod models;
 mod queue;

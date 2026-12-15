@@ -10,7 +10,7 @@ use wdrop_domain::PreferenceKey as Pref;
 mod application;
 mod content;
 pub(crate) mod controls;
-mod icons;
+pub(super) mod icons;
 mod privacy;
 mod storage;
 

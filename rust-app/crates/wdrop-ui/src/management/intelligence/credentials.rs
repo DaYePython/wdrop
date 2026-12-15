@@ -101,11 +101,11 @@ impl KeychainCredentialStore {
 // The preferences suite and current Keychain service are shared across threads.
 // Run each test that changes the app's credentials apart from other GPUI windows.
 #[cfg(test)]
-pub(super) fn in_fixture_process() -> bool {
+pub(in crate::management) fn in_fixture_process() -> bool {
     const CHILD: &str = "WDROP_CREDENTIAL_FIXTURE";
     let thread = std::thread::current();
     let test = thread.name().expect("named Rust test");
-    assert!(test.starts_with("management::intelligence::"));
+    assert!(test.starts_with("management::"));
     if std::env::var(CHILD).as_deref() == Ok(test) {
         return true;
     }

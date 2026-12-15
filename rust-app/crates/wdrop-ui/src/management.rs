@@ -18,6 +18,7 @@ mod commands;
 mod controls;
 mod intelligence;
 mod navigation;
+mod onboarding;
 mod preview;
 mod settings;
 #[cfg(feature = "native-smoke")]
@@ -780,7 +781,12 @@ pub(super) fn open_or_focus(
         Mac::remember_management_frame(window);
         Mac::present_manager(window);
         cx.new(|cx| {
-            cx.on_release(|_, _| Mac::dismiss_manager()).detach();
+            cx.on_release(|_, cx| {
+                if !onboarding::is_open(cx) {
+                    Mac::dismiss_manager()
+                }
+            })
+            .detach();
             ManagementWindow::new(database, writable, chinese, destination, window, cx)
         })
     }) {
@@ -792,6 +798,7 @@ pub(crate) fn start_services(database: &Path, writable: bool, cx: &mut App) {
     if writable {
         agent::start(database, cx);
         intelligence::service(database.to_owned(), cx);
+        onboarding::start(Mac::accessibility_is_trusted(), cx);
     }
 }
 

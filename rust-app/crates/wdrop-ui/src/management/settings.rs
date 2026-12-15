@@ -24,7 +24,7 @@ impl ManagementWindow {
     }
 
     pub(crate) fn accessibility_settings(&mut self, cx: &mut Context<Self>) {
-        if !super::Mac::open_accessibility_settings() {
+        if self.can_write() && !super::onboarding::open_from_privacy(self.chinese, cx) {
             self.show_notice(self.t_value("Couldn't change this setting. Try again."), cx);
         }
     }
@@ -45,6 +45,80 @@ mod tests {
             .unwrap_or_else(|| panic!("Missing {name}"));
         cx.simulate_click(bounds.center(), Modifiers::none());
         cx.run_until_parked();
+    }
+
+    #[cfg(feature = "native-smoke")]
+    #[gpui::test]
+    fn settings_routes_preserve_defaults_and_return_from_model_setup(cx: &mut TestAppContext) {
+        use super::super::{Mac, Section, SettingsPage, intelligence};
+        use wdrop_domain::PreferenceKey as Pref;
+        if !intelligence::in_fixture_process() {
+            return;
+        }
+        Mac::isolate_smoke_preferences();
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("wdrop.sqlite");
+        DatabaseWriter::open(&database).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(database, true, true, Destination::Settings, window, cx)
+        });
+        cx.simulate_resize(size(px(1040.), px(980.)));
+        cx.run_until_parked();
+        let page = |cx: &VisualTestContext| {
+            view.read_with(cx, |m, _| match m.section {
+                Section::Settings(page) => page,
+                _ => panic!("Expected a settings page"),
+            })
+        };
+        assert_eq!(page(cx), SettingsPage::General);
+        // Without an installed status item the menu bar control must give feedback.
+        click(cx, "status-visible");
+        assert_eq!(
+            view.read_with(cx, |m, _| m.notice.clone()).as_deref(),
+            Some("不可用")
+        );
+        for (id, en, zh) in [
+            ("nav-Settings(General)", "General", "通用"),
+            ("nav-Settings(Sheet)", "Sheet", "底部栏"),
+            ("nav-Settings(Clipboard)", "Clipboard", "剪贴板"),
+            (
+                "nav-Settings(ShelfAndLibrary)",
+                "Shelf & Library",
+                "暂存与库",
+            ),
+            ("nav-Settings(Storage)", "Storage", "存储空间"),
+            (
+                "nav-Settings(Privacy)",
+                "Privacy & Permissions",
+                "隐私与权限",
+            ),
+            (
+                "nav-Settings(Classification)",
+                "Smart Categories",
+                "智能分类",
+            ),
+            ("nav-Settings(Categories)", "Category List", "类目列表"),
+            ("nav-Settings(Models)", "Models", "模型"),
+            ("nav-Settings(AgentAccess)", "Agent Access", "Agent 接入"),
+        ] {
+            click(cx, id);
+            assert_eq!(page(cx).title(false), en);
+            assert_eq!(page(cx).title(true), zh);
+        }
+        click(cx, "agent-access-enabled");
+        assert!(!Mac::preference_bool(Pref::AGENT_ACCESS_ENABLED, false));
+        click(cx, "nav-Settings(Categories)");
+        click(cx, "suggest-categories");
+        assert_eq!(page(cx), SettingsPage::Models);
+        click(cx, "ai-back");
+        assert_eq!(page(cx), SettingsPage::Categories);
+        click(cx, "nav-Settings(Classification)");
+        click(cx, "smart-enable");
+        assert_eq!(page(cx), SettingsPage::Models);
+        assert!(!Mac::preference_bool(Pref::CLASSIFICATION_ENABLED, false));
+        click(cx, "ai-back");
+        assert_eq!(page(cx), SettingsPage::Classification);
+        Mac::clear_smoke_preferences();
     }
 
     #[gpui::test]

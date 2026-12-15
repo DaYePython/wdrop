@@ -9,6 +9,8 @@ use objc2_foundation::{NSArray, NSBundle, NSPoint, NSRect, NSSize, NSString, NSU
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use objc2_uniform_type_identifiers::UTTypeApplicationBundle;
 
+mod onboarding;
+
 #[path = "updates.rs"]
 mod updates;
 

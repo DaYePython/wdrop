@@ -157,12 +157,22 @@ impl ManagementWindow {
     }
 
     pub(crate) fn set_status_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if let Some(runtime) = cx.try_global::<Runtime>() {
-            let _ = runtime.0.read_with(cx, |sheet, _| {
-                if let Some(status) = &sheet.status {
-                    status.set_visible(visible);
-                }
-            });
+        if !self.writable {
+            return;
+        }
+        let changed = cx.try_global::<Runtime>().is_some_and(|runtime| {
+            runtime
+                .0
+                .read_with(cx, |sheet, _| {
+                    sheet.status.as_ref().is_some_and(|status| {
+                        status.set_visible(visible);
+                        status.is_visible() == visible
+                    })
+                })
+                .unwrap_or(false)
+        });
+        if !changed {
+            self.show_notice(self.t("Unavailable"), cx);
         }
         cx.notify();
     }
@@ -226,8 +236,17 @@ impl ManagementWindow {
         cx: &mut Context<Self>,
     ) {
         self.shortcut_recording = None;
-        let result = cx
-            .try_global::<Runtime>()
+        let result = Self::change_shortcut(index, key, cx);
+        self.shortcut_feedback = result.err();
+        self.shortcuts = Self::shortcut_labels(cx);
+        cx.notify();
+    }
+    pub(super) fn change_shortcut(
+        index: usize,
+        key: Option<&gpui::Keystroke>,
+        cx: &App,
+    ) -> Result<(), String> {
+        cx.try_global::<Runtime>()
             .and_then(|runtime| {
                 runtime
                     .0
@@ -237,10 +256,7 @@ impl ManagementWindow {
                     .ok()
                     .flatten()
             })
-            .unwrap_or_else(|| Err(self.t("Unavailable")));
-        self.shortcut_feedback = result.err();
-        self.shortcuts = Self::shortcut_labels(cx);
-        cx.notify();
+            .unwrap_or_else(|| Err("Unavailable".to_owned()))
     }
 
     pub(crate) fn show_picker(

@@ -53,14 +53,14 @@ impl Form<'_, '_> {
                 .child(self.t("Allowed"))
                 .into_any_element()
         } else {
-            button(
-                "open-accessibility",
-                self.t("Open System Settings"),
-                self.dark,
-            )
-            .on_click(
-                self.cx
-                    .listener(|manager, _, _, cx| manager.accessibility_settings(cx)),
+            self.action(
+                button(
+                    "open-accessibility",
+                    self.t("Open System Settings"),
+                    self.dark,
+                ),
+                self.manager.can_write(),
+                |manager, _, cx| manager.accessibility_settings(cx),
             )
             .into_any_element()
         };

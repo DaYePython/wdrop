@@ -17,11 +17,11 @@ pub(super) fn tile(name: &'static str, dark: bool) -> Div {
         .child(symbol(name, if dark { 0x409cff } else { 0x007aff }, 16.))
 }
 
-pub(super) fn product_icon() -> Div {
+pub(crate) fn product_icon() -> Div {
     // A standalone Cargo executable inherits the icon of its containing folder.
     thread_local! {
         static ICON: Option<Arc<RenderImage>> = card_media::decode(
-            include_bytes!("../../../../../Design/Icons/app-icon-1024-masked.png").to_vec(), 72,
+            include_bytes!("../../../../../Design/Icons/app-icon-1024-masked.png").to_vec(), 168,
         ).map(|(image, _)| image);
     }
     div()
