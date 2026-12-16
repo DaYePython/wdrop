@@ -1,0 +1,800 @@
+<!doctype html>
+<!-- Windows 焦点原型。比较 ?variant=A 的直接搜索、B 的保留焦点和 C 的确认步骤。 -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>wdrop · Windows 底部栏交互原型</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      color: #172238;
+      background: #f4f6fa;
+      --blue: #2259d2;
+      --muted: #5c6b81;
+      --line: #dae0e9;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body, h1, h2, p, dl, dd { margin: 0; }
+    body { padding: 0 28px 100px; }
+    button, textarea, input { font: inherit; color: inherit; }
+    button {
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 9px 14px;
+      background: white;
+      font-size: 14px;
+      font-weight: 550;
+      cursor: pointer;
+    }
+    button:hover:enabled { filter: brightness(.96); }
+    button:disabled { cursor: default; opacity: .5; }
+    button:focus-visible, input:focus-visible { outline: 3px solid #6fa6ff; outline-offset: 2px; }
+    button.primary { color: white; background: var(--blue); border-color: transparent; }
+    button.quiet { background: transparent; color: var(--muted); }
+    kbd { border: 1px solid #cad2df; border-radius: 5px; padding: 1px 5px; font: 12px Inter, sans-serif; }
+    .page { max-width: 1240px; margin: auto; }
+    .bar, .brand, .tools, .heading, .caption, .titlebar, .row, .switcher, .foot {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .bar, .heading, .caption, .row, .foot { justify-content: space-between; }
+    .bar { min-height: 76px; border-bottom: 1px solid var(--line); }
+    .brand { font-weight: 700; font-size: 20px; letter-spacing: -.5px; }
+    .brand img { width: 36px; height: 36px; }
+    .brand span { margin-left: 5px; padding-left: 16px; border-left: 1px solid #cdd5df; font-size: 14px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+    .heading { margin: 28px 0 24px; flex-wrap: wrap; }
+    h1 { font-size: clamp(22px, 2vw, 29px); letter-spacing: -.55px; font-weight: 660; }
+    #intro { margin-top: 7px; color: var(--muted); line-height: 1.6; font-size: 14px; }
+    .monitors { display: grid; grid-template-columns: minmax(0, .93fr) minmax(0, 1.07fr); gap: 20px; }
+    .caption { margin: 0 2px 9px; font-size: 13px; color: var(--muted); }
+    .caption strong { font-weight: 600; color: #394862; }
+    .screen {
+      position: relative;
+      isolation: isolate;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      min-height: clamp(364px, 46vh, 480px);
+      border: 1px solid #c7d2e2;
+      border-radius: 19px;
+      padding: 20px;
+      background: linear-gradient(136deg, #d3e6fb, #95b3e9);
+      overflow: hidden;
+    }
+    .screen::before, .screen::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      width: 115%;
+      height: 110%;
+      border-radius: 40% 65% 56% 44%;
+      inset: 48% auto auto 4%;
+      transform: rotate(-32deg);
+      background: linear-gradient(128deg, #458cef, #9bcfff 38%, #245fdf 68%, #223c9d);
+      box-shadow: inset 0 2px 10px #ffffff5e, 0 0 30px #2353b62e;
+    }
+    .screen::after { inset: 34% auto auto 30%; transform: rotate(-48deg); background: linear-gradient(122deg, #bddfff, #3879eb 36%, #1e48b1 60%, #a4d0ff); }
+    .right { justify-content: flex-end; padding: 14px; background: linear-gradient(123deg, #b7d6f7, #8faef6 65%, #afcbfc); }
+    .right::before { inset: 28% auto auto -28%; transform: rotate(-46deg); }
+    .right::after { inset: 17% auto auto 18%; }
+    .window {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 260px;
+      background: white;
+      border-radius: 12px;
+      border: 1px solid #34486b33;
+      box-shadow: 0 10px 28px #16418626;
+      overflow: hidden;
+    }
+    .titlebar { padding: 8px 8px 0; gap: 4px; background: #e8eef7; }
+    .titlebar button { display: flex; align-items: center; justify-content: center; gap: 7px; flex: 1; background: transparent; border: none; border-radius: 8px 8px 0 0; padding: 10px 5px; color: #53647b; font-size: 13px; }
+    .titlebar button[aria-pressed="true"] { background: white; color: #1e3050; }
+    .paper { display: inline-block; width: 13px; height: 16px; border-radius: 2px; border: 1px solid #5899d3; background: repeating-linear-gradient(0deg, white 0 3px, #91c7ff 3px 4px); }
+    .web { width: 16px; height: 16px; border-radius: 50%; border: 4px solid #379bce; border-left-color: #13b9a1; transform: rotate(-45deg); }
+    #editor {
+      flex: 1;
+      display: block;
+      width: 100%;
+      padding: 25px 22px;
+      border: none;
+      outline: 0;
+      resize: none;
+      background: white;
+      font-size: 16px;
+      line-height: 2;
+      caret-color: var(--blue);
+    }
+    #editor:focus { box-shadow: inset 0 -3px var(--blue); }
+    .foot { flex-wrap: wrap; background: #f6f8fb; border-top: 1px solid #e7ebf2; color: #53647b; min-height: 36px; padding: 8px 16px; font-size: 12px; }
+    #destination { color: #2452b5; }
+    #sheet {
+      min-width: 0;
+      color: #f5f7fc;
+      padding: 14px;
+      background: #1c2029f7;
+      border: 1px solid #ffffff30;
+      border-radius: 16px;
+      box-shadow: 0 10px 30px #0c224655;
+    }
+    #sheet h2 { font-size: 15px; font-weight: 600; }
+    #sheet .row { flex-wrap: wrap; }
+    .sheet-name { display: flex; align-items: center; gap: 9px; }
+    #sheet img { width: 23px; height: 23px; }
+    #sheet .close { padding: 0 7px; border: 0; color: #d6deed; background: #ffffff14; font-size: 18px; }
+    #search { width: 100%; margin-top: 12px; padding: 9px 12px; border: 1px solid #59606c; border-radius: 9px; outline: none; color: white; background: #10141a; font-size: 15px; }
+    #search::placeholder { color: #adb8cd; }
+    #search:focus { border-color: #80aeff; box-shadow: 0 0 0 2px #5286f455; }
+    #choices { display: flex; gap: 10px; margin-top: 12px; }
+    .card {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: 7px;
+      text-align: left;
+      min-width: 0;
+      padding: 10px;
+      border: 1px solid #ffffff14;
+      border-radius: 10px;
+      background: #323844;
+    }
+    .card[aria-pressed="true"] { border-color: #8db8ff; box-shadow: inset 0 0 0 1px #6fa4fc; background: #273f68; }
+    .card small { font-size: 11px; color: #c0cbe0; }
+    .card strong { font-size: 14px; font-weight: 600; }
+    .card span { color: #d1dbed; font-size: 12px; line-height: 1.55; }
+    #empty, #preview { margin-top: 12px; background: #303743; padding: 12px; border-radius: 10px; line-height: 1.65; font-size: 14px; }
+    #preview b { display: block; color: #adcaff; margin-bottom: 6px; font-size: 12px; }
+    #sheet .actions { margin-top: 12px; }
+    #help { color: #c0cce1; font-size: 12px; }
+    #send { background: #8cb7ff; color: #0b2753; font-size: 13px; font-weight: 600; padding: 8px 12px; }
+    #candidates { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 9px; color: white; font-size: 13px; }
+    #candidates button { color: #1d3553; padding: 5px 12px; }
+    #launch { align-self: center; margin: auto; padding: 12px 22px; color: #23416a; border: 0; box-shadow: 0 5px 18px #15357240; }
+    .right[data-mode="B"] #sheet { align-self: center; width: min(385px, 100%); }
+    .right[data-mode="B"] #choices { flex-direction: column; gap: 6px; }
+    .right[data-mode="B"] .card { flex-direction: row; align-items: center; padding: 7px 10px; }
+    .right[data-mode="B"] .card span { margin-left: auto; }
+    .right[data-mode="C"] #sheet { margin: auto; width: min(485px, 100%); }
+    .right[data-mode="C"] .card span { display: none; }
+    .right[data-mode="C"] #preview { background: #171b23; }
+    .status { margin-top: 20px; border: 1px solid var(--line); border-radius: 14px; background: white; }
+    dl { display: grid; grid-template-columns: 1fr 1.25fr .9fr 1fr .8fr; gap: 12px; padding: 16px 20px; }
+    dt { font-size: 12px; color: var(--muted); }
+    dd { margin: 6px 0 0; font-size: 15px; font-weight: 550; overflow-wrap: anywhere; }
+    #focus { color: var(--blue); }
+    #notice { border-top: 1px solid #e7ebf2; padding: 12px 20px; line-height: 1.55; font-size: 14px; }
+    #notice.warning { color: #982f0b; }
+    .walk { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+    .walk span { font-size: 14px; color: var(--muted); }
+    .walk button { font-size: 13px; padding: 8px 12px; }
+    .switcher {
+      position: fixed;
+      z-index: 5;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 6px;
+      border-radius: 28px;
+      background: #182236;
+      color: white;
+      box-shadow: 0 5px 22px #15213f38;
+      white-space: nowrap;
+    }
+    .switcher button { background: transparent; border: none; color: #ced8e9; border-radius: 20px; padding: 8px 14px; font-size: 14px; }
+    .switcher button[aria-pressed="true"] { color: #182236; background: white; }
+    .switcher button:hover { background: #32425d; }
+    .switcher .arrow { width: 34px; height: 34px; padding: 0; font-size: 21px; }
+    @media (max-width: 980px) {
+      body { padding-inline: 16px; }
+      .monitors { grid-template-columns: 1fr 1.2fr; gap: 12px; }
+      .screen { padding: 10px; }
+      #sheet { padding: 11px; }
+      #choices { gap: 6px; }
+      .card { padding: 8px; }
+      .card span, .right[data-mode="B"] .card span { display: none; }
+      #editor { padding: 14px; font-size: 15px; }
+      .titlebar button { font-size: 12px; }
+      .screen { min-height: 337px; }
+    }
+    @media (max-width: 760px) {
+      .bar { min-height: 60px; }
+      .brand { font-size: 17px; gap: 4px; }
+      .brand img { width: 28px; height: 28px; }
+      .brand span { padding-left: 8px; font-size: 12px; }
+      .heading { margin: 16px 0; }
+      .monitors { grid-template-columns: 1fr; gap: 14px; }
+      .screen { min-height: 185px; padding: 8px; border-radius: 14px; }
+      .window { min-height: 0; }
+      #editor { flex: none; height: 125px; padding: 9px 12px; line-height: 1.6; }
+      .foot { padding: 6px 10px; gap: 3px; min-height: 27px; }
+      .tools { flex-wrap: wrap; gap: 6px; }
+      .tools button, .bar button { padding: 7px 10px; font-size: 13px; }
+      .switcher { bottom: 10px; max-width: calc(100% - 12px); gap: 1px; }
+      .switcher button { font-size: 12px; padding: 8px 9px; }
+      .switcher .arrow { width: 24px; }
+      dl { grid-template-columns: 1fr 1fr; padding: 12px; }
+      #notice { padding: 10px 12px; }
+      .status { margin-top: 12px; }
+      #choices { flex-wrap: wrap; }
+      .card { min-width: 70px; }
+      .card strong { font-size: 13px; }
+      button[data-mode] span { display: none; }
+      .walk span { width: 100%; }
+    }
+    .scope { color: var(--muted); font-size: 12px; margin-top: 14px; }
+    .writing { position: relative; display: flex; flex: 1; min-height: 0; }
+    #marker {
+      position: absolute;
+      inset: 0;
+      white-space: pre-wrap;
+      overflow-wrap: break-word;
+      overflow: hidden;
+      pointer-events: none;
+      color: transparent;
+    }
+    #marker i { border-left: 2px solid #2259d2; margin-left: -1px; }
+    #marker mark { color: transparent; background: #4284fd3d; }
+    #choices:empty { display: none; }
+    #sheet .actions { min-height: 36px; }
+    #sheet button:focus-visible { outline-color: #b3d2ff; }
+    #sheet .close:hover { background: #ffffff2c; }
+    #toggle kbd { border-color: #ffffff55; margin-left: 4px; }
+    .switcher button[aria-pressed="true"]:hover { background: white; }
+    .switcher button[data-mode] { min-width: 40px; }
+    .window { min-width: 0; width: 100%; }
+    @media (max-width: 760px) {
+      .writing { flex: none; }
+      .screen.right { min-height: 216px; }
+      .titlebar button { gap: 4px; }
+      .switcher button[data-mode] span { display: inline; }
+      #sheet .actions { flex-wrap: wrap; }
+    }
+    @media (max-width: 410px) {
+      body { padding-inline: 10px; }
+      .switcher button[data-mode] { padding: 8px 5px; }
+      .switcher .arrow { width: 21px; }
+      .card { padding: 7px 6px; }
+    }
+    @media (max-width: 358px) {
+      .switcher button[data-mode] span { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="bar">
+      <div class="brand"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEwAAABMCAYAAADHl1ErAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAAimVYSWZNTQAqAAAACAAFARoABQAAAAEAAABKARsABQAAAAEAAABSASgAAwAAAAEAAgAAATEAAgAAAAYAAABah2kABAAAAAEAAABgAAAAAAAAAEgAAAABAAAASAAAAAFGaWdtYQAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAATKADAAQAAAABAAAATAAAAABVaPw/AAAACXBIWXMAAAsTAAALEwEAmpwYAAADAWlUWHRYTUw6Y29tLmFkb2JlLnhtcAAAAAAAPHg6eG1wbWV0YSB4bWxuczp4PSJhZG9iZTpuczptZXRhLyIgeDp4bXB0az0iWE1QIENvcmUgNi4wLjAiPgogICA8cmRmOlJERiB4bWxuczpyZGY9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkvMDIvMjItcmRmLXN5bnRheC1ucyMiPgogICAgICA8cmRmOkRlc2NyaXB0aW9uIHJkZjphYm91dD0iIgogICAgICAgICAgICB4bWxuczp4bXA9Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC8iCiAgICAgICAgICAgIHhtbG5zOmV4aWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20vZXhpZi8xLjAvIgogICAgICAgICAgICB4bWxuczp0aWZmPSJodHRwOi8vbnMuYWRvYmUuY29tL3RpZmYvMS4wLyI+CiAgICAgICAgIDx4bXA6Q3JlYXRvclRvb2w+RmlnbWE8L3htcDpDcmVhdG9yVG9vbD4KICAgICAgICAgPGV4aWY6UGl4ZWxYRGltZW5zaW9uPjI1NjwvZXhpZjpQaXhlbFhEaW1lbnNpb24+CiAgICAgICAgIDxleGlmOkNvbG9yU3BhY2U+MTwvZXhpZjpDb2xvclNwYWNlPgogICAgICAgICA8ZXhpZjpQaXhlbFlEaW1lbnNpb24+MjU2PC9leGlmOlBpeGVsWURpbWVuc2lvbj4KICAgICAgICAgPHRpZmY6WFJlc29sdXRpb24+NzI8L3RpZmY6WFJlc29sdXRpb24+CiAgICAgICAgIDx0aWZmOlJlc29sdXRpb25Vbml0PjI8L3RpZmY6UmVzb2x1dGlvblVuaXQ+CiAgICAgICAgIDx0aWZmOllSZXNvbHV0aW9uPjcyPC90aWZmOllSZXNvbHV0aW9uPgogICAgICA8L3JkZjpEZXNjcmlwdGlvbj4KICAgPC9yZGY6UkRGPgo8L3g6eG1wbWV0YT4KIpokIQAAI1hJREFUeAHNnGmMXNeV309V7/tCsneyu7k0SW2USUkWZVmWZjSxYwwmHwIbyXwZxAPHzqcEiIMACTARgkmQYIQARj5MgAGSCZIBkgjBBAMHY2txNLYoWYYl0dzZzaXZ7H2v3hdWVf6/c9+tqm61pJY89viR7727nHvvuf93zrnnLtUp+wzXuRdfbDp36snOkeG7HYtLK+2ff/LJng8+uNhRXVXV9cRTZ4++8foP2/t6+5qPHz9e/eprr9WUlZV9hlY+c5F1ldywlC1a3qYUvpNKpcZzeZtMpVOj5TmbymZTk1t11RPvvf5K5tO2Ur7fAk888cLJoydP/vbSYubF+fmF09sbm+3ZbL66LJW2srK05fM5Kysvs7w4e/Aga9XV1ba1tWW5XM7S6fR+m/nroKuxVKomlbcWVdYvsJ6m0nQqZWLSHghFS+c3KjZWp55+9qvX05Z6PZXPfu/Che/f3E/jnwjY3/3db51YnJ//50uZpa/nc7kGMWD6euIpZdvb2wLDBNADB6e8vNy2Nrcsmw2Ara+vi0cxCJO/ykttxha9+R1ti3mzaj171YfevKW+ok/6r84/+9X/lUun//27P/re0A7yXZGP/fTnnv7yt1cWMxcqyit+X5LSABBb21uqIrADUOm0pErSRV5FRbltKw2pqqissM2tTW8Opn99boEpZuARnrNZyZz6JuB+P5XLXnjqC1/99i6MdkT3lLDz58/X5FKN31Ul38wJjNx21nuMVNGQi5ieuVwAKSc1JIytggkYKpd6rq5sezkADSD7193BwN9MZCcf/vkFnPp3SF38488/85XPpfOZf/LOO+9gD3dcHwLs/Pmv1WRt6b+mU+mvOfrqfOgw5RR2wGgifKmU9BOAuLETAVDC6QCeybalasWMhDklAD/LtbN/+6shKMEOWnFpuWzOHuijwj+2FSGIV+iHWVm67B9m840twuL33nnnlR2g7QYs9SCf+W66rOxrDxDVBAgqzzlAhHTrEd6wEMByWlKTMp4v2ge5LTvV/HvW037Ccgf/XCnRCsCoZBiDyFXkuxClDk8u6ZRnxvQY4b2rfEjamQivmJHV1TWbnpmxqelpw85iVkqboO/SFmGQWVQ939INK37tAOzc07/1LZX8ZlaV7gACHKR2eqgQAOkNarqQqNgYX48vBng5fUW+IBJZlqqx2upOq2zVwJWPgHnxko5G6KhXHS3pa0lQ6SGmVgJdUk3hRdEdWUlp0iFSeTThxPFjtra2aoO3btvNwSEf2cvg1+s1y2qkT6XT3xQm77/3k9f+U6y/ANjZ888fT+XyfwgYsRBExENXBIKAcEAEHqAQBhhYgRkfBORi0Cbhcve/pAK5VeWXW01NjdPq4VfoSnh6BUpNYgkFL6WE/yVpSdDTP1ziw/SBJsG6UE9NTZWdP3DAujs77e2f/MRWVlZN2uX5jgHCYPk/PPfMb7z23ts/vE1GATDLlf8LQXoA4x2vICn4V+VFqZEtggbw+FIAAyP6GhpBt93ww/CmfLDKykqn28ou66tXW011nWiFZqGPUarUYiGNYEkEZhQtpHggxAppCc0eJQsFd0pdKADfDFL9/b1WU1ttr7/xpq2sCjT1hQvQpK4H8ln7l4p+gzQH7MxTvzkglfu6BlonI8MvgZIVyuXUTBg1kwShhkgWQG6trTkpI+TmxoZGx3KXvHWlN7Qdcmnbyi6KvtKqq+pVBsO/Uy2pvnB5pMS2JRku2Qo7aUL/IRBUtrSqAoA7E/0Dh2pT3qcN8d3Z0WFf/MJ5e/X1HyZmJhTKyZ6pwNeE0b/7+U/fGHTAyvP53xGUdUG9CqyXSFWwS0gTwAAYhrFC4Cxj7xQnvLG54fmo4qq+VHX1EbWVts3tabkmaasqb7TKOg06+djjYlshpZi+d7xIH5FLSniGhxPAHdpidSGfOG0n6SS6EKRTMv4bkrQ+e+ihU3bx4iX/8ORzSeLqy3O531HwZQdMftSLGFHXWycpPhiCNQcDZffsa2prHcjtrW2pXIU7qkyFqqqqbHlZqic6VJGw5pYCsNzWH0xrJiDptCarq1MruZ0SRmvez9iTnX0iN/wvMebe5+LDGS5i5RkR05DHcw96eIdnz05t2mOPPmJDQ7ccQO+3MhjwdL+o4Mvl58692CRVPB1GPi9X8kAN3aHztrYEUkNDMIpIU6UAQSo3Nzdl0KttdnbWbVptbY0DhspWVVbbxvasbWwtWW6zRYBtagTC/yk2UxqOGYXspJOFuIrFDhZriGkgGsMhNylOakjgqWAqkTTvn5LcLRIwhw4esCNHDtu1azdkilye5FLhHdhpsJI2bnXlUqm2kEb6zguRxX5hu5hMYxDTiPDauh08eNClEvWrrasTWNue3tDQ6OBRtqG+0WZmpm11c9I2l7tEt2jZbYEO04WmZHuKEaXujie0TpPYqYQ+SQplqG93PaRx7VVWaUiYupcAplFRfevrPWJXr133NC8LQcra8vlsV7kmnO0ayqr3UkeI81m5E7JR2CXmkXxdV7P1NVdJfBfUr6OzwxtYWspYc0uzbd3ctuWlJTtwoNXGJoZteWvIlmdPWXWlVLqiqJJFoHaCFNJD7wkHbSReDEWUnSqQKn9nPdCQtZNG8YQewMLUTk6t/EhG//a2NrfJpIeCeuVT1WBVLoPd7qmguMeFqLpPJfXCMOKcYrsIM/3BXi0JmL7+Ph815+bmTOtgXtO0JKu9vc3yl/K2uH7ZMnN/R55ug9XWI7UJx6KMzDsfJMOn3nycAE+I+4f2DK8+6Uuop1gHtVC4hMYzGXl1JYRJtveNPuENBPCyVt9Q70YfUxPgDuWEVVt5Npc9nE6x4vDRgKGKWrHQl5C90goEa13Lyysy+NvujEZjX1tTa3Pz8/aobFh1dZWNj09Yf1+/Gq+0zMY1yyxs2upCg7V1boq5yIreu/yD0CfSQ6cTCEpAUIbnJe5HkbBQxmtP6nXShKakSgeDJSo0KAto21ppkRmprqr0hndgorq0EHFYVk0q+QkXgDU0NDjVmlSxWgYe8FY1tSAdY8+crLm5yUZHR+2BGm5paXHbVV5RYU2NLVLPEVtcHbbx2wN26mzeyrYC6xEcKi/2uwhW6KznevsfTZPUVyB1yEpALjYQQUOCscebW5VajpJQVJZbxVb5DpfCG+UheUrnUx0iz3X5dEgS5iPFrje0BWMvw7+miWtVZZU3lFnMOGCUW5BktWqawRebm5+zDjmCq6srtri4YN3dPRopl21u/V27d0MMrovlhOsg16XPwF0UeHJimBzX0RgIxUJSQuRJyaMYToqV0ntVe1vuUG43HkwZc11p+RdH9wKqNA0bhthWSFqQJEaSaLvwvwjPaPbf1NjoX2d8bFy2q10Sk7a7d+9aX1+v8CmzmdW3bHI0a1MjZRp1i9yHvirO/ySZSDFMesjgGdO9uwm9v0poEhTjK4FYVLtpipV5VqiTp/4pb+dtR9MaFToCM86K4w6zpTdgIWXVVdVut7ZkDGtr6wTemqsfaplZXBRAKWtqarLJqUm3c4TvDQ9LVZutsaHZ5lev2mxGqwMfSEJlEyKv9MY7vOMZUkM6YV0lBWKQjiXFwivJ8HLJoxhOSGPhUCsVxyqKKU5DyXAH4HLtrGc0fZxKBjDNJatKkkT55ZUVqWK9TysWtWTU2trqgC4szLtkrWrWPy8VPXz4sC1IJVHXo0ePyXnN2OTKD+zWRbkii3Je0yWMqt7QDwIxDL9FYJWsKM9wxeD+QAv1UtJroN5CONQXn7GFABLtc0sl8/nmtDyPahr+uJsmmFiz9MHSM/5VlaQNFcXgR1Uckyq2acKNz3b37h15zEfc0b12/ZoNDAxoJVMjZ+Z1mxhftsGLlXJD4DgwXmA29MajkXHah794lYIWeu8UPPwKVYRICJemf0w44YXBNYDEu3irZBX7YzU7UkspCuGwvoUnj0uxIR+MRcY6efeAh4PX1BS8e5Z5WuWsjo+N+aZIm5zAu3fuup3r7uqxzNodG1963S5fqJTxFwsYf7UTupd0JvYyYTZJdTZDOHSIcCQNYQoEipAeIiFcoCihUU4giS+POzeFvkMTbtn7Wne5IdjPvzUt2bAIiE3L4NHLRrFqwah4SMBsy85NTU66Kq5LIkfujbhkMVDcuHHdzpx5XGXN7i28YiO3N13K5N4lPXQ2k0jsR+gN/CZExY4pIUoa2ZHG+5HQ+yvJCGFqSdop0CiQZCZJHiW8FybpIHrKUsUfd9MUgOFXlWs7bVFGHvAYIaenpqyxscmq5KzeH7nv7kWdBoXBoUFNM9p9qnTl8hVrO3TI2g912ezyZRtdfM3ee6PKNlhOi44RPNAQlwIhXPokHT6dwh8RNCLF9ELhUEeS4cWSRzFMO7vpqcttlt47cUElQ0v7eD+Qj/VAUlQroDYkNXj9jIQrK8uadK8JkDZjENCmr8/4FxYWfMQ8feqUp9+8edOefPJJedN5uzX7pzZ8a9WuvFOlD1AKVGmYzjgUHkj6DTQl4MB+oIqkSYkCjecmNCEcKIphr9Hr9QbdTBAVxa5b4xTE+79XNEKyMsE1NztnrfLocSfGxsfcWWUyfvv2LevRCFmlKcaVy5ftSG+vDwzvvfcza5dD29V12OaWr9rw/Cv209cqbXGGjYnAg1csJr0zRBKeY24hXRkJBl4kRjy/8KBwku11hUghmzo8vYSGlPDf88gvvfetkvEropZMJ6pk/DOSJMBissqkGxqWfFjOYXJ+5EivO7STsmuPPvqo272LH3xgz37hWWlhhQ1O/6mN3B+xC/9Xa/18uoRRZ78UtITpSFAEqgiadyrJIOy99NdOmr2AdfqSMhTerYox/qlUksYw+PhZOKsYfPytQwcP+aR1dPS+dff0OLODgzetv7/fV2IvXvzApQy6Dy6+72A/dPoRW16bsGtT37XL76TkzMo2VgbEih1IJCDpTEhPnkWiiAFUaruEqoSmCCAke9GE4l5FrAe6XXeQMBDd5z/qYnUCdWOZZ1aSValwXX2dTcn4s8B4SL4YoyXqe0z7f4A6pAHgiSee8MMqf/Xm/7Pzz5y3xvoWG5n7vt2e/nN783/X2MKMFieZMoX/NOUMh+4R9v8hUHgq4LzzDvl7AeLQFyqCMER80SdJ9xcP3R+Fh9wKZanwvm/Rs6yDajZqZRVXAkAYDZG4kXv3rFeqyArttWtXrbe3z+ku/fySSyVrZdg45pgv/MZv+gBweew/2N17t+yN/6HZg2/SOMfwHS74K4S9P4olNDHD+xCJlFsAJJCS47Uk9P5ymlB3Ql5o56PwkIQlFX6KN4NIJpNJ3ApJ2fSMr381Sk2RMjZOuru6bV7ShwP78MOPaN1/w9796bsuZfX1DfZXb75pB1oPaNPhcVtenbL37/+BXX1/xX78F7WWLk+Y0YuQX2K0GAYQUkNKIV3xYhiakvwkY2/QQhOhcIEwVE+05C5raW1/KSHf/0uIsZXO1Ajjv7y85GUPys9i5FyTy3FMksQKBgPAKbkVrF7ek/S16rhAX1+f4WJMTU3bb/2tL9vo/TGbmL2mHfI5s/kXtSKbtp7jLOZRrRoL/wN/GmQUTcLRhQspyipkFMOiSSKevYuGlVbOtLG4wCYPy1OsIL914W0Pxxrj+7MBlpRmjZ/1+82NTffFDsqo4/DNzc1afV29S9D4+LiPmI8+9piNjY3afS0wnnn8jDqdMgYGjlN96Usv2M0bgzad+UC90z7m5DPWdMCso3cfoImXgMf+QIP1CCZAMohtCihAY7ee3fulzLJdePttrQpvF2iTLltZc0vbSzHyad8s57KuX19f71+Fr9TV3W04rAuaCfT3H3VVnJgYdweXvGHZrllJ3he++KzN6PTMoCTtkBzexx//nF2/ftOml97V4RU5w6PnrLUtb22HtUnxaSRNuBWFqCiNnvYhSeNsCEtX2+6Eb21GCVuWhF3YW8J+EcAAGFVrlLfPl0KUcWpxOea0ioHdOn78hKslvtjAwEnOXtnw8F2to23b0+ef8fDNmzdcbfv7jwVVXbqgMwytlhn+nDW2JpLG1mCyl7gXIPDySZK2F2hBJSVhUSUF3tKSAHvrlwQYhpWVC9bEWJLG5ejq6nLRZumHdbM2jaBI2bwm6Y9/7qwGjEUBNeyj56OPnbHbt265pJ09e9Y6O7vcBZlc+rG2thps6d452cmUdR/T8OnGV90O/8HIUSoCGKVrFw0GoEBEkRDhGVQy2C9AK7VhrDRHWm9LD6nkoZdi5LO8aZuGWPbhXtIAwDGCHjmwGS0eYs8OHz7ie5nYM9yQM1K/yYkJXzODDl9taGjIbdpTTz0t0Dpt6NagTWR+pA5ps2XkGdverLAjAzodpDW0fC7pcHjtBE2d+CRJo58RCDabXSWxYYlKMoO5IJXc04Y1NX92GxYBpnFOwCBl7BihmoDX0tLqUyZckJMnT/kBlXHNOdkHOH3qtHaY7tudO3fsxMCA5p5HbGhwUCp5w86de9L9t1tDt21i8YKtbQvo6WdsfrzRuo5tWV2jZhxZoRX+BzbEQ8QvAOJPzwsAKvghmmD0sV1RJd3oM0q6Skqqd9TqEvaLAwZXiDYifEBnEzg6AGgsHnL8CdXE1uFezM3Na79yTDviB6z/aL+Wg0a0wHjHTp8+7RP2W1LP69evue/G/PP2nbs2Of8zm1t7z/LLj9nEzS6rb85ZWw8jgTZ6Zdv2BKQA5i5gVSbS8y6Mkm7DpJLRhrmE/RJUErC4aHxbbga+GXYLW8Z9WMvUDNmzszN+FOrYseM2PT1lY5IuRk1UEtDu3LltJwdOae3/qIevXr0iW9htz33xOTm/kzY+fVXL269ZdlNnNQbP2PJ8lbUf3g7SlqhoZESshCtgpXBIiUARj+GgkkEdcSuwYRl97I9RyV/MhkXeIoesrjZqu43zF0gZYLG2z7xyWm5EveachzV1YkbApi8bJYA2ev++pky3fYXj4Uce8dVaQKNjX/7K31Y9WRsZvW1jC29YZn3I1mcestFrbOWl7GBX1nRISNIiLhgYlFYALUR5xv8KEw00SBg2zG/x+okq2dT8cYB566GBfT4ZNQEN1dQxBJ9CUdQHAdkyQGNXvFvSNa3tuNH7ox7u7et3x/bWrSE5wy329NNP+0zhxvXrUuFxe/755zVH7XP6ibmLNpb5gRYtczZ7+yEbG2zQIqRZS1sAjhlRcoigwLXw0RVgDOEQZz9iE6BQSWnINjZYRh8/bM9Rsqn54EsU5WKlgS/mczC1yvkv0sIZMXN1ozG8eS6kKMQBNlzEGdkYDQ8dOui2CzcCVe3s6rRFObWoJLvkgDYl0FBJ9gROnjypVY4puRlDvoX33HPP+UzglkbMq1ev+tLRl55/QZ17oAXLuza+8Kbhfqxlamzixgm7P1intnVsrzVrNTq4x8nQ/IcOvewEjTMVPkqKX4BzwDD6F976qFGyKGEBLDrOFDWcO+Br8RUAgp1s/3o8dO0GyxM9PeVM4EUjacwtF3WsgMMqbdoRX1hYdJVkFMXG4fmPjNzT5nCtb5QAMKMnavvUk5/3owb3pbJXrlzxCf2zzz6rUfYh+XUZm5gesvvzrzpwSwspAddrdy83Wma2UutrOavTj2K0I6gPL8YK35XOBHkrqmSQMox+Ro5rsGF7GP3GpqKEIVkuXUnPqYw7XoSjdJG2mz7S8QbMDc0xkVC23dY0cjJlYmsOR5ZNlKmpCa3WNrihZxP4vlZfUY1zWjfjAkRUFL/sqac+LwnY8KWhy5cvyW2psedfeEGqfiR8gNlBAfeajS2+avMLUzZ1t8XuXOyw4StVNj+t09z66JVVunXyXcIu7ZANE4h+IslVMrgW7rhqLvnWW2/5AOCMlDzKSlUypnPwl/3FCJ7HhUAh7r+cKMYBpfRCUrl4b2ysu2vR4jOBNVfJ2rpaP4C3JJuGSrILdUp+Gj80YII+OzNrGP729g5fiMQ/Y8QFNJa9cYZxPW5q6+7AgYP23HNfUnqfra9u2szsPRubv2Aj838hH+7H+rXHnI3dqrJbH7TY4Pu1NnxNu1yjlbainfetDY7Ns76HKm7Jh9Sd3ZLznXE/bC8bljrce6ogqHQSUDC6SBMd4mppbnEDuKzdIUS5UccwqYyjT4DCdhvDsx9AU5xftWEbonRSJ04tdBMTk24bsF+oJO4EIyinfQbkViBVzDUrKirtsTNnfGHy0qWfezoOL5N05qTQsPSNpHJ2gz3Phx562CWUhUtWQhYzs7KBOu9V2WiNtX3WWveoHah73JprTltDTbdMQIvuCh3f0vl7nYJIl3MAWiq5Mmr/7S//vibk7FnsEoaeIyd3AAZAUUKiRH3quOrYXWkBNNkplq9RPU74ABTrZKza4o6w2Mgoe12jI9LZ03PYgePY1OVLl3we2qqFx7Nnz2kQ6ZbTe1u27bKX54Mw2X/kEQEjyaPO27eHVP+w1HZWo6B+qMsHLa+1msoWq6lqs9rKTqupaLfqiharLG+yirI6286t2eX7/1HrczqphISUXKm9AIv5nwWwCG6so/RNfUgDqxkYdIDBxejVNty0FhMnJifcueUcRotAGdQ0CTqmWUgPGyxIJCrKVIyRFcniRwmUvX7tuk/ykXYk+ujRYw4g5oBRm7pYBGBRM5NZUPtrro7YsTDMCRz/r18Z6xxIvOCbfvndc2RAe8+pGhL5QrxhhostMxrHIFMT0xkkgxVWCjc16fCv4qzvK2rsdrPez/BMfoV2xfklBXU4J3oyaAAY6siUiU1g2u3r63cji7Sh2h0d7ersgEvUkAw/B/lo/2FJT4PW327fDvsCSCF1nTp9Oqljy89yoLKsjmAW6urqXZKRViSaXXoO1eBC8NHgH/BoF6Mf+GVgKHN3iA9WoxFeB3DWJGED88KoBSXiRA5Ic/5LafrKsmWyRUye1X9rknQwucbmEOd4OQ3ANICwI84vcjGgxPG9+HrYs9IrfpxDWtLGmKM6DBw4t6glLgQfCZt17NgJBwq1YmZAZ+g0AAH0sJaJWJQEeDrGJP64pl+o5Lr4Yt46pnJ8HEChbewjM46GhiY/RMMeAy5NOJFULl7CbxFo64EEgNGeAWl1bW0h1XN44I6w6adDgAQQVBokgne4kJiQThzxjHQ749Dt56IuJubsNjEjYAbAF2fNH0lgmYiOIsGoF7tNOMp3795x9WVpG/fk+IkBP1vL/sGw8gCGAQn3hbU1pl7sNZRrKrC2tiI/bt5XULCJ/HoNV4WPzofF9djr4mNyS+KGU92HT7wjAPTL+0AMVuw50iE8YPrPgRMqA20uvhCizgyAC2aI0ygXogx99NlojPpKAYeOOPXj9ePUzspdWJX00l53d4/2Ouu1bjbuIEDf3t5pfX193hYSx4wBKcAu9vb2+0wCjWB1d3x8VFK64IDDL8ex2HPgxgtAojjHxrl8+gFofDDC8M5n52hquT4SB3DAJJUqe0cSduLPFPrd2BnUhykKXwk7gcQwjCPeHF8ifuzYMV9dhTHiSAQdnZcaMQxj+7ALiDH5LFuj5jBFPAAaTscABAwiEdgoymF7AIKDLgBHGNViMg/4HR2dvihJWYz4pAw+tgigUXP44SNQL1OxmZkpV3tMCTxwId2oICfCa+RXcPKI8qSzTwFigA8OSLnbtwfbf5bq6jnxR+rEdyJgsTLeEMc4+TBeiCNhurkAgHykjGu3RAFSaf1OtOtBPvUAGnNYjnli36gLEFhb48wZK7UxnQ8DOEgLKjahPKQKUOg8IzBqe0B00MAfp4woz82SOkADCH1lUweJi7zCN1LGPgT1pcpSL0slj/1TdfFliEoJ6U8pAB8V90pVcciPc84Qpz7yCxdaXxItpJcEKMOBY1+9VSeQNjqFWnEE4aCMOYMMe5r8TAdbxu+ZGAhQN9rDmZ2dnfY3ksHFAIJxR2rZtGEbkD1VJMp5pP/8c1MiRp3PMJ8mH/spiftOqrv7+Nclg/8TcBju6dOK0Ifxfm2TgT7TFa6+vn5nnukMlfB1UTtGOS4m1swZwygaTlTjonBDD4PsFkVJ3S2JXoketM2vfRmV4WlNPwRDgug8Iy+SxSiIhM/L7iFVGG86hcuARCJd0AI2ozwTeviiDuyUmhA9hlw/ZhAdwBEmLXr32GB45Sc1lNFvkf4eP7adFqheAZU4yoW4YkokXXRJOMTpHHlu3FUBohtpoY/5MS0kxHYggD7GPbfkobV25fEh2PLCqHdqJwpfDOmZ0E9ycHQBFPBQOw35UuM5VzWkEtcANUSiMPL92sILg5M2PQQaNhkwATCqJKq8tUX/gmkBOOwZfyIHl0UrRVOpzt4TpzUHeF/c6jR10lNnnQ7FgshnEldQmu0Sg1QiOVy8+WUuyMY06othaKg+ISe674t6kAI6zw9cOdHNMjKnIMnDH0OiyEdK8LcYILBTSDejN51HLaEFSG5WPAqGXrYy8Ar/gTX4Fdfehv7O0Eaqws6mtIbetL6ZuqSuHCGTXmF0YYTpBGVAF3D4ElRKw0FUw6DAsSdG16hqiDf03Fy7R8WPUkUn/siHGJfYMcSjprgc1I/5YNMF3qgXEHAhcKrhExpsHjSodtHvKo7SlKNf8R0/Mhj4rXY1GIxsb6Yecyw7e459X4Evk8khk7Naj2IhjVUCrvPnvyDGluyyJrlUxjIL6jI0NOiNPKZzE5xAHB0d9fhRuR0L8wtusKFHZfDEg5uR9q+7pfOx+D3KTi4C/kn1jokxHmn8e3on6BxSwnoa0sfHBRTUjJmGuuLpSBQuCwMJAGKjMCOMikzjsKnR/+KDAzBl4QAzA//UL2x+cOXST7/inHV09X9HIvtHEVHXV5WKIwyN4pOw5g0N+VQe/SrEmniUMBqIjdPVvSQsSl8Rik8fghcuJNrVTMAQpm3UFfCifYIWkMmH33jDK1KL60A+x1HjB4t4JG38sx+9+ZcvO2Dd3UcHsvnUe/p+9WRGRoINK9okOgni8cZvQUQK8ZJ86imlj/VC+8u4Is8Awget1kfmpz4shAIgEujbaHojXeGDhj+slOBOV3Tt5o+PklrZyD44tzw7NljI7eg6+p9V4B/EhuksbgXijapxDZw46aPR6Oh9F1c8/mWNYkxRAIIjAaxkMJLRMMM7zmFYzdDhYflBGGy2smButyR6I7/gw2VOCAACPLlEaVoDeKyeEEeSyEcg6Kc7rG6nErvmlXgXfBDRUfv/cvPGxW/AGr/28StXlv43qWyWv81wILH9TsyXiF+AYRn18kuVlpVVqHG8/JBEHqMRNgLRhjHiMb9UukJa0bUINfx1PZH6UJfbKn2g1fyqCw88BN7KvC/85QOOyjuvzq/K+iJrqECAzrW2tP/byFlBwkho6+z7tvyOPy5KWVjHojIuwIsN0nqYbAcGQryostDvVmnqDR2JzYJ0DFPiV3kFKSy2uDsuzsSs+viPZqfvF/5YUSIuodjqyuJ7dfWNXSI8p+56gQBQGHbpLHHEmjdXjIcaiAcjn2R7PAJepEECotzH1F/9Gx6LNzwV78Bz/k9mpkZeKuVsB2BktDQ3vJ7Nlg3IxX0YtUEqmKOhjnEBjuVi5nZMSbhOaY+QnwayYwwDLLVQDttFAr8xQk2xhzDFCijxuLDIB4Ce9n4dLtwJXa9UlD34lhzgsLyRMOY5u5ns6emp2c5WfFfp36QjLOfyjvaMv4JCmPUyNIpf6hKP62W73QwAceMqA0sBbEgAKKgkIP/agCVmxNWfVJZt/2MNdiwl77j2BCxSYNNE8K8VP0QH4xXDUS2J02lHT88QL606ABPL/zq+vS95m9F88Q+mJ4YLNms3rx9SyVIC2bSf1Ta3/p9UPlcrME6o0qoIUnxDH8JFgErzQn3FvNL6/6bD8Jnwviyb+t9z5WXfmBm/++rH8bXvnhzs6j+ZzuV+W7Lyouz1aVkc/t5F9W5wgiAWpfHjGv/l5wHIzlbgT0qnbbHUlKTpurJfzz1If2929u6+/vDtrup2Vv5RsZaWo03pmlxnKmcd+iu77fK1emSdOvQ3HbrkgR1VOYGZb9Zbx0BM+8q/0gu7I0D0p5UFijp4R+ftxuUYTcrNGc2nyqYq0za5vp6eWFi4E7b2PwV7/x8BQQJhTmrThQAAAABJRU5ErkJggg==" alt="">wdrop<span>Windows 交互原型</span></div>
+      <button class="quiet" id="reset">重置示例</button>
+    </header>
+    <div class="heading">
+      <div>
+        <h1>唤出底部栏后，文字会输入到哪里？</h1>
+        <p id="intro"></p>
+      </div>
+      <div class="tools">
+        <button id="simulate">模拟拼音 huiyi</button>
+        <button class="primary" id="toggle">收起底部栏 <kbd>F2</kbd></button>
+      </div>
+    </div>
+
+    <div class="monitors">
+      <section aria-label="模拟接收窗口">
+        <div class="caption"><strong>主屏 · 接收窗口</strong><span>点击正文调整插入点</span></div>
+        <div class="screen">
+          <div class="window">
+            <div class="titlebar" aria-label="切换接收窗口或文档">
+              <button data-doc="0"><i class="paper"></i>周五安排</button>
+              <button data-doc="1"><i class="paper"></i>草稿</button>
+              <button data-doc="2"><i class="web"></i>浏览器</button>
+            </div>
+            <div class="writing">
+              <textarea id="editor" spellcheck="false" aria-label="模拟接收窗口的正文"></textarea>
+              <div id="marker" aria-hidden="true" hidden></div>
+            </div>
+            <div class="foot"><span id="document-name"></span><span id="caret"></span></div>
+          </div>
+        </div>
+      </section>
+      <section aria-label="模拟指针所在屏幕">
+        <div class="caption"><strong>副屏 · 指针所在屏幕</strong><span id="destination"></span></div>
+        <div class="screen right" id="monitor">
+          <button id="launch">唤出底部栏　F2</button>
+          <div id="sheet" hidden>
+            <div class="row">
+              <div class="sheet-name"><img src="data:image/png;base64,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" alt=""><h2>剪贴板</h2></div>
+              <button class="close" id="close" aria-label="关闭底部栏">×</button>
+            </div>
+            <input id="search" type="text" aria-label="搜索剪贴板" autocomplete="off" spellcheck="false" placeholder="搜索剪贴板">
+            <div id="candidates" hidden>
+              <span>模拟候选</span>
+              <button id="commit">1　会议</button>
+              <span>空格或回车选词 · Esc 取消</span>
+            </div>
+            <div id="choices" role="group" aria-label="可粘贴的内容"></div>
+            <p id="empty" hidden>没有匹配内容。按 Esc 清空搜索。</p>
+            <div id="preview" hidden><b id="preview-target"></b><p id="preview-text"></p></div>
+            <div class="row actions">
+              <span id="help"></span>
+              <button id="send">粘贴</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="status" aria-label="交互状态">
+      <dl>
+        <div><dt>键盘焦点</dt><dd id="focus"></dd></div>
+        <div><dt>记录的接收目标</dt><dd id="origin"></dd></div>
+        <div><dt>输入法</dt><dd id="ime"></dd></div>
+        <div><dt>选中卡片</dt><dd id="selected"></dd></div>
+        <div><dt>模拟粘贴</dt><dd id="count"></dd></div>
+      </dl>
+      <p role="status" id="notice"></p>
+    </section>
+    <div class="walk">
+      <span>从头体验</span>
+      <button data-demo="insert">替换选区</button>
+      <button data-demo="ime">选词与取消</button>
+      <button data-demo="switch">切换文档</button>
+    </div>
+    <p class="scope">两个窗口和粘贴动作都在本页模拟。刷新后清空示例改动。</p>
+  </main>
+  <nav class="switcher" aria-label="切换焦点方案">
+    <button id="previous" class="arrow" aria-label="上一个方案">‹</button>
+    <button data-mode="A" aria-label="A 直接搜索">A<span>　直接搜索</span></button>
+    <button data-mode="B" aria-label="B 保留焦点">B<span>　保留焦点</span></button>
+    <button data-mode="C" aria-label="C 预览确认">C<span>　预览确认</span></button>
+    <button id="next" class="arrow" aria-label="下一个方案">›</button>
+  </nav>
+  <script>
+    const variants = {
+      A: 'A · 直接搜索。打字筛选卡片，按 Enter 把选中内容插回原处。',
+      B: 'B · 保留焦点。直接打字会修改正文，点击搜索框才开始搜索。',
+      C: 'C · 预览确认。先搜索，按 Enter 核对内容和目标，再按一次粘贴。'
+    };
+    const cards = [
+      { title: '会议纪要', source: '记事本', text: '会议纪要已同步到项目看板。' },
+      { title: '项目日程', source: '日历', text: '周五下午三点开会。' },
+      { title: '会议地点', source: '邮件', text: '会议地点改在二楼。' }
+    ];
+    const examples = [
+      { name: '记事本 · 周五安排', text: '周五安排\n上午整理材料。下午和团队复盘。\n请记得带上提纲。', start: 12, end: 12 },
+      { name: '记事本 · 草稿', text: '草稿\n这里是另一份文档。', start: 3, end: 3 },
+      { name: '浏览器 · 留言', text: '给同事留言\n收到，谢谢。', start: 6, end: 6 }
+    ];
+
+    // 每次唤出只认这次的文档、正文和选区。离开目标即丢弃整个会话。
+    function openSession(mode, target, query) {
+      return {
+        mode, target: { ...target }, query, selected: matches(query)[0],
+        searching: mode !== 'B', preview: false, simulated: false
+      };
+    }
+
+    function matches(query) {
+      const needle = query.trim().toLowerCase();
+      return cards.filter(card => [card.title, card.text, card.source].join(' ').toLowerCase().includes(needle));
+    }
+
+    function insertion(session, target) {
+      const saved = session.target;
+      if (saved.name !== target.name || saved.text !== target.text ||
+          saved.start !== target.start || saved.end !== target.end) return null;
+      if (!session.searching || session.simulated || !matches(session.query).includes(session.selected)) return null;
+      if (session.mode === 'C' && !session.preview) return null;
+      const value = session.selected.text;
+      const text = saved.text.slice(0, saved.start) + value + saved.text.slice(saved.end);
+      const end = saved.start + value.length;
+      return { ...saved, text, start: end, end };
+    }
+
+    const byId = id => document.getElementById(id);
+    const editor = byId('editor');
+    const search = byId('search');
+    const sheet = byId('sheet');
+    const choices = byId('choices');
+    const marker = byId('marker');
+    const send = byId('send');
+    const modes = Object.keys(variants);
+    const requested = new URLSearchParams(location.search).get('variant');
+    let mode = modes.includes(requested) ? requested : 'A';
+    let documents, current, session;
+    let lastQuery = '';
+    let pastes = 0;
+    let composing = null;
+
+    function showNotice(message, warning = false) {
+      byId('notice').textContent = message;
+      byId('notice').classList.toggle('warning', warning);
+    }
+
+    function readTarget() {
+      return {
+        name: documents[current].name, text: editor.value,
+        start: editor.selectionStart, end: editor.selectionEnd
+      };
+    }
+
+    function showDocument() {
+      const target = documents[current];
+      editor.value = target.text;
+      editor.setSelectionRange(target.start, target.end);
+      byId('document-name').textContent = target.name;
+      for (const tab of document.querySelectorAll('[data-doc]')) {
+        tab.setAttribute('aria-pressed', Number(tab.dataset.doc) === current);
+      }
+    }
+
+    function showPosition() {
+      const { text, start, end } = readTarget();
+      const lines = text.slice(0, start).split('\n');
+      const column = Array.from(lines.at(-1)).length + 1;
+      byId('caret').textContent = start === end
+        ? '第 ' + lines.length + ' 行，第 ' + column + ' 列'
+        : '已选 ' + Array.from(text.slice(start, end)).length + ' 个字符';
+      marker.hidden = !session?.searching || document.activeElement === editor;
+      if (marker.hidden) return;
+      const style = getComputedStyle(editor);
+      for (const property of ['font', 'lineHeight', 'padding', 'letterSpacing', 'wordBreak']) {
+        marker.style[property] = style[property];
+      }
+      marker.style.width = editor.clientWidth + 'px';
+      const mark = document.createElement(start === end ? 'i' : 'mark');
+      mark.textContent = text.slice(start, end);
+      marker.replaceChildren(text.slice(0, start), mark, text.slice(end), '\n');
+      marker.scrollTop = editor.scrollTop;
+    }
+
+    function showState() {
+      showPosition();
+      const active = document.activeElement;
+      let focus = '页面控制';
+      if (active === editor) focus = current === 2 ? '浏览器正文' : '记事本正文';
+      if (active === search) focus = '底部栏搜索框';
+      if (active === send) focus = session?.preview ? '确认粘贴' : '粘贴按钮';
+      if (choices.contains(active)) focus = '底部栏卡片';
+      byId('focus').textContent = focus;
+      byId('origin').textContent = session?.target.name ?? '已结束';
+      byId('destination').textContent = session ? '返回 ' + session.target.name : '底部栏已收起';
+      byId('ime').textContent = session?.simulated ? '模拟组词' : composing ? '正在组词' : '空闲';
+      byId('selected').textContent = session?.searching ? session.selected?.title ?? '无匹配' : '—';
+      byId('count').textContent = pastes + ' 次';
+    }
+
+    function render() {
+      byId('monitor').dataset.mode = mode;
+      byId('intro').textContent = variants[mode];
+      byId('toggle').firstChild.textContent = session ? '收起底部栏 ' : '唤出底部栏 ';
+      byId('launch').hidden = Boolean(session);
+      sheet.hidden = !session;
+      for (const button of document.querySelectorAll('button[data-mode]')) {
+        button.setAttribute('aria-pressed', button.dataset.mode === mode);
+      }
+      if (!session) return showState();
+      const { searching, selected, simulated, preview, query, target } = session;
+      search.placeholder = searching ? '搜索剪贴板' : '点击这里开始搜索';
+      if (!composing && search.value !== (simulated ? 'huiyi' : query)) {
+        search.value = simulated ? 'huiyi' : query;
+      }
+      search.readOnly = simulated;
+      byId('candidates').hidden = !simulated;
+      choices.hidden = !searching;
+      const visible = matches(query);
+      for (const [index, button] of Array.from(choices.children).entries()) {
+        button.hidden = !visible.includes(cards[index]);
+        button.disabled = simulated || Boolean(composing);
+        button.setAttribute('aria-pressed', cards[index] === selected);
+      }
+      byId('empty').hidden = !searching || Boolean(selected) || simulated;
+      byId('preview').hidden = mode !== 'C' || !selected || simulated;
+      byId('preview-target').textContent = (preview ? '请确认发送至 ' : '预览 · ') + target.name;
+      byId('preview-text').textContent = selected?.text ?? '';
+      send.hidden = !searching || simulated;
+      send.disabled = !selected || Boolean(composing);
+      send.textContent = mode === 'C' ? (preview ? '确认粘贴' : '核对目标') : '粘贴 ↵';
+      let help = '↑ ↓ 选卡　Ctrl+F 搜索　Esc 返回';
+      if (!searching) help = '键盘仍在正文，点击搜索框接管输入';
+      if (simulated || composing) help = '选词期间暂停粘贴';
+      if (preview) help = 'Enter 确认　Esc 返回列表';
+      byId('help').textContent = help;
+      showState();
+    }
+
+    function focus(element) {
+      element.focus({ preventScroll: true });
+      showState();
+    }
+
+    function openSheet() {
+      session = openSession(mode, readTarget(), lastQuery);
+      render();
+      focus(session.searching ? search : editor);
+      if (session.searching) search.select();
+      showNotice(session.searching ? '原插入点已标出。输入“会议”筛选，或点击“模拟拼音”。' : '试着打字，文字会留在正文。点击右侧搜索框可切换输入位置。');
+    }
+
+    function dismiss(message, warning = false, restoreFocus = true) {
+      lastQuery = session.query;
+      session = null;
+      composing = null;
+      render();
+      if (restoreFocus) focus(editor);
+      showNotice(message, warning);
+    }
+
+    function toggle() {
+      if (session) dismiss('已收起底部栏，可以继续编辑原文。');
+      else openSheet();
+    }
+
+    function switchDocument(index) {
+      if (index === current) return focus(editor);
+      const previous = readTarget();
+      documents[current] = previous;
+      if (session) dismiss('已切换文档或窗口，旧请求已取消。按 F2 重新选择接收目标。', true, false);
+      else showNotice('已打开' + documents[index].name + '。按 F2 唤出底部栏。');
+      current = index;
+      showDocument();
+      focus(editor);
+    }
+
+    function reset(scenario) {
+      session = null;
+      composing = null;
+      lastQuery = '';
+      pastes = 0;
+      documents = examples.map(item => ({ ...item }));
+      current = 0;
+      const start = documents[0].text.indexOf('下午');
+      documents[0].start = start;
+      documents[0].end = scenario === 'insert' ? start + '下午和团队复盘。'.length : start;
+      showDocument();
+      openSheet();
+      if (scenario === 'ime') simulate();
+      if (scenario === 'insert') showNotice('已选中“下午和团队复盘。”。选择卡片粘贴，观察是否只替换这段文字。');
+      if (scenario === 'switch') {
+        beginSearch();
+        if (mode === 'C') submit();
+        showNotice('点“草稿”或“浏览器”，再切回“周五安排”。旧请求应取消，粘贴次数保持为零。');
+      }
+    }
+
+    function switchMode(next) {
+      if (next === mode) return focus(session?.searching ? search : editor);
+      const url = new URL(location.href);
+      url.searchParams.set('variant', next);
+      try { history.replaceState(null, '', url); }
+      catch { location.search = url.search; return; }
+      mode = next;
+      if (session) dismiss('', false, false);
+      openSheet();
+    }
+
+    function cycle(step) {
+      switchMode(modes[(modes.indexOf(mode) + step + modes.length) % modes.length]);
+    }
+
+    function beginSearch() {
+      if (!session) openSheet();
+      if (!session.searching) {
+        session.searching = true;
+        session.target = readTarget();
+        render();
+        showNotice('焦点已移到搜索框，接收位置以刚才的正文选区为准。');
+      }
+      focus(search);
+    }
+
+    function changeQuery(query) {
+      session.query = query;
+      session.selected = matches(query)[0];
+      session.preview = false;
+      render();
+    }
+
+    function selectCard(card) {
+      if (!session?.searching || composing || session.simulated) return;
+      session.selected = card;
+      session.preview = false;
+      render();
+      focus(search);
+      showNotice('已选“' + card.title + '”。' + (mode === 'C' ? '按 Enter 核对目标。' : '按 Enter 粘贴到' + session.target.name + '。'));
+    }
+
+    function move(step) {
+      const visible = matches(session.query);
+      if (visible.length === 0) return;
+      const index = visible.indexOf(session.selected);
+      selectCard(visible[(index + step + visible.length) % visible.length]);
+    }
+
+    function submit() {
+      if (!session?.searching || composing || session.simulated) return;
+      if (!session.selected) return showNotice('没有匹配的卡片，已保留原文。', true);
+      if (mode === 'C' && !session.preview) {
+        session.preview = true;
+        render();
+        focus(send);
+        showNotice('请核对目标和预览。再次按 Enter 确认，按 Esc 返回。');
+        return;
+      }
+      const result = insertion(session, readTarget());
+      if (!result) return dismiss('目标或原选区已变，已取消粘贴。按 F2 重新选择。', true);
+      documents[current] = result;
+      const title = session.selected.title;
+      showDocument();
+      pastes += 1;
+      dismiss('已把“' + title + '”插入' + result.name + '，光标位于新文字末尾。');
+    }
+
+    function simulate() {
+      if (composing) return;
+      beginSearch();
+      session.simulated = true;
+      session.preview = false;
+      render();
+      focus(search);
+      showNotice('模拟组词中。按空格或回车选“会议”，按 Esc 取消组词。');
+    }
+
+    function finishSimulation(commit) {
+      if (!session?.simulated) return;
+      session.simulated = false;
+      if (commit) changeQuery('会议');
+      else render();
+      focus(search);
+      showNotice(commit ? '“会议”已上屏。用 ↑ ↓ 选择匹配项，按 Enter 继续。' : '已取消组词，恢复上一次搜索。');
+    }
+
+    function escape() {
+      if (session.simulated) return finishSimulation(false);
+      if (session.preview) {
+        session.preview = false;
+        render();
+        focus(search);
+        showNotice('已返回卡片列表。');
+      } else if (session.searching && session.query) {
+        changeQuery('');
+        focus(search);
+        showNotice('已清空搜索，按 Esc 收起底部栏。');
+      } else {
+        dismiss('已回到原文，保留插入点与选区。');
+      }
+    }
+    for (const card of cards) {
+      const button = document.createElement('button');
+      button.className = 'card';
+      for (const [tag, value] of [['small', card.source], ['strong', card.title], ['span', card.text]]) {
+        const field = document.createElement(tag);
+        field.textContent = value;
+        button.append(field);
+      }
+      button.addEventListener('click', () => selectCard(card));
+      button.addEventListener('dblclick', () => {
+        if (session?.selected === card) submit();
+      });
+      choices.append(button);
+    }
+    for (const tab of document.querySelectorAll('button[data-doc]')) {
+      tab.addEventListener('click', () => switchDocument(Number(tab.dataset.doc)));
+    }
+    for (const button of document.querySelectorAll('button[data-mode]')) {
+      button.addEventListener('click', () => switchMode(button.dataset.mode));
+    }
+    for (const demo of document.querySelectorAll('button[data-demo]')) {
+      demo.addEventListener('click', () => reset(demo.dataset.demo));
+    }
+    byId('previous').addEventListener('click', () => cycle(-1));
+    byId('next').addEventListener('click', () => cycle(1));
+    byId('reset').addEventListener('click', () => reset());
+    byId('toggle').addEventListener('click', toggle);
+    byId('launch').addEventListener('click', openSheet);
+    byId('close').addEventListener('click', () => dismiss('已收起底部栏，返回正文。'));
+    byId('simulate').addEventListener('click', simulate);
+    byId('commit').addEventListener('click', () => finishSimulation(true));
+    send.addEventListener('click', submit);
+
+    editor.addEventListener('focus', () => {
+      if (session?.searching) dismiss('已回到正文，旧请求已取消。', false, false);
+    });
+    editor.addEventListener('input', () => {
+      if (session && !session.searching) {
+        session.target = readTarget();
+        showNotice('文字已输入正文。点击搜索框后再输入关键词。');
+      }
+      showPosition();
+    });
+    editor.addEventListener('scroll', showPosition);
+    document.addEventListener('selectionchange', showPosition);
+    window.addEventListener('resize', showPosition);
+    document.addEventListener('focusin', showState);
+    window.addEventListener('blur', () => {
+      if (session) dismiss('页面已失去焦点，旧请求已取消。按 F2 重新唤出。', true, false);
+    });
+    search.addEventListener('focus', () => {
+      if (session && !session.searching) beginSearch();
+    });
+    search.addEventListener('input', event => {
+      if (!session || session.simulated || composing || event.isComposing) return;
+      changeQuery(search.value);
+      showNotice(session.selected ? '按 ↑ ↓ 选择匹配的卡片，按 Enter 继续。' : '没有匹配内容，粘贴已暂停。');
+    });
+
+    // 系统输入法的中间文本只留在输入控件里，等组合完成后再筛选。
+    document.addEventListener('compositionstart', event => {
+      if (event.target !== editor && event.target !== search) return;
+      composing = event.target;
+      if (session) session.preview = false;
+      render();
+      showNotice('正在组词，选词键由输入法处理。');
+    });
+    document.addEventListener('compositionend', event => {
+      if (composing !== event.target) return;
+      composing = null;
+      if (session && event.target === search) changeQuery(search.value);
+      else render();
+      showNotice('组词已结束，可以继续输入。');
+    });
+
+    document.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229 || composing) return;
+      const key = event.key;
+      if (event.repeat && ['Enter', 'Escape', 'F2'].includes(key)) {
+        event.preventDefault();
+        return;
+      }
+      if (key === 'F2') {
+        event.preventDefault();
+        toggle();
+        return;
+      }
+      if (!event.target.matches('input, textarea, [contenteditable]') &&
+          (key === 'ArrowLeft' || key === 'ArrowRight')) {
+        event.preventDefault();
+        cycle(key === 'ArrowLeft' ? -1 : 1);
+        return;
+      }
+      if (!session) return;
+      if (session.simulated && event.target === search) {
+        if (key === 'Tab') return;
+        event.preventDefault();
+        if (key === 'Escape') finishSimulation(false);
+        if (['Enter', ' ', '1'].includes(key)) finishSimulation(true);
+        return;
+      }
+      if (key === 'Escape') {
+        event.preventDefault();
+        escape();
+        return;
+      }
+      if (!session.searching || !sheet.contains(event.target)) return;
+      if (event.ctrlKey && key.toLowerCase() === 'f') {
+        event.preventDefault();
+        session.preview = false;
+        render();
+        focus(search);
+        search.select();
+        showNotice('已选中搜索词，输入可替换。');
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (key === 'ArrowDown' || key === 'ArrowUp') {
+        event.preventDefault();
+        move(key === 'ArrowDown' ? 1 : -1);
+      } else if (key === 'Enter' && (event.target === search || event.target === send)) {
+        event.preventDefault();
+        submit();
+      }
+    });
+
+    reset();
+  </script>
+</body>
+</html>
