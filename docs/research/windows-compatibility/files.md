@@ -42,6 +42,14 @@ Rust 可解码 Swift 剪贴板待处理清单 v1，文件引用仍是 Mac 路径
 
 Swift 的剪切中断标记保存原路径，恢复时尝试写回，断盘时尝试按原名送入废纸篓。`/Volumes/…` 无法标明 Windows 目标卷，保留名及大小写规则也可能引发冲突，旧记录无法直接安全重放。 `Packages/wdropkit/Sources/Storage/ContentStore.swift:191-196` `Packages/wdropkit/Sources/Storage/ContentStore.swift:477-505` [Windows 路径规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
 
+## 已确认的移植规则
+
+2026-12-16 用户确认沿用 Rust/macOS 与 Swift 已有语义。普通文件不按修饰键时，拖到暂存保存引用，拖到库保存副本；Option 表示副本，Command 表示剪切入库，Option+Command 表示引用。剪切到暂存仍进入库，集合投放也进入库。没有拖拽修饰键的入口使用目标默认方式。Windows 上的实际按键映射和入口行为待实测。
+
+承诺文件等没有稳定原件的虚拟附件始终保存副本。批量剪切失败或取消时整批回滚，恢复已移动的原件并撤销堆及集合登记。只有文件内容核验、原件处置和条目登记均成功后才确认剪切完成。不能安全完成或回滚时保留原件并逐项报告位置，不自动改成副本。删除引用或清除暂存记录只移除 wdrop 记录，不改外部原件。剪切入库保留原路径，恢复原件需要用户明确触发。
+
+以上为基于现有 Rust/macOS、Swift 源码及用户决策确定的移植要求，不代表 Windows 已实现或实测。依据见 rust-app/crates/wdrop-platform-macos/src/status/drop_mode.rs、rust-app/crates/wdrop-persistence/src/files.rs、rust-app/crates/wdrop-persistence/src/lifecycle/moves.rs、wdrop/Sheet/DropModel.swift、wdrop/Sheet/SheetController+Drop.swift、Packages/wdropkit/Sources/Storage/ContentStore.swift、[行为对照表](behavior.md) 和 [决策票](https://github.com/DaYePython/wdrop/issues/22)。
+
 ## 待实机验证
 
 - 分别拖入多个本地文件和邮件附件，中途取消，核对原件和已收内容。

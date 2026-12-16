@@ -14,13 +14,13 @@ Windows 可用一段文本承载合并结果，`CF_HDROP` 可列多个已有文�
 
 ## 来源排除与敏感内容
 
-清空剪贴板时系统分配所有权。`GetClipboardOwner` 可能返回空，有值时可查该窗口所属进程。中间程序转写后只能追到转写窗口。当前前台窗口和自报来源也无法证明原始出处。若严格执行来源排除，可在来源缺失或冲突时跳过正文，代价是漏记。[数据可信度](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboarddata) [所有者](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardowner) [窗口进程](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid) [前台窗口](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow)
+清空剪贴板时系统分配所有权。`GetClipboardOwner` 可能返回空，有值时可查该窗口所属进程。中间程序转写后只能追到转写窗口。当前前台窗口和自报来源也无法证明原始出处。Rust/macOS 将剪贴板变化与应用切换观察关联，必要时回退当前前台应用；仍无法获得可靠标识时照常记录，来源字段留空。Windows 沿用可用的来源关联与前台回退，最终未知时仍保留记录并标注来源未知。[Rust 来源归属](../../../rust-app/crates/wdrop-platform-macos/src/clipboard/observation.rs) [Rust 来源记录](../../../rust-app/crates/wdrop-platform-macos/src/clipboard.rs) [数据可信度](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboarddata) [所有者](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardowner) [窗口进程](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid) [前台窗口](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow)
 
 Swift 读取正文前，按前台应用和来源标记排除指定应用，跳过自身、隐藏及临时内容，默认跳过自动生成内容。`Packages/wdropkit/Sources/Capture/ClipboardRecorder.swift:212` `Packages/wdropkit/Sources/Capture/ClipboardSnapshot.swift:65`
 
 对收录的文本、富文本和链接再做敏感检测，命中后默认遮盖、排除自动分类并按设置清理。`Packages/wdropkit/Sources/Capture/ClipboardEntry.swift:91` `wdrop/Sheet/ItemCard.swift:134` `Packages/wdropkit/Sources/Core/ClassificationRecords.swift:24` `Packages/wdropkit/Sources/Core/ClipboardHistory.swift:128`
 
-Windows 的 `ExcludeClipboardContentFromMonitorProcessing` 携带任意数据即可同时排除系统历史和跨设备同步。`CanIncludeInClipboardHistory` 与 `CanUploadToCloudClipboard` 的 DWORD 值为 0 时分别只禁历史、只禁同步，1 表示请求启用对应项。其他应用仍可读取当前内容。缺少标记无法证明内容安全。wdrop 可在读取正文前跳过明确排除历史的内容，单独禁云时的收录策略待定。[历史与云标记](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats) [共享访问](https://learn.microsoft.com/en-us/windows/win32/dataxchg/about-the-clipboard)
+Windows 的 `ExcludeClipboardContentFromMonitorProcessing` 携带任意数据即可同时排除系统历史和跨设备同步。`CanIncludeInClipboardHistory` 与 `CanUploadToCloudClipboard` 的 DWORD 值为 0 时分别只禁历史、只禁同步，1 表示请求启用对应项。其他应用仍可读取当前内容。缺少标记无法证明内容安全。兼容决策已定，明确禁止 Windows 历史或监控处理时，wdrop 在读取正文前跳过；仅禁止云同步时，允许本地 History，但不向 wdrop 外部分类、链接等网络服务发送内容。[兼容决策](https://github.com/DaYePython/wdrop/issues/20) [历史与云标记](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats) [共享访问](https://learn.microsoft.com/en-us/windows/win32/dataxchg/about-the-clipboard)
 
 ## 跨窗口粘贴能确认到哪一步
 
