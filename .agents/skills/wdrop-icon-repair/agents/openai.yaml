@@ -1,0 +1,4 @@
+interface:
+  display_name: "wdrop 图标修复"
+  short_description: "对照 Swift 原版修复 wdrop 的 GPUI 图标，实测字形和状态变化"
+  default_prompt: "使用 $wdrop-icon-repair 对照 Swift 原版修复指定的界面图标，并用同倍率截图验证尺寸和对齐。"

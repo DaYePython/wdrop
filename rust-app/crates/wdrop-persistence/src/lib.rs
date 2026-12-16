@@ -1,5 +1,6 @@
 mod collections;
 mod content;
+mod drag;
 mod export;
 mod extraction;
 mod files;
@@ -17,6 +18,7 @@ mod usage;
 mod writer;
 
 pub use collections::CollectionSummary;
+pub use drag::{DragExport, DragFinish};
 pub use export::ClipboardExport;
 pub use library::LibraryUndo;
 pub use lifecycle::{FileLifecycle, FileMoveRecovery, FileOperationGuard, FileProgress};

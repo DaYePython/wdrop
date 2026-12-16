@@ -1,6 +1,6 @@
 use super::{
     ManagementWindow,
-    settings::{button, row, section, switch},
+    settings::{button, icon_button, row, section, switch},
 };
 use bridge::{Activity, Bridge, Client, Preview, Scope, Session, Setup, Status};
 use gpui::{AnyElement, App, Context, ElementId, div, prelude::*, px};
@@ -348,35 +348,37 @@ fn choice_row(
     ];
     let selected = options.iter().position(|(hours, _)| *hours == value);
     let labels = options.map(|(_, label)| manager.t(label));
-    let control = button(
-        "agent-hours",
-        format!("{}   ⌄", labels[selected.unwrap_or(1)]),
-        dark,
-    )
-    .when(
-        !manager.agent.enabled || !manager.agent.helper_available,
-        |el| el.opacity(0.45).cursor_default(),
-    )
-    .on_click(cx.listener(move |m, _, window, cx| {
-        if m.agent.enabled && m.agent.helper_available {
-            m.show_picker(
-                labels.to_vec(),
-                selected,
-                window,
-                cx,
-                move |m, index, cx| {
-                    if !m.agent.enabled || !m.agent.helper_available {
-                        return;
-                    }
-                    let hours = options[index].0;
-                    Mac::set_preference_integer(CLIPBOARD_HOURS, hours);
-                    m.agent.clipboard_hours = hours;
-                    m.agent.send(json!({"action":"apply"}), cx);
-                    cx.notify();
-                },
-            );
-        }
-    }));
+    let control = button("agent-hours", labels[selected.unwrap_or(1)].clone(), dark)
+        .gap(px(6.))
+        .child(crate::tinted_symbol(
+            "chevron.down",
+            crate::primary_text_color(dark),
+            9.,
+        ))
+        .when(
+            !manager.agent.enabled || !manager.agent.helper_available,
+            |el| el.opacity(0.45).cursor_default(),
+        )
+        .on_click(cx.listener(move |m, _, window, cx| {
+            if m.agent.enabled && m.agent.helper_available {
+                m.show_picker(
+                    labels.to_vec(),
+                    selected,
+                    window,
+                    cx,
+                    move |m, index, cx| {
+                        if !m.agent.enabled || !m.agent.helper_available {
+                            return;
+                        }
+                        let hours = options[index].0;
+                        Mac::set_preference_integer(CLIPBOARD_HOURS, hours);
+                        m.agent.clipboard_hours = hours;
+                        m.agent.send(json!({"action":"apply"}), cx);
+                        cx.notify();
+                    },
+                );
+            }
+        }));
     row(&manager.t(title), None, control, dark)
 }
 
@@ -407,7 +409,9 @@ fn exclusions(
             .detach();
         },
     ));
-    let expand = |id: &'static str, open: bool| button(id, if open { "⌃" } else { "⌄" }, dark);
+    let expand = |id: &'static str, open: bool| {
+        icon_button(id, if open { "chevron.up" } else { "chevron.down" }, dark)
+    };
     let show_apps =
         expand("toggle-apps", manager.agent.show_apps).on_click(cx.listener(|m, _, _, cx| {
             m.agent.show_apps = !m.agent.show_apps;

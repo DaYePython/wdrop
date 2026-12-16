@@ -1,6 +1,7 @@
 use super::actions::{StorageAction, TextTransform};
 use super::{
-    SheetWindow, card_border_color, card_fill_color, secondary_text_color, tab_track_color,
+    SheetWindow, SymbolWeight, card_border_color, card_fill_color, control_symbol,
+    secondary_text_color, tab_track_color,
 };
 use crate::sheet_state::{Choice, Period, Scope};
 use gpui::{
@@ -404,7 +405,7 @@ impl SheetWindow {
         }
         if single && !item.is_file && matches!(item.kind.as_str(), "text" | "link" | "richText") {
             entries.push(Entry::command(
-                format!("{}  ›", self.t("Transform Text")),
+                self.t("Transform Text"),
                 Submenu(Menu::Transforms),
             ));
         }
@@ -417,7 +418,7 @@ impl SheetWindow {
             }
             if self.expanded.is_none() {
                 entries.push(Entry::command(
-                    format!("{}  ›", self.t("Add to Collection")),
+                    self.t("Add to Collection"),
                     Submenu(Menu::Collections),
                 ));
                 if let Scope::Collection(id) = self.browse.scope {
@@ -437,13 +438,10 @@ impl SheetWindow {
                 }
                 entries.push(Entry::command(self.t("Rename"), Edit(true)));
                 if item.is_file {
-                    entries.push(Entry::command(
-                        format!("{}  ›", self.t("Storage")),
-                        Submenu(Menu::Storage),
-                    ));
+                    entries.push(Entry::command(self.t("Storage"), Submenu(Menu::Storage)));
                 }
                 entries.push(Entry::command(
-                    format!("{}  ›", self.t("Category")),
+                    self.t("Category"),
                     Submenu(Menu::Categories),
                 ));
                 if !item.is_file {
@@ -551,7 +549,7 @@ impl SheetWindow {
             .iter()
             .map(|entry| match &entry.choice {
                 Some(Command::Submenu(menu)) => MenuEntry::Submenu(
-                    entry.title.trim_end_matches("  ›").to_owned(),
+                    entry.title.clone(),
                     self.native_card_entries(&self.card_entries(*menu)),
                 ),
                 Some(command) => {
@@ -713,6 +711,11 @@ impl SheetWindow {
                 continue;
             }
             let active = selected.is_some();
+            let tint = if active {
+                rgb(0x0a84ff)
+            } else {
+                secondary_text_color(dark)
+            };
             let title = selected.unwrap_or_else(|| self.t(key).to_owned());
             controls = controls.child(
                 div()
@@ -726,11 +729,10 @@ impl SheetWindow {
                     .gap(px(3.))
                     .h(px(26.))
                     .text_size(px(12.5))
-                    .text_color(secondary_text_color(dark))
+                    .text_color(tint)
                     .cursor_pointer()
                     .when(active, |el| {
                         el.bg(rgba(0x0a84ff24))
-                            .text_color(rgb(0x0a84ff))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .when(!active, |el| el.hover(|s| s.bg(tab_track_color(dark))))
@@ -738,7 +740,7 @@ impl SheetWindow {
                         this.toggle_menu(menu, event, window, cx)
                     }))
                     .child(div().max_w(px(120.)).truncate().child(title))
-                    .child(div().text_size(px(10.)).child("⌄")),
+                    .child(control_symbol("chevron.down", 8, SymbolWeight::Bold)),
             );
         }
         controls
@@ -793,6 +795,12 @@ impl SheetWindow {
                         .text_color(secondary_text_color(dark))
                         .child(entry.title.clone());
                 };
+                let submenu = matches!(choice, Command::Submenu(_));
+                let tint = if popup.cursor == Some(index) {
+                    rgb(0xffffff)
+                } else {
+                    super::primary_text_color(dark)
+                };
                 row.cursor_pointer()
                     .when(popup.cursor == Some(index), |el| {
                         el.bg(rgb(0x007aff)).text_color(rgb(0xffffff))
@@ -802,8 +810,13 @@ impl SheetWindow {
                         cx.stop_propagation();
                         this.invoke(choice.clone(), window, cx);
                     }))
-                    .child(div().w(px(13.)).child(if entry.checked { "✓" } else { "" }))
+                    .child(div().w(px(13.)).when(entry.checked, |el| {
+                        el.child(super::tinted_symbol("checkmark", tint, 12.))
+                    }))
                     .child(div().flex_1().truncate().child(entry.title.clone()))
+                    .when(submenu, |el| {
+                        el.child(super::tinted_symbol("chevron.right", tint, 9.))
+                    })
                     .when_some(entry.count, |el, count| el.child(count.to_string()))
             }));
         Some(

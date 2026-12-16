@@ -73,7 +73,9 @@ For a mixed selection, wdrop joins text in selection order and skips images and 
 
 If you switch apps or copy something else while wdrop loads your selection, wdrop cancels the request. It checks the foreground app and clipboard again after the Sheet closes. Reopening the Sheet cancels a pending paste.
 
-Automatic paste requires Accessibility access. Under secure input or without permission, wdrop copies the content and briefly shows **Copied. Press ⌘V to paste.** in the menu bar.
+Automatic paste requires Accessibility access. With secure input active, the Sheet asks for confirmation before pasting. Without Accessibility access, wdrop copies the content and briefly shows **Copied. Press ⌘V to paste.** in the menu bar.
+
+Drag a card to another app to export it. Dragging a selected card includes the ordered selection. References supply the original URL. Copies and moved files use the outbox. **Settings → Sheet** controls dismissal after delivery. **Settings → Shelf & Library** controls removal from Shelf. Reopen the Sheet and press ⌘Z to undo a Shelf removal.
 
 ## Run the checks
 
@@ -105,7 +107,21 @@ The full Sheet check sends AppKit events to the test app and invokes its text in
 
 The bundle test requires Python 3. It opens the Sheet via a directory argument and via `WDROP_DATA_DIRECTORY`, then opens management and settings. Each launch checks read-only database access and verifies that the pending files and database contents stay intact.
 
-The native checks do not send `⌘V` to another app. Physical keyboard input, interactive IME candidate selection, and the receiving app's paste behavior still need manual checks.
+Run the following optional checks individually. The APFS test mounts and ejects a temporary image. The login test registers and unregisters a uniquely named test app. The bridge test uses the installed Swift helper with an isolated socket and a temporary application support directory.
+
+```sh
+cargo test --locked -p wdrop-persistence --test mounted_volume -- --ignored
+Scripts/test-rust-login-item.sh
+Scripts/test-agent-bridge.sh /Applications/wdrop.app/Contents/MacOS/wdrop-mcp
+```
+
+The following checks use an unlocked desktop and Accessibility permission. The paste test posts ⌘V to a disposable receiver that reads a private pasteboard. The drag tests move the pointer between fixture windows. The receiver checks the original selection, caret, rejected drops, Shelf removal and undo. The secure-input and permission changes are simulated.
+
+```sh
+WDROP_PASTE_NATIVE=1 WDROP_TEST_DRAG_OUT=1 Scripts/test-rust-paste.sh
+swiftc -swift-version 6 Scripts/RegressionTests/RustFilePromise.swift -o .build/rust/PromiseProvider
+cargo run --locked -p wdrop-ui --features native-smoke --example native_drop -- .build/rust/PromiseProvider
+```
 
 To exercise the management window and settings pages against temporary data and isolated preferences, run both appearance cases:
 
@@ -115,3 +131,18 @@ cargo run --locked -p wdrop-ui --features native-smoke --example native_manageme
 ```
 
 The example exercises management navigation, filters, selection, Recently Deleted actions, all ten settings routes, selected preference changes, the history-clear confirmation, and reopening at the last settings page. It writes screenshots to the supplied directory. It does not compare every control with a Swift screenshot or exercise a real Agent client. See the [migration checklist](RUST_MIGRATION_ACCEPTANCE.md) for the remaining visual and platform checks.
+
+## Compare app windows offline
+
+Use an unlocked desktop for capture and Python 3 with Pillow for comparison. The example uses a temporary store. Run each appearance and language combination separately.
+
+```sh
+cargo run --locked -p wdrop-ui --features native-smoke --example native_visual -- .build/rust/visual/rust-zh-Hans-Dark Dark -AppleLanguages '(zh-Hans)'
+python3 Scripts/rust-visual/test_compare.py
+python3 Scripts/compare-rust-visual.py /path/to/references .build/rust/visual .build/rust/diff --variant zh-Hans-Dark
+python3 Scripts/compare-rust-visual.py /path/to/references .build/rust/visual .build/rust/diff-compact --variant zh-Hans-Dark --compact
+```
+
+Use `swift-zh-Hans-Dark/screens/general.png` and `rust-zh-Hans-Dark/general.png` for the normal size. Both paths have a `compact/` subdirectory for settings at 975 × 480 pt. The Rust fixture also captures its 760 × 480 minimum. The first argument can be a Swift reference manifest. The default compares 25 screens across English and Simplified Chinese in Light and Dark appearances. Use `--screen OnboardingDisk --screen OnboardingGranted` for the additional first-run steps.
+
+Each output directory contains `report.json` and maximum-channel difference images. Exit 2 indicates missing or invalid input. Exit 0 indicates completed measurement. With `--exact`, differences and unmatched areas return 1.

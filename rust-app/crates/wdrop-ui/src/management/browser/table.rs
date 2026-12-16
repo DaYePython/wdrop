@@ -4,7 +4,18 @@ use QuerySortField::{Category, Date, Kind, Size as ByteSize, Source, Title};
 use unicode_segmentation::UnicodeSegmentation;
 
 const FIELDS: [QuerySortField; 6] = [Title, Kind, Category, Source, ByteSize, Date];
-pub(super) const MIN_WIDTH: f32 = 514.;
+pub(super) const MIN_WIDTH: f32 = 530.;
+
+pub(super) fn row_background(index: usize, dark: bool) -> Div {
+    div()
+        .h(px(ROW))
+        .flex_shrink_0()
+        .w_full()
+        .rounded(px(6.))
+        .when(index % 2 == 1, |el| {
+            el.bg(rgba(if dark { 0xffffff0a } else { 0x0000000d }))
+        })
+}
 
 // The pinned heading and each virtual row must use identical column constraints.
 fn cell(field: QuerySortField) -> Div {
@@ -34,7 +45,7 @@ impl ManagementWindow {
             .w_full()
             .flex_shrink_0()
             .flex()
-            .px(px(6.))
+            .px(px(14.))
             .border_b_1()
             .border_color(card_border_color(dark))
             .text_size(px(11.5))
@@ -117,18 +128,11 @@ impl ManagementWindow {
             0x717176
         };
         let kind = self.t(&format!("kind.single.{}", item.kind));
-        let mut row = div()
-            .h(px(ROW))
-            .flex_shrink_0()
-            .w_full()
+        let mut row = row_background(index, dark)
             .px(px(6.))
             .flex()
             .items_center()
-            .rounded(px(5.))
             .text_size(px(12.))
-            .when(index % 2 == 1, |el| {
-                el.bg(rgba(if dark { 0xffffff0a } else { 0x00000008 }))
-            })
             .when(selected, |el| {
                 el.bg(rgb(if dark { 0x235aaf } else { 0x0065cf }))
                     .text_color(rgb(0xffffff))

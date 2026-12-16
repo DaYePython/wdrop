@@ -23,6 +23,7 @@ impl PreferenceKey {
     pub const RECENTLY_DELETED_DAYS: &str = "storage.recentlyDeletedDays";
     pub const HAS_EXPLAINED_CUT: &str = "storage.hasExplainedCut";
     pub const HAS_FINISHED_ONBOARDING: &str = "onboarding.hasFinished";
+    pub const RESUME_ONBOARDING_AT_TIPS: &str = "onboarding.resumeAtTips";
     pub const SHEET_HIDES_AFTER_DRAG: &str = "sheet.hidesAfterDrag";
     pub const SHEET_HIDES_AFTER_SHAKE_DROP: &str = "sheet.hidesAfterShakeDrop";
     pub const SHEET_DEFAULT_TAB: &str = "sheet.defaultTab";

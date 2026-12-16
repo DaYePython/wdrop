@@ -1,5 +1,6 @@
 use super::*;
-use objc2_foundation::{NSDate, NSProcessInfo};
+use objc2_foundation::NSDate;
+use wdrop_platform_macos::GuidedPermission::{self, Accessibility, FullDiskAccess};
 
 impl Form<'_, '_> {
     pub(super) fn privacy(&self) -> Vec<AnyElement> {
@@ -26,14 +27,13 @@ impl Form<'_, '_> {
     }
 
     fn permissions(&self) -> AnyElement {
-        let title = if NSProcessInfo::processInfo()
-            .operatingSystemVersion()
-            .majorVersion
-            >= 27
-        {
-            "Device Control and Data Access"
-        } else {
-            "Accessibility"
+        let open_settings = |id: &'static str, permission| {
+            self.action(
+                button(id, self.t("Open System Settings"), self.dark),
+                self.manager.can_write(),
+                move |manager, _, cx| manager.permission_settings(permission, cx),
+            )
+            .into_any_element()
         };
         let trusted = Mac::accessibility_is_trusted();
         let control = if trusted {
@@ -53,35 +53,29 @@ impl Form<'_, '_> {
                 .child(self.t("Allowed"))
                 .into_any_element()
         } else {
-            self.action(
-                button(
-                    "open-accessibility",
-                    self.t("Open System Settings"),
-                    self.dark,
-                ),
-                self.manager.can_write(),
-                |manager, _, cx| manager.accessibility_settings(cx),
-            )
-            .into_any_element()
+            open_settings("open-accessibility", Accessibility)
         };
         let permission = self.labeled(
             "accessibility",
-            title,
-            Some(&self.t(
-                "Lets wdrop paste into the app you're using when you press Return in the Sheet.",
-            )),
+            Accessibility.title(),
+            Some(&self.t(if trusted {
+                "Lets wdrop paste into the app you're using when you press Return in the Sheet."
+            } else {
+                "Turn this on to paste with Return. Otherwise, press Return to copy and ⌘V to paste."
+            })),
             control,
         );
-        let help = if trusted {
-            None
-        } else {
-            self.footer("Without it, pressing Return copies the item, and you press ⌘V to paste.")
-        };
+        let disk = self.labeled(
+            "externaldrive",
+            FullDiskAccess.title(),
+            Some(&self.t(GuidedPermission::DISK_DESCRIPTION)),
+            open_settings("open-full-disk-access", FullDiskAccess),
+        );
         group(
             &self.t("Permissions"),
-            vec![permission],
+            vec![permission, disk],
             None,
-            help,
+            None,
             self.dark,
         )
     }

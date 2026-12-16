@@ -4,8 +4,14 @@ use objc2::{
     rc::{Retained, autoreleasepool},
     runtime::AnyObject,
 };
-use objc2_app_kit::{NSApplication, NSDragOperation, NSPasteboard, NSView};
-use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
+use objc2_app_kit::{
+    NSApplication, NSBackingStoreType, NSDragOperation, NSEventMask, NSPanel, NSPasteboard, NSView,
+    NSWindowStyleMask,
+};
+use objc2_foundation::{
+    NSArray, NSDate, NSDefaultRunLoopMode, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL,
+    ns_string,
+};
 use std::{
     cell::Cell,
     sync::{
@@ -204,6 +210,89 @@ fn main() {
             assert!(op.is_empty());
             let _: () = msg_send![&provider, pinToLibrary: &*board, userData: data, error: &mut error as *mut _];
             assert!(!error.is_null() && received.is_empty());
+        }
+        if let Some(executable) = std::env::args_os().nth(1) {
+            app.finishLaunching();
+            let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+                NSPanel::alloc(mtm),
+                NSRect::new(NSPoint::new(60., 140.), frame.size),
+                NSWindowStyleMask::Titled,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            panel.setTitle(ns_string!("wdrop Shelf drop fixture"));
+            panel.setHidesOnDeactivate(false);
+            panel.setContentView(Some(&parent));
+            panel.orderFrontRegardless();
+            let shakes = std::rc::Rc::new(Cell::new(0));
+            let observed = shakes.clone();
+            status.watch_shakes(move |hover| {
+                if hover.is_some_and(|hover| hover.promised == 2) {
+                    observed.set(observed.get() + 1);
+                }
+            });
+            let stop = store.path().join("stop");
+            let mut source = std::process::Command::new(executable)
+                .arg(std::process::id().to_string())
+                .arg(&stop)
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+            let pump = || {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "file promise timed out"
+                );
+                // SAFETY: NSDefaultRunLoopMode is a constant owned by Foundation.
+                if let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                    NSEventMask::all(),
+                    Some(&NSDate::dateWithTimeIntervalSinceNow(0.02)),
+                    unsafe { NSDefaultRunLoopMode },
+                    true,
+                ) {
+                    app.sendEvent(&event);
+                }
+            };
+            while received.is_empty() {
+                assert!(source.try_wait().unwrap().is_none());
+                pump();
+            }
+            let item = received.try_recv().unwrap();
+            assert_eq!((item.zone, item.mode), (Zone::Shelf, StorageMode::Copy));
+            let (delivery, staging) = item.pending.expect("two file promises");
+            while delivery.is_empty() {
+                pump();
+            }
+            let files = delivery.try_recv().unwrap();
+            assert!(!files.incomplete);
+            assert_eq!(files.paths.len(), 2);
+            std::fs::write(&stop, b"done").unwrap();
+            assert!(source.wait().unwrap().success());
+            panel.orderOut(None);
+            assert_eq!(shakes.get(), 1, "global drag-shake detection");
+            let (row, _) = writer
+                .file_lifecycle()
+                .import_drop(
+                    &files.paths,
+                    &[],
+                    (item.zone, item.mode, None),
+                    (
+                        item.copy.source_app.as_deref(),
+                        item.copy.source_app_name.as_deref(),
+                    ),
+                    1048576,
+                )
+                .unwrap();
+            drop(staging);
+            let saved = reader.file_paths(row).unwrap();
+            let contents: Vec<_> = saved
+                .iter()
+                .map(|path| std::fs::read_to_string(path).unwrap())
+                .collect();
+            assert_eq!(contents, ["first.txt", "second.txt"]);
+            println!(
+                "PASS external AppKit provider, ordered promised attachments and owned Shelf bytes"
+            );
         }
         let cancel = Arc::new(AtomicBool::new(false));
         status.set_import_cancel(Some(cancel.clone()));

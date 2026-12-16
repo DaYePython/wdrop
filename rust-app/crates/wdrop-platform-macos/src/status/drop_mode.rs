@@ -2,6 +2,7 @@ mod monitor;
 mod promises;
 mod sheet;
 use promises::PromiseBatch;
+pub use promises::PromiseDelivery;
 #[test]
 fn shake_only_once_after_drag_board_changes() {
     let mut shake = DragShake::default();
@@ -229,7 +230,7 @@ pub struct IncomingDrop {
     pub mode: StorageMode,
     pub collection: Option<[u8; 16]>,
     pub pending: Option<(
-        async_channel::Receiver<Vec<PathBuf>>,
+        async_channel::Receiver<PromiseDelivery>,
         std::sync::Arc<tempfile::TempDir>,
     )>,
     pub from_sheet: bool,
@@ -467,6 +468,7 @@ impl StatusItem {
         unsafe {
             NSApplication::sharedApplication(mtm).setServicesProvider(Some(&target));
         }
+        objc2_app_kit::NSUpdateDynamicServices();
         if let Some(window) = self.status_window() {
             window.setDelegate(Some(ProtocolObject::from_ref(&*target)));
             window.registerForDraggedTypes(&types());
@@ -498,8 +500,8 @@ impl StatusItem {
 fn promise_batch_orders_providers_rejects_escapes_and_owns_staging_until_release() {
     let batch = PromiseBatch::new(&[1, 2]).unwrap();
     let root = batch.directory.path().to_owned();
-    let first = root.join("0/from-mail.txt");
-    let second = root.join("1/from-mail.txt");
+    let first = root.join("from-mail.txt");
+    let second = root.join("from-mail 2.txt");
     std::fs::write(&first, b"one").unwrap();
     std::fs::write(&second, b"two").unwrap();
     let foreign = tempfile::NamedTempFile::new().unwrap();
@@ -507,11 +509,34 @@ fn promise_batch_orders_providers_rejects_escapes_and_owns_staging_until_release
     batch.deliver(1, Some(foreign.path().to_owned()));
     assert!(batch.finished.try_recv().is_err());
     batch.deliver(0, Some(first.clone()));
-    assert_eq!(batch.finished.try_recv().unwrap(), [first, second]);
+    let delivery = batch.finished.try_recv().unwrap();
+    assert!(delivery.incomplete);
+    assert_eq!(
+        delivery.paths,
+        [
+            first.canonicalize().unwrap(),
+            second.canonicalize().unwrap()
+        ]
+    );
     assert!(root.exists());
     drop(batch);
     assert!(!root.exists());
     assert!(foreign.path().exists());
+}
+
+#[test]
+fn promised_attachments_report_provider_errors_and_duplicate_paths_once() {
+    let batch = PromiseBatch::new(&[3]).unwrap();
+    let file = batch.directory.path().join("note.txt");
+    std::fs::write(&file, b"keep").unwrap();
+    batch.deliver(0, Some(file.clone()));
+    batch.deliver(0, Some(file.clone()));
+    batch.deliver(0, None);
+    let delivery = batch.finished.try_recv().unwrap();
+    assert!(delivery.incomplete);
+    assert_eq!(delivery.paths, [file.canonicalize().unwrap()]);
+    batch.deliver(0, None);
+    assert!(batch.finished.try_recv().is_err());
 }
 
 impl DropState {

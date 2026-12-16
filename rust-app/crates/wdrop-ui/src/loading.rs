@@ -2,7 +2,7 @@ use super::*;
 use chrono::Local;
 use std::path::Path;
 use std::time::Duration;
-use wdrop_persistence::{DatabaseReader, PersistenceError};
+use wdrop_persistence::{DatabaseReader, PersistenceError, QueryScope};
 
 pub(super) fn reader(path: &Path) -> Result<DatabaseReader, PersistenceError> {
     let reader = DatabaseReader::open(path)?;
@@ -27,7 +27,40 @@ fn missing_files(
         .collect()
 }
 
+pub(super) fn header_colors(
+    db: &DatabaseReader,
+    scope: &QueryScope,
+    rows: &[ItemSummary],
+    colors: &HashMap<uuid::Uuid, String>,
+) -> Result<HashMap<i64, gpui::Rgba>, PersistenceError> {
+    if colors.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let tint = |id: &uuid::Uuid| {
+        colors
+            .get(id)
+            .map(|name| gpui::rgb(management::folder_color(name)))
+    };
+    match scope {
+        QueryScope::Collection(id) => Ok(rows
+            .iter()
+            .filter_map(|row| Some((row.row_id, tint(id)?)))
+            .collect()),
+        QueryScope::Zone(Zone::Library) | QueryScope::RecentlyDeleted => Ok(db
+            .display_collections(rows)?
+            .into_iter()
+            .filter_map(|(row, id)| Some((row, tint(&id)?)))
+            .collect()),
+        _ => Ok(HashMap::new()),
+    }
+}
+
 impl SheetWindow {
+    pub(super) fn header_color(&self, row: i64) -> Option<gpui::Rgba> {
+        let parent = self.expanded.as_ref().map_or(row, |(id, _)| *id);
+        self.header_colors.get(&parent).copied()
+    }
+
     pub(super) fn cancel_queries(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.row_task = None;
@@ -79,7 +112,17 @@ impl SheetWindow {
             if let Some((_, members)) = &stack {
                 missing.extend(missing_files(&db, members));
             }
-            Ok::<_, PersistenceError>((rows, stack, missing))
+            let colors = if matches!(
+                request.scope,
+                QueryScope::Zone(Zone::Library)
+                    | QueryScope::Collection(_)
+                    | QueryScope::RecentlyDeleted
+            ) {
+                header_colors(&db, &request.scope, &rows, &db.collection_colors()?)?
+            } else {
+                HashMap::new()
+            };
+            Ok::<_, PersistenceError>((rows, stack, missing, colors))
         });
         self.row_task = Some(cx.spawn(async move |weak, cx| {
             let result = read.await;
@@ -92,7 +135,8 @@ impl SheetWindow {
                 sheet.previews.clear();
                 sheet.media.clear();
                 match result {
-                    Ok((rows, stack, missing)) => {
+                    Ok((rows, stack, missing, colors)) => {
+                        sheet.header_colors = colors;
                         sheet.missing_files = missing;
                         let still_expanded = sheet.expanded.as_ref().map(|(id, _)| *id) == stack_id;
                         if !preserve_selection {
@@ -124,6 +168,7 @@ impl SheetWindow {
                     Err(error) => {
                         sheet.error = Some(error.to_string());
                         sheet.rows.clear();
+                        sheet.header_colors.clear();
                         sheet.expanded = None;
                         sheet.selection.reset(0);
                     }
@@ -176,6 +221,14 @@ impl SheetWindow {
         }));
     }
 
+    pub(super) fn can_preview(&self, index: usize, item: &ItemSummary) -> bool {
+        !cards::is_masked(
+            item,
+            self.selection.ordered.contains(&index),
+            self.hovered == Some(item.row_id),
+        )
+    }
+
     pub(super) fn load_media(&mut self, visible: std::ops::Range<usize>, cx: &mut Context<Self>) {
         if self.media_task.is_some() || self.loading {
             return;
@@ -185,7 +238,7 @@ impl SheetWindow {
                 let item = self.items().get(i)?;
                 (card_media::needed(item)
                     && !self.media.contains_key(&item.row_id)
-                    && (!item.is_sensitive || self.hovered == Some(item.row_id)))
+                    && self.can_preview(i, item))
                 .then(|| item.clone())
             })
             .collect::<Vec<_>>();
@@ -231,7 +284,7 @@ impl SheetWindow {
                     && matches!(item.kind.as_str(), "text" | "richText")
                     && !item.is_file
                     && !self.previews.contains_key(&item.row_id)
-                    && (!item.is_sensitive || self.hovered == Some(item.row_id))
+                    && self.can_preview(index, item)
                     && search.first_range(&item.search_text).is_none()
                 {
                     Some(item.row_id)

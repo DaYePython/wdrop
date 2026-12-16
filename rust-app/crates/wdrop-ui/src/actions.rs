@@ -17,11 +17,14 @@ use wdrop_platform_macos::{PasteOutcome, PasteRequest};
 
 impl SheetWindow {
     pub(super) fn show_notice(&mut self, message: &'static str, cx: &mut Context<Self>) {
-        let text = self.t(message);
+        self.show_notice_text(self.t(message).to_owned(), cx);
+    }
+
+    pub(super) fn show_notice_text(&mut self, text: String, cx: &mut Context<Self>) {
         if let Some(status) = &self.status {
-            status.set_notice((!self.shown).then_some(text));
+            status.set_notice((!self.shown).then_some(&text));
         }
-        self.notice = Some(text.to_owned());
+        self.notice = Some(text);
         self.notice_task = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
             let _ = weak.update(cx, |sheet, cx| {

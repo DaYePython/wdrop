@@ -205,6 +205,19 @@ fn receiver(content: &NSView) -> Option<Retained<SheetDropView>> {
 }
 
 impl PlatformCapabilities {
+    #[cfg(feature = "native-smoke")]
+    pub fn show_fixture_drop(window: &gpui::Window) {
+        Self::begin_shake_drop(
+            window,
+            Hover {
+                files: 1,
+                supported: true,
+                name: Some("Finder".into()),
+                ..Default::default()
+            },
+        );
+    }
+
     pub fn begin_shake_drop(window: &gpui::Window, hover: Hover) {
         let Some(view) = Self::view(window)
             .ok()

@@ -1,21 +1,25 @@
 use super::card_media::CardMedia;
 use super::{
     Mac, card_border_color, card_fill_color, card_header_color, localized, secondary_text_color,
-    sheet_state::CardLayout,
+    sheet_state::CardLayout, tinted_symbol,
 };
 use chrono::{DateTime, NaiveDateTime, Utc};
 use gpui::{
-    BoxShadow, Div, FontWeight, HighlightStyle, ObjectFit, PathBuilder, Rgba, StyledImage,
-    StyledText, canvas, div, hsla, http_client::Url, img, point, prelude::*, px, rgb, rgba,
+    BoxShadow, Div, FontWeight, HighlightStyle, ObjectFit, Rgba, StyledImage, StyledText, div,
+    hsla, http_client::Url, img, point, prelude::*, px, rgb, rgba,
 };
 use std::borrow::Cow;
 use wdrop_domain::{SearchHighlight, SheetCardSize, StorageMode, Zone, category_title};
 use wdrop_persistence::ItemSummary;
 
 const RADIUS: f32 = 14.;
-const HEADER: f32 = 40.;
+pub(super) const HEADER: f32 = 40.;
 const FOOTER: f32 = 30.;
 const REMOTE: &str = "com.apple.is-remote-clipboard";
+
+pub(super) fn is_masked(item: &ItemSummary, selected: bool, hovered: bool) -> bool {
+    item.is_sensitive && !selected && !hovered
+}
 
 pub(super) struct Card<'a> {
     pub item: &'a ItemSummary,
@@ -33,7 +37,7 @@ pub(super) struct Card<'a> {
 }
 
 impl Card<'_> {
-    pub(super) fn render(self) -> Div {
+    pub(super) fn render(self, collection: Option<Rgba>) -> Div {
         let category = self
             .item
             .category
@@ -41,9 +45,12 @@ impl Card<'_> {
             .filter(|_| !self.masked())
             .map(|key| category_title(key, self.chinese));
         self.frame(
-            self.header(None, None),
-            self.body(),
-            self.footer(category, None),
+            self.header(collection, None),
+            self.body(self.hovered),
+            self.footer(
+                category,
+                category.map(|_| tinted_symbol("tag", secondary_text_color(self.dark), 10.)),
+            ),
         )
     }
 
@@ -56,13 +63,14 @@ impl Card<'_> {
         // Selection and hover affect the frame. Only the inspector can reveal a sensitive item.
         let masked = self.item.is_sensitive;
         let content = Self {
-            hovered: self.hovered && !masked,
+            selected: false,
+            hovered: false,
             media: self.media.filter(|_| !masked),
             ..self
         };
         let (header, footer) = if masked {
             (
-                content.header(None, None),
+                content.header(collection, None),
                 div().h(px(FOOTER)).flex_shrink_0(),
             )
         } else {
@@ -71,7 +79,7 @@ impl Card<'_> {
         };
         // GPUI clips children to a rectangle even when the parent has corner radii.
         let header = header.rounded_tl(px(RADIUS)).rounded_tr(px(RADIUS));
-        self.frame(header, content.body(), footer)
+        self.frame(header, content.body(self.hovered), footer)
     }
 
     fn frame(&self, header: Div, preview: Div, footer: Div) -> Div {
@@ -169,7 +177,7 @@ impl Card<'_> {
     }
 
     fn masked(&self) -> bool {
-        self.item.is_sensitive && !self.hovered
+        is_masked(self.item, self.selected, self.hovered)
     }
 
     fn label(&self, key: &'static str) -> &'static str {
@@ -303,19 +311,26 @@ impl Card<'_> {
                     div()
                         .text_size(px(10.5))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(if self.dark { 0x0a84ff } else { 0x007aff }))
+                        .text_color(rgb(if collection.is_some() {
+                            0xffffff
+                        } else if self.dark {
+                            0x0a84ff
+                        } else {
+                            0x007aff
+                        }))
                         .child(format!("⌘{n}")),
                 )
             })
-            .when(item.is_sensitive, |el| el.child(lock(secondary)))
+            .when(item.is_sensitive, |el| {
+                el.child(tinted_symbol("lock.fill", secondary, 11.))
+            })
             .children(expiry)
             .when(item.is_file, |el| {
-                let badge = div()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(secondary);
                 el.child(match item.storage {
-                    StorageMode::Moved => badge
+                    StorageMode::Moved => div()
+                        .flex()
+                        .items_center()
+                        .h(px(16.))
                         .rounded(px(4.))
                         .px(px(4.))
                         .bg(rgba(if collection.is_some() {
@@ -323,14 +338,17 @@ impl Card<'_> {
                         } else {
                             0xff95002e
                         }))
-                        .text_color(rgb(if collection.is_some() {
-                            0xffffff
-                        } else {
-                            0xff9500
-                        }))
-                        .child("✂"),
-                    StorageMode::Copy => badge.child("⧉"),
-                    StorageMode::Reference => badge.child("↱"),
+                        .child(super::symbol(
+                            "scissors",
+                            if collection.is_some() {
+                                0xffffff
+                            } else {
+                                0xff9500
+                            },
+                            11.,
+                        )),
+                    StorageMode::Copy => tinted_symbol("doc.on.doc", secondary, 11.),
+                    StorageMode::Reference => tinted_symbol("arrow.turn.up.right", secondary, 11.),
                 })
             })
     }
@@ -416,7 +434,7 @@ impl Card<'_> {
         }
     }
 
-    fn body(&self) -> Div {
+    fn body(&self, hovered: bool) -> Div {
         let layout = CardLayout::from(self.size);
         let panel = div().flex().flex_col().flex_1().min_h_0().overflow_hidden();
         let secondary = secondary_text_color(self.dark);
@@ -427,7 +445,7 @@ impl Card<'_> {
                 .justify_center()
                 .gap(px(8.))
                 .text_color(secondary)
-                .child(hidden_eye(secondary))
+                .child(tinted_symbol("eye.slash", secondary, 28.))
                 .child(
                     div()
                         .text_size(px(15.))
@@ -441,7 +459,9 @@ impl Card<'_> {
                         .child(self.label("Sensitive content")),
                 );
         }
-        let image = self.media.and_then(|media| media.thumbnail.clone());
+        let image = self
+            .media
+            .and_then(|media| media.preview_image(hovered, false));
         if self.item.is_file {
             let side = match self.size {
                 SheetCardSize::Small => 64.,
@@ -459,10 +479,10 @@ impl Card<'_> {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(image.is_none(), |el| el.child(document(secondary)))
-                        .when_some(image, |el, image| {
-                            el.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                        .when(image.is_none(), |el| {
+                            el.child(tinted_symbol("doc", secondary, 36.))
                         })
+                        .when_some(image, |el, image| el.child(image))
                         .when_some(
                             self.media
                                 .map(|media| media.file_count)
@@ -519,15 +539,11 @@ impl Card<'_> {
             "image" => panel
                 .items_center()
                 .justify_center()
-                .when(image.is_none(), |el| el.child(photo(secondary)))
+                .when(image.is_none(), |el| {
+                    el.child(tinted_symbol("photo", secondary, 32.))
+                })
                 .when_some(image, |el, image| {
-                    el.child(
-                        img(image)
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Contain),
-                    )
+                    el.child(div().absolute().inset_0().size_full().child(image))
                 }),
             "richText"
                 if self.highlight.is_none() && self.media.is_some_and(|m| m.rich.is_some()) =>
@@ -660,115 +676,6 @@ pub(super) fn file_size(bytes: i64, chinese: bool) -> String {
     formatted
 }
 
-fn lock(color: Rgba) -> Div {
-    div()
-        .w(px(9.))
-        .h(px(11.))
-        .flex_shrink_0()
-        .relative()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(1.5))
-                .w(px(6.))
-                .h(px(8.))
-                .rounded_full()
-                .border(px(1.2))
-                .border_color(color),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .w_full()
-                .h(px(6.5))
-                .rounded(px(1.5))
-                .bg(color),
-        )
-}
-
-fn hidden_eye(color: Rgba) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let p = |x, y| bounds.origin + point(px(x), px(y));
-            let mut path = PathBuilder::stroke(px(1.7));
-            path.move_to(p(2., 11.));
-            path.curve_to(p(28., 11.), p(15., -5.));
-            path.curve_to(p(2., 11.), p(15., 27.));
-            path.close();
-            path.move_to(p(11., 11.));
-            path.arc_to(point(px(4.), px(4.)), px(0.), false, true, p(19., 11.));
-            path.arc_to(point(px(4.), px(4.)), px(0.), false, true, p(11., 11.));
-            path.move_to(p(4., 1.));
-            path.line_to(p(26., 21.));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .w(px(30.))
-    .h(px(22.))
-}
-
-fn document(color: Rgba) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let p = |x, y| bounds.origin + point(px(x), px(y));
-            let mut path = PathBuilder::stroke(px(1.8));
-            path.add_polygon(
-                &[p(1., 1.), p(18., 1.), p(27., 10.), p(27., 35.), p(1., 35.)],
-                true,
-            );
-            path.add_polygon(&[p(18., 1.), p(18., 10.), p(27., 10.)], false);
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .w(px(28.))
-    .h(px(36.))
-}
-
-fn photo(color: Rgba) -> Div {
-    div()
-        .relative()
-        .w(px(32.))
-        .h(px(24.))
-        .rounded(px(4.))
-        .border(px(2.))
-        .border_color(color)
-        .overflow_hidden()
-        .child(
-            div()
-                .absolute()
-                .left(px(4.))
-                .top(px(4.))
-                .size(px(5.))
-                .rounded_full()
-                .bg(color),
-        )
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let p = |x, y| bounds.origin + point(px(x), px(y));
-                    let mut path = PathBuilder::stroke(px(2.));
-                    path.add_polygon(
-                        &[p(0., 19.), p(7., 12.), p(11., 16.), p(21., 6.), p(28., 13.)],
-                        false,
-                    );
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, color);
-                    }
-                },
-            )
-            .size_full(),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn sensitive_card_reveals_title_and_metadata_only_on_hover() {
+    fn sensitive_card_reveals_title_and_metadata_on_hover_or_selection() {
         let mut item = note();
         item.is_sensitive = true;
         item.is_renamed = true;
@@ -847,7 +754,11 @@ mod tests {
         assert_eq!(content.metadata(), "22 characters");
         content.hovered = false;
         content.selected = true;
+        assert_eq!(content.header_name().0, "First line");
+        assert_eq!(content.metadata(), "22 characters");
+        content.selected = false;
         assert_eq!(content.header_name().0, "••••••••");
+        assert!(content.metadata().is_empty());
     }
 
     #[test]
@@ -906,7 +817,7 @@ mod tests {
                 div()
                     .flex()
                     .p(px(20.))
-                    .child(content.render().debug_selector(|| "card".into()))
+                    .child(content.render(None).debug_selector(|| "card".into()))
             }
         }
         let mut item = note();
@@ -924,8 +835,8 @@ mod tests {
         ] {
             // GPUI 0.2.2 retains debug selectors across frames, so use a fresh window.
             let (_, cx) = cx.add_window_view(|_, _| Row(item.clone(), choice, true));
-            assert!(cx.debug_bounds("masked-9").is_some());
-            assert!(cx.debug_bounds("text-9").is_none());
+            assert!(cx.debug_bounds("masked-9").is_none());
+            assert!(cx.debug_bounds("text-9").is_some());
             let bounds = cx.debug_bounds("card").unwrap();
             assert_eq!(bounds.size, size(px(width), px(height)));
             assert!(

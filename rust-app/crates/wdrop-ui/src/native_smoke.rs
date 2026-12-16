@@ -20,6 +20,8 @@ use wdrop_platform_macos::{ClipboardMonitor, PasteOutcome, PasteRequest, StatusI
 pub use crate::management::smoke::run as run_management;
 mod interactions;
 mod receiver;
+mod visual;
+pub use visual::run as run_visual;
 
 // GPUI 0.2.2 registers its NSTextInputClient ranges as {NSRange=QQ}.
 // Foundation's binding spells the same struct _NSRange. Keep objc2's ABI checks on.
@@ -57,7 +59,7 @@ pub(crate) fn key(panel: &NSWindow, text: &str, code: u16, cmd: bool) {
 #[allow(deprecated)]
 pub(crate) fn capture(panel: &NSWindow, destination: PathBuf) {
     use objc2_core_graphics::{
-        CGRectNull, CGWindowImageOption, CGWindowListCreateImage, CGWindowListOption,
+        CGImage, CGRectNull, CGWindowImageOption, CGWindowListCreateImage, CGWindowListOption,
     };
     // SAFETY: CGRectNull is an immutable CoreGraphics constant. Restrict the image to our NSPanel.
     let image = CGWindowListCreateImage(
@@ -69,7 +71,24 @@ pub(crate) fn capture(panel: &NSWindow, destination: PathBuf) {
     let Some(image) = image else {
         fail("Panel screenshot unavailable");
     };
+    let frame = panel.frame().size;
+    let scale = panel.backingScaleFactor();
+    let expected = (
+        (frame.width * scale).round() as usize,
+        (frame.height * scale).round() as usize,
+    );
+    let actual = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    if actual != expected {
+        fail(&format!(
+            "Unexpected capture size {actual:?}, expected {expected:?} for {}",
+            destination.display()
+        ));
+    }
     let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+    write_png(&bitmap, destination);
+}
+
+fn write_png(bitmap: &NSBitmapImageRep, destination: PathBuf) {
     // SAFETY: An empty options dictionary uses the default PNG settings.
     let png = unsafe {
         bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
@@ -96,7 +115,7 @@ async fn wait_until(
     false
 }
 
-fn fail(message: &str) -> ! {
+pub(crate) fn fail(message: &str) -> ! {
     // NSApplication terminates inside quit(), before checks after run() would execute.
     eprintln!("Native Sheet check failed: {message}");
     std::process::exit(1)
@@ -656,13 +675,102 @@ async fn test_clipboard(
                 .is_empty(),
         "retry skipped unrelated clipboard changes",
     );
+    if check_focus {
+        test_animated_preview(handle, panel, &board, cx).await;
+    }
     handle
         .update(cx, |sheet, window, cx| sheet.hide(window, cx))
         .unwrap();
     board.clearContents();
 }
 
-async fn test_card_menu(handle: WindowHandle<SheetWindow>, panel: &NSWindow, cx: &mut AsyncApp) {
+async fn test_animated_preview(
+    handle: WindowHandle<SheetWindow>,
+    panel: &NSWindow,
+    board: &NSPasteboard,
+    cx: &mut AsyncApp,
+) {
+    use objc2_app_kit::{NSImageView, NSScrollView};
+    let bytes = card_media::sample_webp();
+    publish(board, &[&[("org.webmproject.webp", &bytes)]]);
+    check(
+        wait_until(&handle, cx, |s| {
+            !s.loading
+                && s.items()
+                    .first()
+                    .is_some_and(|item| item.kind == "image" && s.media.contains_key(&item.row_id))
+        })
+        .await,
+        "animated WebP from the private pasteboard",
+    );
+    handle
+        .update(cx, |s, _, cx| {
+            s.selection.select(0);
+            cx.notify();
+        })
+        .unwrap();
+    key(panel, " ", 49, false);
+    let preview = || {
+        NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
+            .windows()
+            .iter()
+            .filter(|window| window.isVisible() && window.windowNumber() != panel.windowNumber())
+            .find_map(|window| {
+                let scroll = window.contentView()?.downcast::<NSScrollView>().ok()?;
+                let view = scroll.documentView()?.downcast::<NSImageView>().ok()?;
+                Some((window, scroll, view))
+            })
+    };
+    check(
+        wait_until(&handle, cx, |_| preview().is_some()).await,
+        "Space opens the image canvas",
+    );
+    let (window, scroll, view) = preview().unwrap();
+    scroll.setMagnification(1.5);
+    let before = view.image().unwrap();
+    check(
+        wait_until(&handle, cx, |_| {
+            view.image()
+                .is_some_and(|frame| !std::ptr::eq(&*frame, &*before))
+        })
+        .await
+            && scroll.magnification() == 1.5,
+        "frame changes preserve zoom",
+    );
+    window.orderOut(None);
+    Timer::after(Duration::from_millis(250)).await;
+    let paused = view.image().unwrap();
+    Timer::after(Duration::from_millis(350)).await;
+    check(
+        std::ptr::eq(&*paused, &*view.image().unwrap()),
+        "hidden preview stops playback",
+    );
+    window.orderFront(None);
+    check(
+        wait_until(&handle, cx, |_| {
+            view.image()
+                .is_some_and(|frame| !std::ptr::eq(&*frame, &*paused))
+        })
+        .await
+            && scroll.magnification() == 1.5,
+        "visible preview resumes at the same zoom",
+    );
+    key(panel, " ", 49, false);
+    check(
+        wait_until(&handle, cx, |s| {
+            s.quick_look.is_none() && !window.isVisible()
+        })
+        .await,
+        "Space closes the animated preview",
+    );
+}
+
+async fn test_card_menu(
+    handle: WindowHandle<SheetWindow>,
+    panel: &NSWindow,
+    cx: &mut AsyncApp,
+    folder: Option<&std::path::Path>,
+) {
     let writable = handle
         .update(cx, |s, _, _| std::mem::replace(&mut s.writable, true))
         .unwrap();
@@ -684,7 +792,23 @@ async fn test_card_menu(handle: WindowHandle<SheetWindow>, panel: &NSWindow, cx:
             click.x,
             height - f64::from(f32::from(bounds.center().y)),
         ));
-        let measured = Mac::select_next_menu_item(title);
+        let screenshot = folder.map(|dir| {
+            dir.join(if sensitive {
+                "ContextMenu.png"
+            } else {
+                "SensitiveMenu.png"
+            })
+        });
+        let measured = Mac::select_next_menu_item(title, move |window| {
+            if let Some(path) = &screenshot {
+                // AppKit can keep the tracking window out of the Quartz window list.
+                let view = window.contentView().unwrap();
+                let bounds = view.bounds();
+                let bitmap = view.bitmapImageRepForCachingDisplayInRect(bounds).unwrap();
+                view.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
+                write_png(&bitmap, path.clone());
+            }
+        });
         // GPUI maps Control-click to the same right-button event as a physical mouse.
         for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
             let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
@@ -700,6 +824,9 @@ async fn test_card_menu(handle: WindowHandle<SheetWindow>, panel: &NSWindow, cx:
         })
         .await;
         check(applied, label);
+        if sensitive && let Some(folder) = folder {
+            visual::check_hover(handle, panel, cx, folder).await;
+        }
         let actual = measured.try_recv().expect("visible AppKit card menu");
         println!("Card menu bottom left {actual:?}, expected {expected:?}");
         check(
@@ -850,7 +977,7 @@ fn run_checks(
                 if let Some(path) = destination {
                     capture(&panel, path);
                 }
-                test_card_menu(handle, &panel, cx).await;
+                test_card_menu(handle, &panel, cx, None).await;
                 test_input(handle, &panel, cx).await;
                 if let Some(root) = std::env::var_os("WDROP_PASTE_FIXTURE") {
                     receiver::test(handle, &panel, PathBuf::from(root), cx).await;

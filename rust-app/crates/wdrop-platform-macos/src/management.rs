@@ -2,14 +2,15 @@ use crate::{PlatformCapabilities, paste};
 use dispatch2::DispatchQueue;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSModalResponseOK, NSOpenPanel, NSSecureTextField,
-    NSTextField, NSWorkspace,
+    NSAlert, NSAlertFirstButtonReturn, NSImage, NSImageSymbolConfiguration, NSModalResponseOK,
+    NSOpenPanel, NSSecureTextField, NSTextField, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSBundle, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use objc2_uniform_type_identifiers::UTTypeApplicationBundle;
 
 mod onboarding;
+pub use onboarding::{GuideOutcome, GuidedPermission};
 
 #[path = "updates.rs"]
 mod updates;
@@ -19,6 +20,14 @@ pub enum LoginItemStatus {
     Enabled,
     RequiresApproval,
     Disabled,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub enum SymbolWeight {
+    Regular,
+    Medium,
+    Semibold,
+    Bold,
 }
 
 impl LoginItemStatus {
@@ -38,10 +47,10 @@ trait LoginItemControl {
         let result = self.register(enabled);
         // ServiceManagement can report an error even though it registered the item
         // and is now waiting for the user to approve it in System Settings.
-        match self.status() {
-            LoginItemStatus::RequiresApproval => Ok(()),
-            status if status.is_registered() == enabled => Ok(()),
-            _ => result.and(Err("Login item status did not change".into())),
+        if self.status().is_registered() == enabled {
+            Ok(())
+        } else {
+            result.and(Err("Login item status did not change".into()))
         }
     }
 }
@@ -136,8 +145,54 @@ impl PlatformCapabilities {
         .flatten()
     }
 
-    pub fn symbol(name: &str, color: u32) -> Option<Vec<u8>> {
-        use objc2_app_kit::{NSColor, NSImage, NSImageSymbolConfiguration as Config};
+    pub fn install_application_icon() {
+        use objc2::AnyThread;
+        use objc2_app_kit::NSApplication;
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let bundle = NSBundle::mainBundle();
+        let Some(icon) = bundle
+            .URLForResource_withExtension(Some(ns_string!("AppIcon")), Some(ns_string!("icns")))
+            .and_then(|url| NSImage::initWithContentsOfURL(NSImage::alloc(), &url))
+        else {
+            return;
+        };
+        // SAFETY: AppKit receives a valid image on the main thread before the first Dock presentation.
+        unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&icon)) };
+    }
+
+    pub fn control_symbol(
+        name: &str,
+        color: u32,
+        points: f32,
+        weight: SymbolWeight,
+    ) -> Option<Retained<NSImage>> {
+        use objc2_app_kit::{
+            NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
+        };
+        // SAFETY: These AppKit font weights are immutable constants.
+        let weight = unsafe {
+            match weight {
+                SymbolWeight::Regular => NSFontWeightRegular,
+                SymbolWeight::Medium => NSFontWeightMedium,
+                SymbolWeight::Semibold => NSFontWeightSemibold,
+                SymbolWeight::Bold => NSFontWeightBold,
+            }
+        };
+        let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(
+            f64::from(points),
+            weight,
+        );
+        Self::tinted_symbol(name, color, &config)
+    }
+
+    fn tinted_symbol(
+        name: &str,
+        color: u32,
+        style: &NSImageSymbolConfiguration,
+    ) -> Option<Retained<NSImage>> {
+        use objc2_app_kit::NSColor;
         let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str(name),
             None,
@@ -145,14 +200,15 @@ impl PlatformCapabilities {
         let channel = |offset: u32| f64::from((color >> offset) & 255) / 255.;
         let tint =
             NSColor::colorWithSRGBRed_green_blue_alpha(channel(16), channel(8), channel(0), 1.);
-        let config = Config::configurationWithPointSize_weight(32., 0.)
-            .configurationByApplyingConfiguration(&Config::configurationWithPaletteColors(
-                &NSArray::from_slice(&[&*tint]),
-            ));
-        symbol
-            .imageWithSymbolConfiguration(&config)?
-            .TIFFRepresentation()
-            .map(|data| data.to_vec())
+        let config =
+            NSImageSymbolConfiguration::configurationWithPaletteColors(&NSArray::from_slice(&[
+                &*tint,
+            ]))
+            .configurationByApplyingConfiguration(style)
+            .configurationByApplyingConfiguration(
+                &NSImageSymbolConfiguration::configurationPreferringMonochrome(),
+            );
+        symbol.imageWithSymbolConfiguration(&config)
     }
 
     pub fn present_manager(window: &gpui::Window) {
@@ -301,15 +357,6 @@ impl PlatformCapabilities {
         paste::accessibility_trusted()
     }
 
-    pub fn open_accessibility_settings() -> bool {
-        let Some(url) = NSURL::URLWithString(ns_string!(
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        )) else {
-            return false;
-        };
-        NSWorkspace::sharedWorkspace().openURL(&url)
-    }
-
     pub fn login_item_status() -> LoginItemStatus {
         let service = unsafe { SMAppService::mainAppService() };
         LoginItemControl::status(&*service)
@@ -361,6 +408,22 @@ mod application_tests {
         assert_eq!(service.status(), LoginItemStatus::Enabled);
         assert_eq!(service.set_enabled(false).unwrap_err(), "denied");
         assert!(service.status().is_registered());
+    }
+
+    #[test]
+    fn failed_removal_while_waiting_for_approval_is_reported() {
+        struct Pending;
+        impl LoginItemControl for Pending {
+            fn status(&self) -> LoginItemStatus {
+                LoginItemStatus::RequiresApproval
+            }
+
+            fn register(&self, enabled: bool) -> Result<(), String> {
+                assert!(!enabled);
+                Err("removal denied".into())
+            }
+        }
+        assert_eq!(Pending.set_enabled(false).unwrap_err(), "removal denied");
     }
 
     #[test]

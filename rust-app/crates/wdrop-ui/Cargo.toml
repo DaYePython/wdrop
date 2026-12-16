@@ -13,6 +13,10 @@ name = "native_management"
 required-features = ["native-smoke"]
 
 [[example]]
+name = "native_visual"
+required-features = ["native-smoke"]
+
+[[example]]
 name = "native_sheet"
 required-features = ["native-smoke"]
 
@@ -28,6 +32,8 @@ security-framework = "3"
 ureq = { version = "3", features = ["json"] }
 libc = "0.2"
 async-channel = "2"
+block2 = "0.6.2"
+futures-lite = "2"
 url = "2"
 gpui.workspace = true
 wdrop-domain = { path = "../wdrop-domain" }
@@ -41,10 +47,15 @@ image = { version = "0.25", default-features = false }
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation = "0.3.2"
+objc2-image-io = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-uniform-type-identifiers = "0.3.2"
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
 
 [build-dependencies]
 serde_json = "1"
 
 [dev-dependencies]
+png = "0.18"
+image = { version = "0.25", default-features = false, features = ["gif", "png"] }
 gpui = { workspace = true, features = ["test-support"] }

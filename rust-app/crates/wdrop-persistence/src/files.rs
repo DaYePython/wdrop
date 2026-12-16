@@ -324,6 +324,25 @@ fn duplicate_files(
 }
 
 impl DatabaseReader {
+    /// Resolve a file for in-process previews using the caller's read snapshot.
+    /// A managed blob path must never be handed to an external viewer.
+    pub fn preview_file_path(
+        db: &rusqlite::Connection,
+        root: &Path,
+        row_id: i64,
+    ) -> Result<PathBuf, PersistenceError> {
+        let (hash, path, bookmark): (Option<String>, Option<String>, Option<Vec<u8>>) = db
+            .query_row(
+                "SELECT blobHash,lastKnownPath,bookmark FROM item WHERE rowID=?",
+                [row_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+        match hash {
+            Some(hash) => content::blob_path(root, &hash),
+            None => content::resolve_reference(bookmark.as_deref(), path.as_deref()),
+        }
+    }
+
     /// Return user-facing URLs in original stack order, never the source blobs.
     pub fn file_paths(&self, row_id: i64) -> Result<Vec<PathBuf>, PersistenceError> {
         let root = self
@@ -385,20 +404,7 @@ impl DatabaseReader {
                     title.push_str(extension);
                 }
                 let blob = content::blob_path(root, &hash)?;
-                lifecycle::require_volume(outbox)?;
-                if !lifecycle::directory(outbox)? {
-                    fs::create_dir_all(outbox)?;
-                }
-                let directory = tempfile::Builder::new()
-                    .prefix("")
-                    .rand_bytes(24)
-                    .tempdir_in(outbox)?;
-                let title = title.replace('/', "-");
-                let name = match title.trim() {
-                    "" | "." | ".." => "Item",
-                    name => name,
-                };
-                let destination = directory.path().join(name);
+                let (directory, destination) = export_destination(outbox, &title)?;
                 content::copy(&blob, &destination)?;
                 created.push(directory);
                 paths.push(destination);
@@ -410,6 +416,27 @@ impl DatabaseReader {
         exports.extend(created);
         Ok(paths)
     }
+}
+
+pub(crate) fn export_destination(
+    outbox: &Path,
+    title: &str,
+) -> Result<(tempfile::TempDir, PathBuf), PersistenceError> {
+    lifecycle::require_volume(outbox)?;
+    if !lifecycle::directory(outbox)? {
+        fs::create_dir_all(outbox)?;
+    }
+    let directory = tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(24)
+        .tempdir_in(outbox)?;
+    let title = title.replace('/', "-");
+    let name = match title.trim() {
+        "" | "." | ".." => "Item",
+        name => name,
+    };
+    let destination = directory.path().join(name);
+    Ok((directory, destination))
 }
 
 /// Selecting a stack includes its children, even when a child came first.

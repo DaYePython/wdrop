@@ -17,7 +17,7 @@ const COLORS: [(&str, u32); 10] = [
     ("pink", 0xc2357a),
     ("gray", 0x66666b),
 ];
-pub(super) fn folder_color(color: &str) -> u32 {
+pub(crate) fn folder_color(color: &str) -> u32 {
     COLORS
         .iter()
         .find(|(key, _)| *key == color)
@@ -590,6 +590,11 @@ impl ManagementWindow {
             } else {
                 0x323237
             };
+            let (points, weight) = if id == "Clear Selection" {
+                (10., SymbolWeight::Bold)
+            } else {
+                (12.5, SymbolWeight::Medium)
+            };
             div()
                 .id(id)
                 .debug_selector(move || id.into())
@@ -601,7 +606,8 @@ impl ManagementWindow {
                 .items_center()
                 .cursor_pointer()
                 .hover(|s| s.bg(tab_track_color(dark)))
-                .child(symbol(name, color, 15.))
+                .tooltip(management_settings::controls::help(self.t(id), dark))
+                .child(sized_symbol(name, rgb(color), 15., points, weight))
         };
         let mut bar = div()
             .flex()

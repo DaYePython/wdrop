@@ -73,15 +73,10 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     };
     let mut services = controls();
     for option in options {
-        let label = if option == provider {
-            format!("✓ {}", option.name())
-        } else {
-            option.name().into()
-        };
-        services = services.child(form.button(
+        services = services.child(form.choice(
             option.account(),
-            &label,
-            provider != option,
+            option.name().into(),
+            provider == option,
             move |m, _| {
                 option.select();
                 changed(m, option);
@@ -188,18 +183,14 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
         for (i, name) in model.models.iter().enumerate() {
             let name = name.clone();
             let value = name.clone();
-            let label = if settings.model() == name {
-                format!("✓ {name}")
-            } else {
-                name
-            };
+            let selected = settings.model() == name;
             let id = if is_general {
                 "general-model"
             } else {
                 "decision-model"
             };
             list = list.child(form.action(
-                button((id, i), label, form.dark).flex_shrink_0(),
+                choice_button((id, i), name, selected, form.dark).flex_shrink_0(),
                 true,
                 move |m, _| {
                     commit(m, provider, Field::Model, &value);

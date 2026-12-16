@@ -49,9 +49,10 @@ fn grid_reflows_scrolls_and_shares_selection_with_the_table(cx: &mut TestAppCont
     assert!(cx.debug_bounds("card-47").is_none());
     view.read_with(cx, |m, _| {
         assert_eq!(
-            m.browser.cache.get(m.rows[0].row_id).unwrap().collection,
-            Some(collection)
+            m.header_colors.get(&m.rows[0].row_id).copied(),
+            Some(rgb(0x2b6cd4))
         );
+        assert!(m.browser.cache.get(m.rows[0].row_id).is_some());
         assert!(m.browser.cache.get(m.rows[47].row_id).is_none());
     });
     click(cx, "card-0", Modifiers::none());

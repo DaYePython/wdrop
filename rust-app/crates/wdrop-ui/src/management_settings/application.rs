@@ -10,12 +10,18 @@ impl Form<'_, '_> {
             switch("login-item", enabled),
             self.manager.can_write(),
             move |manager, _, cx| {
-                manager.login_error = Mac::set_login_item_enabled(!enabled).err();
+                manager.failed_login_change = Mac::set_login_item_enabled(!enabled)
+                    .err()
+                    .map(|_| !enabled);
                 cx.notify();
             },
         );
         let mut rows = vec![self.labeled("power", "Open at login", None, login)];
-        if status != LoginItemStatus::RequiresApproval && self.manager.login_error.is_some() {
+        if self
+            .manager
+            .failed_login_change
+            .is_some_and(|requested| requested != enabled)
+        {
             rows.push(error_text(
                 self.t("Couldn't change this setting. Try again."),
             ));
@@ -92,7 +98,7 @@ impl Form<'_, '_> {
             .flex()
             .items_center()
             .gap(px(12.))
-            .child(icons::product_icon())
+            .child(icons::product_icon().size(px(36.)))
             .child(
                 div()
                     .flex_1()

@@ -7201,6 +7201,16 @@
         }
       }
     },
+    "Only some files were imported. The other app didn't provide the rest.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入部分文件。对方 App 未提供其余文件。"
+          }
+        }
+      }
+    },
     "The other app didn't provide the files.": {
       "localizations": {
         "zh-Hans": {
