@@ -2,6 +2,30 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
+## 1.4.3 - 2026-12-14
+
+### 简体中文
+
+#### 新增
+
+- 在动图上悬停 1 秒或按空格查看即可播放
+- 首次启动和设置中新增可跳过的完全磁盘访问权限引导
+
+#### 修复
+
+- 图片扩展名有误时也能显示缩略图
+
+### English
+
+#### Added
+
+- Hover for one second or press Space to play animated images
+- Optional Full Disk Access guidance is available at first launch and in Settings
+
+#### Fixed
+
+- Thumbnails now appear even when image files have the wrong extension
+
 ## 1.4.2 - 2026-12-10
 
 ### 简体中文

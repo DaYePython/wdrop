@@ -4,6 +4,7 @@ import Darwin
 import GRDB
 import ImageIO
 import Storage
+import UniformTypeIdentifiers
 
 /// D-95：真实解码 4096 × 4096 合成 PNG，验证缓存字节预算、复用、关闭及晚到结果。
 /// 独立内存数据库；不读取剪贴板，不启动 App，也不访问正式版数据。
@@ -38,6 +39,7 @@ enum PreviewMemoryBudgetTests {
             await zoomPreviewBudget(fixture)
             try await highBitDepthPreviewBudget(fixture)
             try await imageFormatsAndOrientation(fixture)
+            try await fileThumbnailFallback(fixture)
             try await previewScheduling(fixture)
         }
         await reopenSameImage(fixture)
@@ -256,6 +258,63 @@ enum PreviewMemoryBudgetTests {
             }
             loader.releaseLargePreviews()
         }
+    }
+
+    /// SH-20：固定 Quick Look 的结果，避免系统版本和缩略图缓存影响回退路径的覆盖。
+    private static func fileThumbnailFallback(_ fixture: Fixture) async throws {
+        let context = CGContext(
+            data: nil, width: 512, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data, UTType.gif.identifier as CFString, 2, nil)!
+        for color in [NSColor.red, .blue] {
+            context.setFillColor(color.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+            CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        }
+        expect(CGImageDestinationFinalize(destination), "合成红蓝两帧 GIF")
+        try FileManager.default.createDirectory(at: fixture.root, withIntermediateDirectories: true)
+        let url = fixture.root.appending(path: "animated.jpg")
+        try data.write(to: url)
+        let item = try fixture.library.addFiles([url], to: .shelf, as: .reference)
+
+        let loader = PreviewLoader(library: fixture.library) { _ in nil }
+        guard let result = await loader.image(for: item),
+            let image = result.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        else {
+            expect(false, "后缀为 .jpg 的 GIF 应有文件缩略图")
+            return
+        }
+        expect(image.width == 240 && image.height == 120, "按 Quick Look 的像素上限等比缩小")
+        let color = NSBitmapImageRep(cgImage: image).colorAt(x: 120, y: 60)!.usingColorSpace(.sRGB)!
+        expect(color.redComponent > 0.9 && color.blueComponent < 0.1, "文件卡片显示 GIF 的红色首帧")
+        let bytes = image.bytesPerRow * image.height
+        expect(result.decodedByteCount == bytes && loader.thumbnailCacheStatistics.bytes == bytes, "按解码后的字节数计费")
+        let hit = await loader.image(for: item)
+        expect(hit?.image === result.image, "复用静态缩略图")
+        let copy = try fixture.library.addFiles([url], to: .library, as: .copy)
+        let copied = await loader.image(for: copy)
+        expect(copied?.image.size == result.image.size, "无扩展名的库内副本也可按内容生成缩略图")
+        let unchanged = try Data(contentsOf: url)
+        expect(unchanged == data as Data, "读取首帧不改变源文件")
+
+        let marker = context.makeImage()!.cropping(to: CGRect(x: 0, y: 0, width: 32, height: 16))!
+        let success = PreviewLoader(library: fixture.library) { _ in marker }
+        let preferred = await success.image(for: item)
+        expect(preferred?.image.size == CGSize(width: 32, height: 16), "优先使用 Quick Look 成功生成的缩略图")
+
+        let cancelled = PreviewLoader(library: fixture.library) { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return nil
+        }
+        let discarded = await cancelled.image(for: item)
+        expect(discarded == nil && cancelled.thumbnailCacheStatistics.bytes == 0, "取消的请求不回退到图片或图标")
+
+        let broken = fixture.root.appending(path: "broken.jpg")
+        try Data("not an image".utf8).write(to: broken)
+        let invalid = try fixture.library.addFiles([broken], to: .shelf, as: .reference)
+        let icon = await loader.image(for: invalid)
+        expect(icon != nil, "无法解码的文件保留系统图标")
     }
 
     private static func fillAndCloseRepeatedly(_ fixture: Fixture) async throws {

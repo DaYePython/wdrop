@@ -208,7 +208,7 @@
                     previews: sheet.cards.previews,
                     classification: classification, updates: updates, statusItem: status, recorder: recorder,
                     agentAccess: agentAccess,
-                    onOpenAccessibilityGuide: {})
+                    onOpenPermissionGuide: { _ in })
                 manager.model.layout = .grid
                 manager.model.sortOrder = [KeyPathComparator(\.sortTitle, order: .forward)]
                 idle = IdleMemoryController(

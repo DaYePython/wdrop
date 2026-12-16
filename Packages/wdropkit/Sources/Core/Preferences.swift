@@ -38,8 +38,10 @@ public enum Preferences {
         public static let recentlyDeletedDays = "storage.recentlyDeletedDays"
         /// 已经看过第一次剪切的说明（PRD-02 §9 第 7 步）。
         public static let hasExplainedCut = "storage.hasExplainedCut"
-        /// 已经看过首次启动的授权引导，或者第一次启动时已经有权限（OB-01）。
+        /// 已经关闭首次启动的授权引导（OB-01）。
         public static let hasFinishedOnboarding = "onboarding.hasFinished"
+        /// 打开磁盘权限设置后，系统可能要求退出并重新打开。只记引导进度，不记录授权状态。
+        public static let resumeOnboardingAtTips = "onboarding.resumeAtTips"
         /// 拖出后收起 Sheet（PRD-01 §10）。
         public static let sheetHidesAfterDrag = "sheet.hidesAfterDrag"
         /// 晃动唤出后投放完成时自动收起（SH-46）。

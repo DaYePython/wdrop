@@ -2,27 +2,55 @@ import AppKit
 import Capture
 import SwiftUI
 
-/// 拖拽授权（OB-02、D-71）：打开系统设置的权限页，在窗口下方放一张卡片，用户把上面的 wdrop 图标拖进列表。
-///
-/// 不调用 `AutoPaste.requestAccessibility()`：系统的询问框会盖在系统设置上，还会先把 wdrop 以关闭状态加进列表。
-/// 系统设置的位置用窗口服务器的边界读取，不需要屏幕录制权限。
-final class AccessibilityGuideController {
-    enum Outcome {
-        case granted
-        case cancelled
-    }
+/// 首次启动和「隐私与权限」共用的两项授权（OB-01–03）。
+enum GuidedPermission {
+    case accessibility
+    case fullDiskAccess
 
-    /// macOS 27 把「隐私与安全性」中的「辅助功能」改名了（2026-11-04 在 27.2 的系统设置资源中核对）。
-    static var settingsPaneName: String {
-        if #available(macOS 27, *) {
-            String(localized: "Device Control and Data Access")
-        } else {
-            String(localized: "Accessibility")
+    static let diskAccessDescription: LocalizedStringResource =
+        "Optional. Preview and manage protected files from other apps."
+
+    var settingsURL: URL {
+        switch self {
+        case .accessibility:
+            URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+        case .fullDiskAccess:
+            // macOS 13 起的系统设置地址，见 macOS SDK 的 ESClient.h。
+            URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")!
         }
     }
 
-    private static let settingsURL = URL(
-        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+    /// macOS 27.3 起由用户从列表选择 App，不再提示拖入图标。
+    static var usesAppPicker: Bool {
+        if #available(macOS 27.3, *) { return true }
+        return false
+    }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .accessibility:
+            if Self.usesAppPicker { return "Automatic Paste" }
+            if #available(macOS 27, *) { return "Device Control and Data Access" }
+            return "Accessibility"
+        case .fullDiskAccess:
+            return "Full Disk Access"
+        }
+    }
+}
+
+/// 权限引导（OB-02、D-71）：在系统设置的权限页下方显示一张卡片，两项权限共用一个面板。
+///
+/// 不调用 `AutoPaste.requestAccessibility()`：系统的询问框会盖在系统设置上，还会先把 wdrop 以关闭状态加进列表。
+/// 系统设置的位置用窗口服务器的边界读取，不需要屏幕录制权限。
+final class PermissionGuideController {
+    enum Outcome {
+        /// 只有自动粘贴能通过系统接口核实。
+        case granted
+        /// 完全磁盘访问权限由用户在系统设置中确认，完成引导不代表已授权。
+        case finished
+        case cancelled
+    }
+
     private static let settingsBundleIdentifier = "com.apple.systempreferences"
     /// 卡片跟着窗口移动的间隔。
     private static let tickInterval: Duration = .milliseconds(50)
@@ -43,9 +71,16 @@ final class AccessibilityGuideController {
     private var onFinish: ((Outcome) -> Void)?
 
     /// 调试命令换成假的状态，不用改动系统权限就能走完流程。
-    var isTrusted: () -> Bool = { AutoPaste.isAccessibilityTrusted }
+    var isAccessibilityTrusted: () -> Bool = { AutoPaste.isAccessibilityTrusted }
+    private let openSettings: (URL) -> Bool
+    private let usesAppPicker: Bool
 
-    init() {
+    init(
+        usesAppPicker: Bool = GuidedPermission.usesAppPicker,
+        openSettings: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    ) {
+        self.usesAppPicker = usesAppPicker
+        self.openSettings = openSettings
         // 窗口尺寸由这里按内容计算后设置，不让 SwiftUI 自动调整
         hostingController.sizingOptions = []
         panel.contentViewController = hostingController
@@ -53,18 +88,28 @@ final class AccessibilityGuideController {
         panel.becomesKeyOnlyIfNeeded = true
     }
 
-    /// 打开权限页并显示卡片。引导已经在进行时只把权限页重新打开，结果仍然交给最初的调用方。
-    func start(onFinish: ((Outcome) -> Void)? = nil) {
-        NSWorkspace.shared.open(Self.settingsURL)
-        guard task == nil else { return }
+    /// 同一页重复打开时保留首次启动的回调；换页时结束上一次跟随，避免两个面板同时出现。
+    @discardableResult
+    func start(_ permission: GuidedPermission, onFinish: ((Outcome) -> Void)? = nil) -> Bool {
+        if task != nil, card.permission != permission { cancel() }
+        guard openSettings(permission.settingsURL) else { return false }
+        if task != nil {
+            if self.onFinish == nil { self.onFinish = onFinish }
+            return true
+        }
         self.onFinish = onFinish
+        card.permission = permission
         card.isGranted = false
         task = Task { [weak self] in await self?.run() }
+        return true
     }
 
     func cancel() {
-        task?.cancel()
         finish(.cancelled)
+    }
+
+    func dismissCard() {
+        finish(card.permission == .fullDiskAccess ? .finished : .cancelled)
     }
 
     private func run() async {
@@ -73,7 +118,8 @@ final class AccessibilityGuideController {
         var hasLaunched = false
         var tick = 0
         while !Task.isCancelled {
-            if tick.isMultiple(of: Self.ticksPerTrustCheck), isTrusted() {
+            if card.permission == .accessibility, tick.isMultiple(of: Self.ticksPerTrustCheck), isAccessibilityTrusted()
+            {
                 await showGranted()
                 return
             }
@@ -99,6 +145,7 @@ final class AccessibilityGuideController {
     }
 
     private func finish(_ outcome: Outcome) {
+        task?.cancel()
         task = nil
         hideCard()
         let onFinish = onFinish
@@ -171,19 +218,21 @@ final class AccessibilityGuideController {
         isCardMounted = mounted
         hostingController.rootView =
             mounted
-            ? AnyView(GuideCard(model: card) { [weak self] in self?.cancel() })
+            ? AnyView(GuideCard(model: card, usesAppPicker: usesAppPicker) { [weak self] in self?.dismissCard() })
             : AnyView(EmptyView())
     }
 }
 
 @Observable
 private final class GuideCardModel {
+    var permission = GuidedPermission.accessibility
     var isGranted = false
 }
 
 /// 系统设置窗口下方的卡片：可拖的图标和说明；授权后换成成功提示，尺寸不变。
 private struct GuideCard: View {
     let model: GuideCardModel
+    let usesAppPicker: Bool
     let onClose: () -> Void
 
     var body: some View {
@@ -198,33 +247,51 @@ private struct GuideCard: View {
             }
         }
         .padding(14)
-        .frame(width: 350)
+        .frame(width: model.permission == .fullDiskAccess ? 400 : 350)
         .floatingCard(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .padding(FloatingCard.shadowMargin)
     }
 
     private var instructions: some View {
         HStack(spacing: 14) {
-            AppIconDragSource()
-                .frame(width: 56, height: 56)
+            if usesAppPicker {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 48, height: 48)
+                    .accessibilityHidden(true)
+            } else {
+                AppIconDragSource()
+                    .frame(width: 56, height: 56)
+            }
             VStack(alignment: .leading, spacing: 6) {
-                Label {
-                    Text("Drag wdrop into the list above")
-                } icon: {
-                    GuideArrow()
+                if usesAppPicker {
+                    Text(model.permission.title).font(.headline)
+                    Text("Select wdrop from the list, then follow the prompts.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label {
+                        Text("Drag wdrop into the list above")
+                    } icon: {
+                        GuideArrow()
+                    }
+                    .font(.headline)
+                    Text("If it's listed, turn on its switch.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                .font(.headline)
-                Text("If it's listed, turn on its switch.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: onClose) {
-                Image(systemName: "xmark")
+            if model.permission == .fullDiskAccess {
+                Button("Done", action: onClose)
+            } else {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.borderless)
+                .help(Text("Close"))
+                .accessibilityLabel(Text("Close"))
             }
-            .buttonStyle(.borderless)
-            .help(Text("Close"))
-            .accessibilityLabel(Text("Close"))
         }
     }
 }

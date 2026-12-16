@@ -1616,6 +1616,22 @@
         }
       }
     },
+    "Automatic Paste": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic Paste"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动粘贴"
+          }
+        }
+      }
+    },
     "Automatic paste is on": {
       "localizations": {
         "zh-Hans": {
@@ -1692,6 +1708,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先选择模型。"
+          }
+        }
+      }
+    },
+    "Choose what to allow in System Settings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose what to allow in System Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在系统设置中选择允许的访问范围"
           }
         }
       }
@@ -1886,6 +1918,22 @@
         }
       }
     },
+    "Confirm access and reopen wdrop if asked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm access and reopen wdrop if asked"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按提示确认，如有需要，重新打开 wdrop"
+          }
+        }
+      }
+    },
     "Confirm with Touch ID or your password": {
       "localizations": {
         "zh-Hans": {
@@ -2068,6 +2116,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "发现新类目"
+          }
+        }
+      }
+    },
+    "Full access includes private data like mail and messages. You can skip this and change it later.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full access includes private data like mail and messages. You can skip this and change it later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权范围包括邮件、信息等私人数据。可以跳过，稍后再设置。"
+          }
+        }
+      }
+    },
+    "Full Disk Access": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full Disk Access"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全磁盘访问权限"
           }
         }
       }
@@ -2298,6 +2378,38 @@
         }
       }
     },
+    "Open the Sheet, start typing, then press Return to copy.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the Sheet, start typing, then press Return to copy."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开底部栏后直接打字查找，按回车复制。"
+          }
+        }
+      }
+    },
+    "Optional. Preview and manage protected files from other apps.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional. Preview and manage protected files from other apps."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选。用于预览和管理其他 App 中受保护的文件。"
+          }
+        }
+      }
+    },
     "Permissions": {
       "localizations": {
         "zh-Hans": {
@@ -2364,6 +2476,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看 wdrop 占用的空间，清理不需要的内容。"
+          }
+        }
+      }
+    },
+    "Select wdrop from the list": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select wdrop from the list"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在列表中选择 wdrop"
+          }
+        }
+      }
+    },
+    "Select wdrop from the list, then follow the prompts.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select wdrop from the list, then follow the prompts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在列表中选择 wdrop，按系统提示操作。"
           }
         }
       }
@@ -2570,6 +2714,16 @@
         }
       }
     },
+    "Turn this on to paste with Return. Otherwise, press Return to copy and ⌘V to paste.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启后按回车即可粘贴。未开启时，按回车复制，再按 ⌘V 粘贴。"
+          }
+        }
+      }
+    },
     "Update Available": {
       "localizations": {
         "zh-Hans": {
@@ -2646,16 +2800,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "收起时"
-          }
-        }
-      }
-    },
-    "Without it, pressing Return copies the item, and you press ⌘V to paste.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有这项权限时，按回车只会复制，需要自己按 ⌘V 粘贴。"
           }
         }
       }

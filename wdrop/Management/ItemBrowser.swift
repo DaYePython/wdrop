@@ -573,7 +573,8 @@ private struct ItemInspectorDetail: View {
     let row: ItemRow
     let model: ManagementModel
     @State private var loadedItem: Item?
-    @State private var previewImage: NSImage?
+    @State private var previewImage: PreviewLoader.Image?
+    @State private var isHoveringImage = false
     @State private var showsSensitive = false
 
     private struct LoadKey: Equatable {
@@ -708,7 +709,7 @@ private struct ItemInspectorDetail: View {
             guard !Task.isCancelled, !model.isContentReleased, model.primarySelectedRow?.id == targetID else { return }
             loadedItem = full
             if full.isFile || full.kind == .image {
-                let image = await model.previews.image(for: full)?.image
+                let image = await model.previews.image(for: full)
                 guard !Task.isCancelled, !model.isContentReleased, model.primarySelectedRow?.id == targetID,
                     !row.item.isSensitive || showsSensitive
                 else { return }
@@ -754,10 +755,10 @@ private struct ItemInspectorDetail: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color.primary.opacity(0.05))
                 if let previewImage {
-                    Image(nsImage: previewImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .padding(8)
+                    PreviewThumbnail(
+                        image: previewImage, item: item, previews: model.previews, isHovering: isHoveringImage
+                    )
+                    .padding(8)
                 } else {
                     Image(systemName: item.kind.systemImage)
                         .font(.system(size: 30, weight: .light))
@@ -766,6 +767,8 @@ private struct ItemInspectorDetail: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 164)
+            .onHover { isHoveringImage = $0 }
+            .onDisappear { isHoveringImage = false }
         } else {
             ScrollView {
                 Text(verbatim: String(item.searchText.prefix(4_000)))
