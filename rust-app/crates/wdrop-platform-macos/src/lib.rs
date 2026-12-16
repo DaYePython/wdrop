@@ -7,6 +7,10 @@
 #[cfg(target_os = "macos")]
 mod clipboard;
 #[cfg(target_os = "macos")]
+mod drag;
+#[cfg(target_os = "macos")]
+pub use drag::{CardDrag, DragResult};
+#[cfg(target_os = "macos")]
 mod paste;
 #[cfg(target_os = "macos")]
 mod status;
@@ -19,14 +23,14 @@ pub use paste::PasteFixture;
 #[cfg(target_os = "macos")]
 pub use paste::{PasteOutcome, PasteRequest, SheetDialog};
 #[cfg(target_os = "macos")]
-pub use status::{ShortcutRuntime, StatusAction, StatusItem, StatusItemDropHost};
+pub use status::{PromiseDelivery, ShortcutRuntime, StatusAction, StatusItem, StatusItemDropHost};
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 mod management;
 #[cfg(target_os = "macos")]
-pub use management::LoginItemStatus;
+pub use management::{GuideOutcome, GuidedPermission, LoginItemStatus, SymbolWeight};
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(target_os = "macos")]

@@ -8,6 +8,7 @@ use std::{
 };
 use wdrop_domain::{PreferenceKey, RegisteredPreferenceDefaults, StorageMode};
 use wdrop_persistence::{FileProgress, PersistenceError};
+use wdrop_platform_macos::PromiseDelivery;
 
 fn max_item_bytes(policy: &RegisteredPreferenceDefaults) -> usize {
     (policy.clipboard_maximum_item_size_mb.max(1) as usize).saturating_mul(1_048_576)
@@ -181,7 +182,7 @@ pub(super) fn start(
     .detach();
 }
 
-type PromisedFiles = (Receiver<Vec<PathBuf>>, Arc<tempfile::TempDir>);
+type PromisedFiles = (Receiver<PromiseDelivery>, Arc<tempfile::TempDir>);
 type ImportRequest = (Import, Option<PromisedFiles>, bool, u64);
 
 fn start_imports(
@@ -240,6 +241,8 @@ fn start_imports(
                     }));
                 }
             });
+            let mut incomplete = false;
+            let mut missing_files = false;
             let result = async {
                 if request.mode == StorageMode::Copy
                     && request.zone == Zone::Library
@@ -276,7 +279,11 @@ fn start_imports(
                 }
                 // Keep the private directory alive through the last read by FileLifecycle.
                 let staging = if let Some((ready, directory)) = pending {
-                    request.copy.file_paths = wait_for_files(ready, &cancel, cx).await?;
+                    let delivery = wait_for_files(ready, &cancel, cx).await;
+                    missing_files = matches!(delivery, Err(PersistenceError::ItemUnavailable));
+                    let delivery = delivery?;
+                    incomplete = delivery.incomplete;
+                    request.copy.file_paths = delivery.paths;
                     request.mode = StorageMode::Copy;
                     Some(directory)
                 } else {
@@ -319,8 +326,12 @@ fn start_imports(
                 let message = match (&result, chinese) {
                     (Err(PersistenceError::Cancelled), true) => "已取消导入",
                     (Err(PersistenceError::Cancelled), false) => "Import cancelled",
+                    (Err(_), _) if missing_files => "The other app didn't provide the files.",
                     (Err(_), true) => "导入失败",
                     (Err(_), false) => "Import failed",
+                    (Ok(_), _) if incomplete => {
+                        "Only some files were imported. The other app didn't provide the rest."
+                    }
                     (Ok(_), true) if moved => "已移入库，可在菜单栏撤销",
                     (Ok(_), false) if moved => "Moved to Library · Undo in menu bar",
                     (Ok(_), true) if scope == Scope::Shelf => "已放入暂存",
@@ -370,17 +381,17 @@ fn start_imports(
 }
 
 async fn wait_for_files(
-    ready: Receiver<Vec<PathBuf>>,
+    ready: Receiver<PromiseDelivery>,
     cancel: &AtomicBool,
     cx: &AsyncApp,
-) -> Result<Vec<PathBuf>, PersistenceError> {
+) -> Result<PromiseDelivery, PersistenceError> {
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(PersistenceError::Cancelled);
         }
         match ready.try_recv() {
-            Ok(paths) if !paths.is_empty() => return Ok(paths),
+            Ok(delivery) if !delivery.paths.is_empty() => return Ok(delivery),
             Err(async_channel::TryRecvError::Empty) if std::time::Instant::now() < deadline => {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
@@ -557,10 +568,23 @@ mod tests {
         let reader = DatabaseReader::open(&database).unwrap();
         assert!(reader.recent_items("shelf", 1).unwrap().is_empty());
         std::fs::write(&attachment, b"promised bytes").unwrap();
-        deliver.try_send(vec![attachment.clone()]).unwrap();
+        deliver
+            .try_send(PromiseDelivery {
+                paths: vec![attachment.clone()],
+                incomplete: true,
+            })
+            .unwrap();
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
         assert!(!attachment.exists());
+        assert!(
+            handle
+                .read_with(cx, |sheet, _| sheet
+                    .notice
+                    .as_deref()
+                    .is_some_and(|message| message.contains("Only some files")))
+                .unwrap()
+        );
         let saved = reader.recent_items("shelf", 1).unwrap().pop().unwrap();
         assert_eq!(saved.source_app.as_deref(), Some("org.example.mail"));
         let paths = reader.file_paths(saved.row_id).unwrap();

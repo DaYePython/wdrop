@@ -137,6 +137,36 @@ pub(crate) fn button(
     title: impl Into<String>,
     dark: bool,
 ) -> Stateful<Div> {
+    button_frame(id, dark).child(title.into())
+}
+
+pub(crate) fn icon_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    dark: bool,
+) -> Stateful<Div> {
+    button_frame(id, dark).child(crate::tinted_symbol(name, primary_text_color(dark), 11.))
+}
+
+pub(crate) fn choice_button(
+    id: impl Into<ElementId>,
+    label: String,
+    selected: bool,
+    dark: bool,
+) -> Stateful<Div> {
+    button_frame(id, dark)
+        .gap(px(4.))
+        .when(selected, |el| {
+            el.child(crate::tinted_symbol(
+                "checkmark",
+                primary_text_color(dark),
+                10.,
+            ))
+        })
+        .child(label)
+}
+
+fn button_frame(id: impl Into<ElementId>, dark: bool) -> Stateful<Div> {
     let id = id.into();
     div()
         .debug_selector(|| id.to_string())
@@ -161,7 +191,6 @@ pub(crate) fn button(
         .text_size(px(12.))
         .line_height(px(16.))
         .text_color(primary_text_color(dark))
-        .child(title.into())
 }
 
 pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
@@ -215,7 +244,7 @@ impl Render for Help {
     }
 }
 
-pub(super) fn help(
+pub(crate) fn help(
     text: String,
     dark: bool,
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView {

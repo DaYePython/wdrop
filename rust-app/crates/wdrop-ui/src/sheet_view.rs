@@ -1,8 +1,8 @@
 use super::*;
 use cards::Card;
 use gpui::{
-    AnyElement, ClickEvent, ElementInputHandler, FontWeight, MouseButton, PathBuilder,
-    PromptButton, PromptLevel, WindowAppearance, canvas, div, rgb, rgba,
+    AnyElement, ClickEvent, ElementInputHandler, FontWeight, MouseButton, PromptButton,
+    PromptLevel, WindowAppearance, canvas, div, rgb, rgba,
 };
 use menus::Menu;
 use objc2::{MainThreadMarker, rc::Retained};
@@ -104,6 +104,10 @@ impl Render for SheetWindow {
                 .size_full()
                 .track_focus(&self.focus_handle)
                 .on_key_down(cx.listener(Self::on_key_down))
+                .capture_any_mouse_down(cx.listener(|sheet, _, _, _| sheet.drag.pressed = None))
+                .on_mouse_move(cx.listener(Self::drag_card))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::release_card))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_card))
                 .on_modifiers_changed(cx.listener(
                     |this, event: &gpui::ModifiersChangedEvent, _, cx| {
                         this.command_held = event.modifiers.platform;
@@ -195,26 +199,13 @@ impl SheetWindow {
                 if fallback {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, input), cx);
                 }
-                let center = bounds.center() - point(px(1.5), px(1.5));
-                let mut path = PathBuilder::stroke(px(1.7));
-                for i in 0..=32 {
-                    let angle = std::f32::consts::TAU * i as f32 / 32.;
-                    let p = center + point(px(angle.cos() * 5.), px(angle.sin() * 5.));
-                    if i == 0 {
-                        path.move_to(p);
-                    } else {
-                        path.line_to(p);
-                    }
-                }
-                path.move_to(center + point(px(3.6), px(3.6)));
-                path.line_to(center + point(px(8.), px(8.)));
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, tint);
-                }
             },
         )
-        .size(px(18.))
-        .flex_shrink_0();
+        .absolute()
+        .inset_0();
+        let icon = tinted_symbol("magnifyingglass", tint, 16.)
+            .relative()
+            .child(icon);
         div()
             .id("search")
             .debug_selector(|| "search".into())
@@ -273,10 +264,11 @@ impl SheetWindow {
                         .justify_center()
                         .rounded_full()
                         .size(px(15.))
-                        .bg(secondary_text_color(dark))
-                        .text_color(card_fill_color(dark))
-                        .text_size(px(13.))
-                        .child("×")
+                        .child(tinted_symbol(
+                            "xmark.circle.fill",
+                            secondary_text_color(dark),
+                            15.,
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.search_input
@@ -314,10 +306,19 @@ impl SheetWindow {
                     .child(self.search_control(focused, dark, cx))
                     .when(self.paused, |bar| {
                         let (id, icon, title) = if self.pending_save_failure() {
-                            ("save-failure", "⚠︎", "Can't Save · Recording Paused")
+                            (
+                                "save-failure",
+                                "exclamationmark.triangle.fill",
+                                "Can't Save · Recording Paused",
+                            )
                         } else {
-                            ("resume-recording", "⏸︎", "Recording Paused · Resume")
+                            (
+                                "resume-recording",
+                                "pause.fill",
+                                "Recording Paused · Resume",
+                            )
                         };
+                        let tint = if dark { rgb(0xff9f0a) } else { rgb(0xff9500) };
                         bar.child(
                             div()
                                 .id(id)
@@ -331,11 +332,11 @@ impl SheetWindow {
                                 .min_w_0()
                                 .rounded_full()
                                 .bg(rgba(0xff950029))
-                                .text_color(if dark { rgb(0xff9f0a) } else { rgb(0xff9500) })
+                                .text_color(tint)
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .cursor_pointer()
-                                .child(icon)
+                                .child(tinted_symbol(icon, tint, 12.))
                                 .child(div().min_w_0().truncate().child(self.t(title)))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if this.pending_save_failure() {
@@ -378,9 +379,7 @@ impl SheetWindow {
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(tab_track_color(dark)))
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("⋯")
+                            .child(tinted_symbol("ellipsis", primary_text_color(dark), 16.))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.more_menu(window, cx)),
                             ),
@@ -456,7 +455,7 @@ impl SheetWindow {
                             .items_center()
                             .justify_center()
                             .text_color(secondary_text_color(dark))
-                            .child("⌄")
+                            .child(control_symbol("chevron.down", 9, SymbolWeight::Bold))
                             .on_click(cx.listener(|this, ev, window, cx| {
                                 this.toggle_menu(Menu::Library, ev, window, cx)
                             })),
@@ -507,6 +506,8 @@ impl SheetWindow {
                     .bg(selected_tab_color(dark))
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .gap(px(5.))
+                    .child(symbol("checkmark.circle.fill", 0x0a84ff, 13.))
                     .child(title),
             )
             .children(buttons.into_iter().filter(|b| b.2).map(|(id, key, _)| {
@@ -546,7 +547,7 @@ impl SheetWindow {
                     .rounded_full()
                     .cursor_pointer()
                     .hover(|s| s.bg(tab_track_color(dark)))
-                    .child("×")
+                    .child(tinted_symbol("xmark", secondary_text_color(dark), 11.))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(current) = this.selection.current() {
                             this.selection.select(current);
@@ -569,7 +570,8 @@ impl SheetWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.loading {
+        if self.loading || self.drag.suppress_click {
+            self.drag.suppress_click = false;
             return;
         }
         let Some(index) = self.items().iter().position(|item| item.row_id == id) else {
@@ -594,6 +596,113 @@ impl SheetWindow {
             }
         }
         cx.notify();
+    }
+
+    fn card_actions(&self, index: usize, dark: bool, cx: &mut Context<Self>) -> gpui::Div {
+        use wdrop_persistence::ManagementAction;
+
+        let item = &self.items()[index];
+        let id = item.row_id;
+        let deleted = self.browse.scope == Scope::RecentlyDeleted;
+        let multiple = self.selection.ordered.len() > 1 && self.selection.ordered.contains(&index);
+        let relocate =
+            !deleted && !multiple && item.id.is_some_and(|id| self.missing_files.contains(&id));
+        let button = |key: &'static str, title: &'static str, icon: &'static str| {
+            div()
+                .id(key)
+                .debug_selector(move || key.into())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(24.))
+                .rounded_full()
+                .cursor_pointer()
+                .hover(|el| el.bg(rgba(if dark { 0xffffff1a } else { 0x0000000f })))
+                .tooltip(management_settings::controls::help(
+                    self.t(title).to_owned(),
+                    dark,
+                ))
+                .child(
+                    sized_symbol(
+                        icon,
+                        primary_text_color(dark),
+                        13.,
+                        11.5,
+                        SymbolWeight::Semibold,
+                    )
+                    // Align the pin's cap with the ellipsis in the 24 pt button.
+                    .when(icon == "pin", |image| image.relative().top(px(-1.5))),
+                )
+        };
+        let mut bar = div()
+            .absolute()
+            .top(px(cards::HEADER + 6.))
+            .right(px(6.))
+            .flex()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded_full()
+            .bg(rgba(if dark { 0x3d3d3df0 } else { 0xf7f7f7f0 }))
+            .shadow(vec![gpui::BoxShadow {
+                color: rgba(0x00000026).into(),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(3.),
+                spread_radius: px(0.),
+            }]);
+        if self.writable && relocate {
+            bar = bar.child(
+                div()
+                    .id("card-relocate")
+                    .debug_selector(|| "card-relocate".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded_full()
+                    .bg(rgb(if dark { 0xff453a } else { 0xff3b30 }))
+                    .text_color(rgb(0xffffff))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .child(sized_symbol(
+                        "folder.badge.questionmark",
+                        rgb(0xffffff),
+                        17.,
+                        11.,
+                        SymbolWeight::Semibold,
+                    ))
+                    .child(self.t("Relocate"))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        if s.target_card(id, w) {
+                            s.storage_action(actions::StorageAction::Relocate, w, cx);
+                        }
+                    })),
+            );
+        } else if self.writable && (deleted || self.browse.scope.zone() != Zone::Library) {
+            let action = if deleted {
+                button("card-pin", "Restore", "arrow.uturn.backward")
+            } else {
+                button("card-pin", "Pin to Library", "pin")
+            };
+            bar = bar.child(action.on_click(cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                if s.target_card(id, w) {
+                    let action = if deleted {
+                        ManagementAction::Restore
+                    } else {
+                        ManagementAction::Pin
+                    };
+                    s.change_cards(action, w, cx);
+                }
+            })));
+        }
+        bar.child(
+            button("card-more", "More", "ellipsis").on_click(cx.listener(
+                move |s, event: &ClickEvent, w, cx| s.card_menu(id, event.position(), w, cx),
+            )),
+        )
     }
 
     fn card_strip(&mut self, dark: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -683,96 +792,22 @@ impl SheetWindow {
                 media: self.media.get(&id),
                 command_number: (self.command_held && index < 9).then_some(index + 1),
             }
-            .render()
+            .render(self.header_color(id))
             .id(("card", id as u64))
             .debug_selector(|| format!("card-{index}"))
             .when(self.hovered == Some(id), |card| {
-                let deleted = self.browse.scope == Scope::RecentlyDeleted;
-                let button = |key: &'static str, label: &'static str| {
-                    div()
-                        .id(key)
-                        .debug_selector(move || key.into())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .h(px(24.))
-                        .px(px(7.))
-                        .rounded_full()
-                        .bg(card_fill_color(dark))
-                        .shadow_sm()
-                        .text_size(px(12.))
-                        .cursor_pointer()
-                        .hover(|el| el.bg(rgb(0x007aff)).text_color(rgb(0xffffff)))
-                        .child(label)
-                };
-                card.child(
-                    div()
-                        .absolute()
-                        .top(px(44.))
-                        .right(px(6.))
-                        .flex()
-                        .gap(px(3.))
-                        .when(
-                            self.writable && (deleted || self.browse.scope.zone() != Zone::Library),
-                            |bar| {
-                                bar.child(
-                                    button(
-                                        "card-pin",
-                                        self.t(if deleted { "Restore" } else { "Pin" }),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |s, _, w, cx| {
-                                            use wdrop_persistence::ManagementAction;
-                                            cx.stop_propagation();
-                                            if s.target_card(id, w) {
-                                                s.change_cards(
-                                                    if deleted {
-                                                        ManagementAction::Restore
-                                                    } else {
-                                                        ManagementAction::Pin
-                                                    },
-                                                    w,
-                                                    cx,
-                                                );
-                                            }
-                                        },
-                                    )),
-                                )
-                            },
-                        )
-                        .when(
-                            self.writable
-                                && !deleted
-                                && item
-                                    .id
-                                    .is_some_and(|uuid| self.missing_files.contains(&uuid)),
-                            |bar| {
-                                bar.child(button("card-relocate", self.t("Relocate")).on_click(
-                                    cx.listener(move |s, _, w, cx| {
-                                        cx.stop_propagation();
-                                        if s.target_card(id, w) {
-                                            s.selection.select(index);
-                                            s.storage_action(
-                                                actions::StorageAction::Relocate,
-                                                w,
-                                                cx,
-                                            );
-                                        }
-                                    }),
-                                ))
-                            },
-                        )
-                        .child(button("card-more", "•••").on_click(cx.listener(
-                            move |s, event: &ClickEvent, w, cx| {
-                                s.card_menu(id, event.position(), w, cx)
-                            },
-                        ))),
-                )
+                card.child(self.card_actions(index, dark, cx))
             })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                     this.card_menu(id, event.position, window, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |sheet, event, _, _| {
+                    sheet.press_card(index, event);
                 }),
             )
             .on_click(
@@ -807,8 +842,7 @@ impl SheetWindow {
                         .w(px(28.))
                         .h_full()
                         .cursor_pointer()
-                        .text_size(px(22.))
-                        .child("‹")
+                        .child(control_symbol("chevron.left", 13, SymbolWeight::Regular))
                         .on_click(cx.listener(|this, _, _, cx| this.collapse(cx))),
                 )
             })

@@ -321,6 +321,18 @@ pub fn write_to_pasteboard(
     pasteboard: &NSPasteboard,
     formats: &[Representation],
 ) -> Result<(), ClipboardError> {
+    let items = pasteboard_items(formats)?;
+    let array = NSArray::from_retained_slice(&items);
+    pasteboard.clearContents();
+    if !pasteboard.writeObjects(&array) {
+        return Err(ClipboardError::ItemCreation);
+    }
+    Ok(())
+}
+
+pub(crate) fn pasteboard_items(
+    formats: &[Representation],
+) -> Result<Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>>, ClipboardError> {
     if MainThreadMarker::new().is_none() {
         return Err(ClipboardError::NotMainThread);
     }
@@ -349,16 +361,10 @@ pub fn write_to_pasteboard(
     ) {
         return Err(ClipboardError::ItemCreation);
     }
-    let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = grouped
+    Ok(grouped
         .into_values()
         .map(ProtocolObject::from_retained)
-        .collect();
-    let array = NSArray::from_retained_slice(&items);
-    pasteboard.clearContents();
-    if !pasteboard.writeObjects(&array) {
-        return Err(ClipboardError::ItemCreation);
-    }
-    Ok(())
+        .collect())
 }
 
 #[cfg(test)]

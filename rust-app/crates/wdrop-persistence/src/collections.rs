@@ -134,6 +134,34 @@ pub struct CollectionSummary {
 }
 
 impl DatabaseReader {
+    /// Swift's CollectionList chooses the latest membership, breaking ties by collection row ID.
+    pub fn display_collections(
+        &self,
+        items: &[crate::ItemSummary],
+    ) -> Result<HashMap<i64, Uuid>, PersistenceError> {
+        let mut memberships = HashMap::new();
+        if !self.query_schema.has_collection_tables() || items.is_empty() {
+            return Ok(memberships);
+        }
+        // Bound the parameter count for large, paginated manager snapshots.
+        for page in items.chunks(500) {
+            let parameters = std::iter::repeat_n("?", page.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut statement = self.connection.prepare_cached(&format!(
+                "SELECT link.itemRowID, c.id FROM collectionItem link
+                 JOIN itemCollection c ON c.rowID = link.collectionRowID
+                 WHERE link.itemRowID IN ({parameters}) ORDER BY link.addedAt, link.collectionRowID"
+            ))?;
+            let ids = page.iter().map(|item| item.row_id);
+            let mut rows = statement.query(rusqlite::params_from_iter(ids))?;
+            while let Some(row) = rows.next()? {
+                memberships.insert(row.get(0)?, Uuid::from_bytes(row.get(1)?));
+            }
+        }
+        Ok(memberships)
+    }
+
     /// Collection colors first appeared in v13. Older readers can use their default color.
     pub fn collection_colors(&self) -> Result<HashMap<Uuid, String>, PersistenceError> {
         if !self.query_schema.has_collection_tables()

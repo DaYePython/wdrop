@@ -1,6 +1,26 @@
 use super::*;
-use gpui::{Div, Stateful};
+use gpui::{Div, PathBuilder, Stateful, canvas};
 use sheet_state::Period;
+
+fn category_chevron(expanded: bool, tint: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut path = PathBuilder::stroke(px(1.5));
+            path.move_to(point(px(-2.), px(-4.)));
+            path.line_to(point(px(2.), px(0.)));
+            path.line_to(point(px(-2.), px(4.)));
+            if expanded {
+                path.rotate(90.);
+            }
+            path.translate(bounds.center());
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(tint));
+            }
+        },
+    )
+    .size(px(12.))
+}
 
 impl ManagementWindow {
     pub(super) fn on_key_down(
@@ -175,7 +195,8 @@ impl ManagementWindow {
                 .text_color(secondary_text_color(dark))
                 .child(self.t(label))
         };
-        let accessory = |id: &'static str, name| {
+        let accessory_tint = if dark { 0xaaaaac } else { 0x626269 };
+        let accessory = |id: &'static str| {
             div()
                 .id(id)
                 .size(px(20.))
@@ -185,7 +206,6 @@ impl ManagementWindow {
                 .rounded(px(5.))
                 .cursor_pointer()
                 .hover(|el| el.bg(tab_track_color(dark)))
-                .child(symbol(name, if dark { 0xaaaaac } else { 0x626269 }, 12.))
         };
         if self.area == Area::Manage {
             rows = rows
@@ -206,7 +226,8 @@ impl ManagementWindow {
                 ))
                 .child(header("Collections").when(self.writable, |el| {
                     el.child(
-                        accessory("new-collection", "plus")
+                        accessory("new-collection")
+                            .child(symbol("plus", accessory_tint, 12.))
                             .on_click(cx.listener(|m, _, _, cx| m.edit_collection(None, cx))),
                     )
                 }));
@@ -235,22 +256,16 @@ impl ManagementWindow {
             if !self.categories.is_empty() {
                 rows = rows.child(
                     header("Categories").child(
-                        accessory(
-                            "expand-categories",
-                            if self.categories_expanded {
-                                "chevron.down"
-                            } else {
-                                "chevron.right"
-                            },
-                        )
-                        .on_click(cx.listener(|m, _, _, cx| {
-                            m.categories_expanded = !m.categories_expanded;
-                            Mac::set_preference_bool(
-                                "management.categoriesExpanded",
-                                m.categories_expanded,
-                            );
-                            cx.notify();
-                        })),
+                        accessory("expand-categories")
+                            .child(category_chevron(self.categories_expanded, accessory_tint))
+                            .on_click(cx.listener(|m, _, _, cx| {
+                                m.categories_expanded = !m.categories_expanded;
+                                Mac::set_preference_bool(
+                                    "management.categoriesExpanded",
+                                    m.categories_expanded,
+                                );
+                                cx.notify();
+                            })),
                     ),
                 );
                 if self.categories_expanded {
@@ -383,7 +398,13 @@ impl ManagementWindow {
                     .font_weight(FontWeight::MEDIUM)
             })
             .when(!active, |el| el.hover(|el| el.bg(tab_track_color(dark))))
-            .child(symbol(icon, tint, 16.))
+            .child(sized_symbol(
+                icon,
+                rgb(tint),
+                16.,
+                14.,
+                SymbolWeight::Regular,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -480,8 +501,7 @@ impl ManagementWindow {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
-                .h(px(25.))
-                .min_w(px(26.))
+                .size(px(24.))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -494,8 +514,10 @@ impl ManagementWindow {
                     tab_track_color(dark)
                 })
                 .hover(|el| el.bg(rgba(0x88888858)))
-                .child(symbol(icon, if active { 0x0a84ff } else { tint }, 14.))
+                .text_color(rgb(if active { 0x0a84ff } else { tint }))
+                .child(control_symbol(icon, 11, SymbolWeight::Medium).w(px(16.)))
         };
+        let menu_arrow = || control_symbol("chevron.down", 7, SymbolWeight::Bold).w(px(8.));
         let mut bar = div()
             .h(px(40.))
             .w_full()
@@ -503,7 +525,8 @@ impl ManagementWindow {
             .flex()
             .items_center()
             .gap(px(8.))
-            .px(px(12.))
+            .pl(px(12.))
+            .pr(px(8.))
             .child(
                 div()
                     .flex_1()
@@ -517,26 +540,29 @@ impl ManagementWindow {
         if self.writable && matches!(self.section, Section::Library | Section::Collection(_)) {
             bar = bar.child(
                 control("New Text", "square.and.pencil", false)
+                    .mr(px(8.))
                     .on_click(cx.listener(|m, _, _, cx| m.new_text(cx))),
             );
         }
+        let filtered = self.browse.filtered();
+        let filter_icon = if filtered {
+            "line.3.horizontal.decrease.circle.fill"
+        } else {
+            "line.3.horizontal.decrease.circle"
+        };
         bar = bar.child(
-            control(
-                "Filter",
-                "line.3.horizontal.decrease.circle",
-                self.browse.filtered(),
-            )
-            .gap(px(3.))
-            .px(px(7.))
-            .child(symbol("chevron.down", tint, 8.))
-            .on_click(cx.listener(|m, _, _, cx| m.filter_menu(cx))),
+            control("Filter", filter_icon, filtered)
+                .w(px(34.))
+                .gap(px(2.))
+                .child(menu_arrow())
+                .on_click(cx.listener(|m, _, _, cx| m.filter_menu(cx))),
         );
         if self.layout == Layout::Grid {
             bar = bar.child(
                 control("Sort By", "arrow.up.arrow.down", false)
-                    .gap(px(3.))
-                    .px(px(7.))
-                    .child(symbol("chevron.down", tint, 8.))
+                    .w(px(36.))
+                    .gap(px(2.))
+                    .child(menu_arrow())
                     .on_click(cx.listener(|m, _, _, cx| m.sort_menu(cx))),
             );
         }
@@ -552,7 +578,8 @@ impl ManagementWindow {
         ] {
             layouts = layouts.child(
                 control(label, name, false)
-                    .h(px(21.))
+                    .w(px(23.))
+                    .h(px(20.))
                     .bg(if self.layout == layout {
                         selected_tab_color(dark)
                     } else {
@@ -563,23 +590,23 @@ impl ManagementWindow {
         }
         bar.child(layouts)
             .child(
-                control("Preview Pane", "sidebar.trailing", self.shows_inspector).on_click(
-                    cx.listener(|m, _, _, cx| {
+                control("Preview Pane", "sidebar.trailing", self.shows_inspector)
+                    .ml(px(6.))
+                    .on_click(cx.listener(|m, _, _, cx| {
                         m.shows_inspector = !m.shows_inspector;
                         Mac::set_preference_bool("management.showsInspector", m.shows_inspector);
                         cx.notify();
-                    }),
-                ),
+                    })),
             )
             .child(
                 div()
                     .id("management-search")
                     .w(px(210.))
                     .min_w(px(100.))
-                    .h(px(25.))
+                    .h(px(24.))
                     .px(px(9.))
-                    .ml(px(5.))
-                    .gap(px(6.))
+                    .ml(px(6.))
+                    .gap(px(5.))
                     .flex()
                     .items_center()
                     .rounded_full()
@@ -592,7 +619,11 @@ impl ManagementWindow {
                             window.focus(m.search_input.read(cx).focus_handle())
                         }),
                     )
-                    .child(symbol("magnifyingglass", 0x949498, 12.))
+                    .child(
+                        div()
+                            .text_color(secondary_text_color(dark))
+                            .child(control_symbol("magnifyingglass", 11, SymbolWeight::Medium)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -770,7 +801,7 @@ impl ManagementWindow {
         self.restart_query(cx);
     }
 
-    pub(super) fn active_filters(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn active_filters(&self, dark: bool, cx: &mut Context<Self>) -> Div {
         let f = &self.browse.filter;
         let labels = [
             f.kind
@@ -808,9 +839,12 @@ impl ManagementWindow {
                     .bg(rgba(0x0a84ff28))
                     .min_w_0()
                     .max_w(px(150.))
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
                     .cursor_pointer()
-                    .child(format!("{title}  ×"))
+                    .child(div().min_w_0().truncate().child(title))
+                    .child(tinted_symbol("xmark", secondary_text_color(dark), 9.))
                     .on_click(
                         cx.listener(move |m, _, _, cx| m.choose_filter(Some(choice.clone()), cx)),
                     ),

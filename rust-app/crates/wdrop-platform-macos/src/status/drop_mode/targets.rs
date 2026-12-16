@@ -329,24 +329,69 @@ impl SheetDropView {
                 NSTextAlignment::Center,
             );
         }
-        let footer = if hover.files > 0 {
-            format!(
-                "{caption}      {}",
+        let mut left = 32.;
+        let mut right = size.width - 32.;
+        if hover.files > 0 {
+            if size.width >= 960. {
+                for (storage, name, title, width) in [
+                    (
+                        StorageMode::Reference,
+                        "arrow.turn.up.right",
+                        text("Reference", "引用"),
+                        if zh { 80. } else { 112. },
+                    ),
+                    (StorageMode::Copy, "doc.on.doc", text("Copy", "副本"), 80.),
+                    (StorageMode::Moved, "scissors", text("Cut", "剪切"), 76.),
+                ] {
+                    let selected = mode == Some(storage);
+                    let tint = if selected {
+                        NSColor::controlAccentColor()
+                    } else {
+                        NSColor::secondaryLabelColor()
+                    };
+                    if selected {
+                        panel(
+                            &overlay,
+                            rect(left, 18., width, 28.),
+                            14.,
+                            &NSColor::controlColor(),
+                            false,
+                        );
+                    }
+                    symbol(&overlay, name, rect(left + 10., 23., 18., 18.), &tint);
+                    label(
+                        &overlay,
+                        rect(left + 32., 22., width - 34., 19.),
+                        title,
+                        13.,
+                        selected,
+                        NSTextAlignment::Left,
+                    );
+                    left += width + 2.;
+                }
+                left += 12.;
+            }
+            let width = if zh { 212. } else { 254. };
+            right -= width;
+            label(
+                &overlay,
+                rect(right, 22., width, 19.),
                 text(
                     "⌥ Copy     ⌘ Cut     ⌥⌘ Reference",
-                    "⌥ 副本     ⌘ 剪切     ⌥⌘ 引用"
-                )
-            )
-        } else {
-            caption.into()
-        };
+                    "⌥ 副本     ⌘ 剪切     ⌥⌘ 引用",
+                ),
+                12.,
+                false,
+                NSTextAlignment::Right,
+            );
+        }
         label(
             &overlay,
-            rect(32., 21., size.width - 64., 22.),
-            &footer,
+            rect(left, 22., (right - left).max(0.), 19.),
+            caption,
             12.,
-            true,
-            NSTextAlignment::Center,
+            false,
+            NSTextAlignment::Left,
         );
         self.addSubview(&overlay);
         if let Some(old) = state.overlay.replace(Some(overlay)) {

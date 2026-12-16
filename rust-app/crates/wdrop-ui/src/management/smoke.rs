@@ -58,7 +58,7 @@ async fn shot(window: &NSWindow, folder: &Option<PathBuf>, name: &str) {
         );
         let path = folder.join(format!("{name}.png"));
         capture(window, path.clone());
-        if name != "General" {
+        if !name.eq_ignore_ascii_case("general") && folder.join("General.png").is_file() {
             assert!(
                 std::fs::read(path).unwrap() != std::fs::read(folder.join("General.png")).unwrap(),
                 "{name} still displays General"
@@ -387,4 +387,168 @@ pub fn run(
         })
         .detach();
     });
+}
+
+pub(crate) async fn visual(directory: &Path, cx: &mut AsyncApp, populate: impl FnOnce()) {
+    let folder = Some(directory.to_owned());
+    Timer::after(Duration::from_millis(400)).await;
+    let handle = cx
+        .update(|app| {
+            app.windows()
+                .into_iter()
+                .find_map(|w| w.downcast::<ManagementWindow>())
+        })
+        .unwrap()
+        .unwrap();
+    let window = handle
+        .update(cx, |_, w, _| {
+            w.resize(size(px(1120.), px(720.)));
+            Mac::window(w).unwrap()
+        })
+        .unwrap();
+    // The Swift baseline captures the Library and settings before seeding collections.
+    ready(handle, cx, "empty Library", |m| {
+        !m.loading && m.total == 0 && m.counts.clipboard == 2 && m.section == Section::Library
+    })
+    .await;
+    for (layout, name) in [(Layout::Grid, "Library"), (Layout::List, "List")] {
+        handle
+            .update(cx, |m, _, cx| {
+                m.shows_inspector = false;
+                m.set_layout(layout, cx);
+            })
+            .unwrap();
+        shot(&window, &folder, name).await;
+    }
+    // On macOS 27.3 the Swift table constrains the manager to 975 pt after switching to list.
+    for (width, height, subfolder) in [
+        (1120., 720., ""),
+        (975., 480., "compact"),
+        (760., 480., "minimum"),
+    ] {
+        let path = directory.join(subfolder);
+        std::fs::create_dir_all(&path).unwrap();
+        let output = Some(path);
+        handle
+            .update(cx, |_, w, _| w.resize(size(px(width), px(height))))
+            .unwrap();
+        for page in SETTINGS_GROUPS
+            .into_iter()
+            .flat_map(|(_, pages)| pages.iter().copied())
+        {
+            handle
+                .update(cx, |m, _, cx| m.settings_page(page, cx))
+                .unwrap();
+            let mut name = format!("{page:?}");
+            name[..1].make_ascii_lowercase();
+            ready(handle, cx, &name, |m| {
+                m.section == Section::Settings(page)
+                    && (page != SettingsPage::Storage || m.storage_usage.is_some())
+            })
+            .await;
+            shot(&window, &output, &name).await;
+        }
+        handle
+            .update(cx, |m, _, cx| {
+                m.settings_page(SettingsPage::Clipboard, cx);
+                m.request_clear_history(None, &m.t("Clear all clipboard history?"), cx);
+            })
+            .unwrap();
+        ready(handle, cx, "confirmation", |m| m.confirmation.is_some()).await;
+        shot(&window, &output, "Confirmation").await;
+        key(&window, "\u{1b}", 53, false);
+        ready(handle, cx, "dismiss confirmation", |m| {
+            m.confirmation.is_none() && m.counts.clipboard == 2
+        })
+        .await;
+    }
+    populate();
+    handle
+        .update(cx, |m, w, cx| {
+            w.resize(size(px(1120.), px(720.)));
+            m.set_section(Section::Library, cx);
+        })
+        .unwrap();
+    ready(handle, cx, "populated Library", |m| {
+        !m.loading && m.total == 7 && m.selected.is_empty()
+    })
+    .await;
+    for (layout, inspect, name) in [
+        (Layout::List, false, "PopulatedList"),
+        (Layout::Grid, false, "PopulatedGrid"),
+        (Layout::Grid, true, "InspectorGrid"),
+    ] {
+        handle
+            .update(cx, |m, _, cx| {
+                m.shows_inspector = inspect;
+                m.set_layout(layout, cx);
+            })
+            .unwrap();
+        shot(&window, &folder, name).await;
+    }
+    handle
+        .update(cx, |m, _, cx| m.select(m.rows[0].row_id, false, false, cx))
+        .unwrap();
+    shot(&window, &folder, "InspectorSingle").await;
+    key(&window, "a", 0, true);
+    ready(handle, cx, "select all", |m| m.selected.len() == 7).await;
+    shot(&window, &folder, "InspectorMulti").await;
+    handle
+        .update(cx, |m, _, cx| m.set_layout(Layout::List, cx))
+        .unwrap();
+    ready(handle, cx, "preserve selection in list", |m| {
+        m.selected.len() == 7
+    })
+    .await;
+    shot(&window, &folder, "InspectorList").await;
+    handle
+        .update(cx, |m, _, cx| m.set_section(Section::Clipboard, cx))
+        .unwrap();
+    ready(handle, cx, "History", |m| {
+        !m.loading && m.total == 2 && m.layout == Layout::List && m.selected.is_empty()
+    })
+    .await;
+    shot(&window, &folder, "History").await;
+    handle.update(cx, |_, w, _| w.remove_window()).unwrap();
+    wait_for_accessory(&window).await;
+}
+
+pub(crate) async fn visual_onboarding(directory: &Path, cx: &mut AsyncApp) {
+    let folder = Some(directory.to_owned());
+    cx.update(|app| onboarding::start(false, app)).unwrap();
+    Timer::after(Duration::from_millis(500)).await;
+    let app =
+        objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
+    let welcome = app
+        .windows()
+        .iter()
+        .find(|w| w.isVisible() && w.frame().size.width == 440.)
+        .expect("visible welcome window");
+    use wdrop_platform_macos::GuideOutcome::*;
+    for (outcome, name) in [
+        (Cancelled, "Onboarding"),
+        (Granted, "OnboardingDisk"),
+        (Finished, "OnboardingGranted"),
+    ] {
+        cx.update(|app| onboarding::preview_permission(outcome, app))
+            .unwrap();
+        shot(&welcome, &folder, name).await;
+    }
+    key(&welcome, "\u{1b}", 53, false);
+    wait_for_accessory(&welcome).await;
+}
+
+async fn wait_for_accessory(window: &NSWindow) {
+    let app =
+        objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
+    for _ in 0..80 {
+        Timer::after(Duration::from_millis(25)).await;
+        if !window.isVisible()
+            && app.activationPolicy() == objc2_app_kit::NSApplicationActivationPolicy::Accessory
+            && !app.isActive()
+        {
+            return;
+        }
+    }
+    crate::native_smoke::fail("The previous window did not yield application focus");
 }

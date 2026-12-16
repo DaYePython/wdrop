@@ -27,7 +27,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 	<key>CFBundleIdentifier</key>
 	<string>com.yepyeel.wdrop.rust.dev</string>
 	<key>CFBundleIconFile</key>
-	<string>AppIcon.icns</string>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -35,7 +37,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.4.3</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
@@ -93,17 +95,12 @@ PLIST
 # WDROP_SPARKLE_FRAMEWORK (the full path to Sparkle.framework, including headers).
 rust-app/native/updates/embed.sh "$app"
 Scripts/build-rust-agent.sh "$app"
-icons="$stage/AppIcon.iconset"
-mkdir -p "$icons"
-for points in 16 32 128 256 512; do
-    for scale in 1 2; do
-        suffix=""
-        if [[ $scale == 2 ]]; then suffix="@2x"; fi
-        sips -Z "$((points * scale))" Design/Icons/app-icon-1024-masked.png \
-            --out "$icons/icon_${points}x${points}${suffix}.png" >/dev/null
-    done
-done
-iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
+xcrun xcstringstool compile --output-directory "$app/Contents/Resources" wdrop/ServicesMenu.xcstrings
+# Use the Swift target's Icon Composer artwork, including the macOS mask and optical margins.
+xcrun actool wdrop/AppIcon.icon --compile "$app/Contents/Resources" \
+    --output-partial-info-plist "$stage/icon.plist" --app-icon AppIcon \
+    --development-region en --target-device mac --minimum-deployment-target 14.0 \
+    --platform macosx --bundle-identifier com.yepyeel.wdrop.rust.dev --output-format human-readable-text
 identity="${WDROP_SIGN_IDENTITY:--}"
 for helper in wdrop-agent wdrop-mcp; do
     codesign --force --identifier "$helper" --sign "$identity" "$app/Contents/MacOS/$helper"

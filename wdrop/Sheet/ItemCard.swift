@@ -115,6 +115,7 @@ struct ItemCard: View {
         .offset(y: isSelected && !reduceMotion ? -2 : 0)
         .contentShape(shape)
         .onHover { isHovering = $0 }
+        .onDisappear { isHovering = false }
         .animation(.easeOut(duration: 0.15), value: isHovering)
         .animation(.spring(duration: 0.24, bounce: 0.35), value: isSelected)
         .animation(.spring(duration: 0.22, bounce: 0.3), value: selectionOrder)
@@ -144,7 +145,7 @@ extension ItemCard {
         if isMasked {
             SensitivePreview()
         } else {
-            ItemPreview(item: item, previews: previews, isTextTruncated: isTextTruncated)
+            ItemPreview(item: item, previews: previews, isTextTruncated: isTextTruncated, isHovering: isHovering)
         }
     }
 }

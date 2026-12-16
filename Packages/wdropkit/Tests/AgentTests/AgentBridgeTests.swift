@@ -507,9 +507,13 @@ import os
         _ process: Process, socket: URL, _ run: ((Int64, String, AgentJSON) throws -> AgentJSON) async throws -> Result
     ) async throws -> Result {
         let directory = socket.deletingLastPathComponent()
+        // The distribution helper resolves its socket under Application Support.
+        // Give each helper the same disposable home as its test server.
+        let fixtureHome = directory.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         process.currentDirectoryURL = directory
         process.environment = (process.environment ?? [:]).merging(
-            ["WDROP_MCP_SOCKET": socket.path, "TMPDIR": directory.path, "PWD": directory.path]
+            ["CFFIXED_USER_HOME": fixtureHome.path, "WDROP_MCP_SOCKET": socket.path,
+             "TMPDIR": directory.path, "PWD": directory.path]
         ) { _, value in value }
         let input = Pipe()
         let output = Pipe()
@@ -539,7 +543,9 @@ import os
         let directory = URL(filePath: "/tmp").appending(path: "wdrop-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
-        try await run(directory.appending(path: "agent.sock"))
+        let support = directory.appending(path: "Library/Application Support/wdrop", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try await run(support.appending(path: AgentBridgeClient.socketName))
     }
 
     private func request(query: AgentJSON = "fixture") -> AgentToolCall {

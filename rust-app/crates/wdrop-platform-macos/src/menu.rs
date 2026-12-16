@@ -140,13 +140,14 @@ mod smoke {
     use super::*;
     use block2::RcBlock;
     use dispatch2::MainThreadBound;
-    use objc2_app_kit::{NSApplication, NSEventTrackingRunLoopMode};
+    use objc2_app_kit::{NSApplication, NSEventTrackingRunLoopMode, NSWindow};
     use objc2_foundation::{NSRunLoop, NSTimer};
     use std::ptr::NonNull;
 
     struct Request {
         title: &'static str,
         measured: async_channel::Sender<NSPoint>,
+        inspect: Box<dyn Fn(&NSWindow)>,
     }
 
     thread_local! {
@@ -154,9 +155,16 @@ mod smoke {
     }
 
     impl PlatformCapabilities {
-        pub fn select_next_menu_item(title: &'static str) -> async_channel::Receiver<NSPoint> {
+        pub fn select_next_menu_item(
+            title: &'static str,
+            inspect: impl Fn(&NSWindow) + 'static,
+        ) -> async_channel::Receiver<NSPoint> {
             let (measured, receiver) = async_channel::bounded(1);
-            NEXT.set(Some(Request { title, measured }));
+            NEXT.set(Some(Request {
+                title,
+                measured,
+                inspect: Box::new(inspect),
+            }));
             receiver
         }
     }
@@ -173,6 +181,7 @@ mod smoke {
                 .iter()
                 .find(|w| w.isVisible() && w.frame().size == size)
             {
+                (request.inspect)(&window);
                 let _ = request.measured.try_send(window.frame().origin);
             }
             let index = menu.indexOfItemWithTitle(&NSString::from_str(request.title));

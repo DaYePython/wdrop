@@ -1,5 +1,68 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuidedPermission {
+    Accessibility,
+    FullDiskAccess,
+}
+
+impl GuidedPermission {
+    pub const DISK_DESCRIPTION: &str =
+        "Optional. Preview and manage protected files from other apps.";
+
+    pub fn uses_app_picker() -> bool {
+        let os = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+        (os.majorVersion, os.minorVersion) >= (27, 3)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::FullDiskAccess => "Full Disk Access",
+            Self::Accessibility if Self::uses_app_picker() => "Automatic Paste",
+            Self::Accessibility
+                if objc2_foundation::NSProcessInfo::processInfo()
+                    .operatingSystemVersion()
+                    .majorVersion
+                    >= 27 =>
+            {
+                "Device Control and Data Access"
+            }
+            Self::Accessibility => "Accessibility",
+        }
+    }
+
+    pub fn open_settings(self) -> bool {
+        let address = match self {
+            Self::Accessibility => ns_string!(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            ),
+            Self::FullDiskAccess => ns_string!(
+                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
+            ),
+        };
+        NSURL::URLWithString(address)
+            .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
+    }
+
+    fn dismissed(self) -> GuideOutcome {
+        match self {
+            Self::FullDiskAccess => GuideOutcome::Finished,
+            Self::Accessibility if PlatformCapabilities::accessibility_is_trusted() => {
+                GuideOutcome::Granted
+            }
+            Self::Accessibility => GuideOutcome::Cancelled,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuideOutcome {
+    Granted,
+    // Full Disk Access can only be confirmed by the user in System Settings.
+    Finished,
+    Cancelled,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,7 +222,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSControl, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
-    NSDraggingSource, NSEvent, NSImageView, NSPasteboard, NSPasteboardWriting, NSResponder, NSView,
+    NSDraggingSource, NSEvent, NSImage, NSImageView, NSPasteboard, NSPasteboardWriting,
+    NSResponder, NSView,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol};
 use std::cell::RefCell;
@@ -269,7 +333,7 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSDictionary, NSNotification, NSNumber};
 use std::time::{Duration, Instant};
 
-fn settings_frame(pid: i32, mtm: MainThreadMarker) -> Option<NSRect> {
+fn settings_frame(pid: i32, mtm: MainThreadMarker, size: NSSize) -> Option<NSRect> {
     let screens = NSScreen::screens(mtm);
     let primary = screens.firstObject()?.frame().size.height;
     let info = CGWindowListCopyWindowInfo(
@@ -335,18 +399,14 @@ fn settings_frame(pid: i32, mtm: MainThreadMarker) -> Option<NSRect> {
         .iter()
         .find(|s| objc2_foundation::NSMouseInRect(center, s.frame(), false))
         .or_else(|| NSScreen::mainScreen(mtm))?;
-    Some(card_frame(
-        window,
-        screen.visibleFrame(),
-        NSSize::new(350., 84.),
-    ))
+    Some(card_frame(window, screen.visibleFrame(), size))
 }
 
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = async_channel::Sender<bool>]
-    #[name = "WdropAccessibilityGuideTarget"]
+    #[name = "WdropPermissionGuideTarget"]
     struct GuideTarget;
     impl GuideTarget {
         #[unsafe(method(cancel:))]
@@ -362,11 +422,29 @@ struct Card {
     events: async_channel::Receiver<bool>,
 }
 
+fn guide_symbol(parent: &NSView, name: &NSString, x: f64, y: f64, tint: &NSColor) {
+    if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(name, None) {
+        let icon = NSImageView::imageViewWithImage(&image, parent.mtm());
+        icon.setContentTintColor(Some(tint));
+        icon.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(16., 16.)));
+        parent.addSubview(&icon);
+    }
+}
+
 impl Card {
-    fn new(mtm: MainThreadMarker, title: &str, detail: &str, close: &str) -> Self {
+    fn new(
+        mtm: MainThreadMarker,
+        permission: GuidedPermission,
+        title: &str,
+        detail: &str,
+        close: &str,
+    ) -> Self {
+        let disk = permission == GuidedPermission::FullDiskAccess;
+        let picker = GuidedPermission::uses_app_picker();
+        let width = if disk { 400. } else { 350. };
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
-            NSRect::new(NSPoint::ZERO, NSSize::new(350., 84.)),
+            NSRect::new(NSPoint::ZERO, NSSize::new(width, 84.)),
             NSWindowStyleMask::NonactivatingPanel,
             NSBackingStoreType::Buffered,
             false,
@@ -396,21 +474,43 @@ impl Card {
         // SAFETY: The card retains its target until its observers are removed.
         let target: Retained<GuideTarget> = unsafe { msg_send![super(target), init] };
         let workspace = NSWorkspace::sharedWorkspace();
-        let icon = DragIcon::alloc(mtm).set_ivars(RefCell::default());
-        let frame = NSRect::new(NSPoint::new(14., 14.), NSSize::new(56., 56.));
-        // SAFETY: The superclass is an NSImageView with its designated initializer.
-        let icon: Retained<DragIcon> = unsafe { msg_send![super(icon),initWithFrame:frame] };
-        icon.setImage(Some(
-            &workspace.iconForFile(&NSBundle::mainBundle().bundlePath()),
-        ));
+        let icon = if picker {
+            NSImageView::initWithFrame(
+                NSImageView::alloc(mtm),
+                NSRect::new(NSPoint::new(14., 18.), NSSize::new(48., 48.)),
+            )
+        } else {
+            guide_symbol(
+                &content,
+                ns_string!("arrow.up"),
+                80.,
+                46.,
+                &NSColor::controlAccentColor(),
+            );
+            let icon = DragIcon::alloc(mtm).set_ivars(RefCell::default());
+            let frame = NSRect::new(NSPoint::new(14., 14.), NSSize::new(56., 56.));
+            // SAFETY: The superclass is an NSImageView with its designated initializer.
+            let icon: Retained<DragIcon> = unsafe { msg_send![super(icon),initWithFrame:frame] };
+            icon.into_super()
+        };
+        let image = objc2_app_kit::NSApplication::sharedApplication(mtm)
+            .applicationIconImage()
+            .unwrap_or_else(|| workspace.iconForFile(&NSBundle::mainBundle().bundlePath()));
+        icon.setImage(Some(&image));
         icon.setToolTip(Some(ns_string!("wdrop")));
         content.addSubview(&icon);
-        for (text, y, bold) in [
-            (format!("↑  {title}"), 44., true),
-            (detail.to_owned(), 17., false),
+        let right = if disk { 322. } else { 312. };
+        let left = if picker { 72. } else { 80. };
+        for (text, x, bold) in [
+            (title, if picker { left } else { 100. }, true),
+            (detail, left, false),
         ] {
-            let label = NSTextField::labelWithString(&NSString::from_str(&text), mtm);
-            label.setFrame(NSRect::new(NSPoint::new(80., y), NSSize::new(232., 20.)));
+            let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
+            let (y, height) = if bold { (46., 20.) } else { (6., 38.) };
+            label.setFrame(NSRect::new(
+                NSPoint::new(x, y),
+                NSSize::new(right - x, height),
+            ));
             if bold {
                 label.setFont(Some(&NSFont::boldSystemFontOfSize(13.)));
             } else {
@@ -435,15 +535,25 @@ impl Card {
                     );
             }
             NSButton::buttonWithTitle_target_action(
-                ns_string!("×"),
+                ns_string!(""),
                 Some(&target),
                 Some(sel!(cancel:)),
                 mtm,
             )
         };
-        button.setBordered(false);
-        button.setToolTip(Some(&NSString::from_str(close)));
-        button.setFrame(NSRect::new(NSPoint::new(312., 30.), NSSize::new(26., 24.)));
+        if disk {
+            button.setTitle(&NSString::from_str(close));
+            button.setFrame(NSRect::new(NSPoint::new(right, 28.), NSSize::new(68., 28.)));
+        } else {
+            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                ns_string!("xmark"),
+                Some(&NSString::from_str(close)),
+            );
+            button.setImage(image.as_deref());
+            button.setBordered(false);
+            button.setToolTip(Some(&NSString::from_str(close)));
+            button.setFrame(NSRect::new(NSPoint::new(right, 30.), NSSize::new(26., 24.)));
+        }
         content.addSubview(&button);
         Self {
             panel,
@@ -470,18 +580,20 @@ impl Card {
         for view in content.subviews().iter().skip(1) {
             view.setHidden(true);
         }
-        let label = NSTextField::labelWithString(
-            &NSString::from_str(&format!("✓  {text}")),
-            self.panel.mtm(),
-        );
+        let label = NSTextField::labelWithString(&NSString::from_str(text), self.panel.mtm());
         label.setTextColor(Some(&NSColor::systemGreenColor()));
         label.setFont(Some(&NSFont::boldSystemFontOfSize(14.)));
         label.sizeToFit();
         let size = label.frame().size;
-        label.setFrameOrigin(NSPoint::new(
-            (350. - size.width) / 2.,
-            (84. - size.height) / 2.,
-        ));
+        let left = (350. - size.width - 22.) / 2.;
+        guide_symbol(
+            &content,
+            ns_string!("checkmark.circle.fill"),
+            left,
+            34.,
+            &NSColor::systemGreenColor(),
+        );
+        label.setFrameOrigin(NSPoint::new(left + 22., (84. - size.height) / 2.));
         content.addSubview(&label);
     }
 }
@@ -509,14 +621,15 @@ impl PlatformCapabilities {
     }
 
     /// Called on GPUI's foreground executor after the privacy URL opens.
-    pub async fn accessibility_guide(
+    pub async fn permission_guide(
+        permission: GuidedPermission,
         [title, detail, close, success]: [String; 4],
         executor: BackgroundExecutor,
-    ) -> bool {
+    ) -> GuideOutcome {
         let Some(mtm) = MainThreadMarker::new() else {
-            return false;
+            return GuideOutcome::Cancelled;
         };
-        let card = Card::new(mtm, &title, &detail, &close);
+        let card = Card::new(mtm, permission, &title, &detail, &close);
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut guide = Guide::default();
         let mut next_check = Instant::now();
@@ -534,7 +647,9 @@ impl PlatformCapabilities {
                 _ => SettingsState::Background,
             };
             let now = Instant::now();
-            let trusted = if now >= next_check || state != SettingsState::Front {
+            let trusted = if permission == GuidedPermission::Accessibility
+                && (now >= next_check || state != SettingsState::Front)
+            {
                 next_check = now + Duration::from_millis(500);
                 Self::accessibility_is_trusted()
             } else {
@@ -550,7 +665,11 @@ impl PlatformCapabilities {
                             .with_timeout(Duration::from_millis(1200), &executor)
                             .await;
                     }
-                    return granted;
+                    return if granted {
+                        GuideOutcome::Granted
+                    } else {
+                        GuideOutcome::Cancelled
+                    };
                 }
                 GuideAction::WaitForActivation => {
                     card.follow(None);
@@ -558,12 +677,12 @@ impl PlatformCapabilities {
                     card.events.recv().await
                 }
                 action => {
-                    let frame = settings
-                        .filter(|app| app.isActive())
-                        .and_then(|app| settings_frame(app.processIdentifier(), mtm));
+                    let frame = settings.filter(|app| app.isActive()).and_then(|app| {
+                        settings_frame(app.processIdentifier(), mtm, card.panel.frame().size)
+                    });
                     card.follow(frame);
                     if frame.is_none() && now >= deadline {
-                        return false;
+                        return GuideOutcome::Cancelled;
                     }
                     let delay = if action == GuideAction::Follow && frame.is_some() {
                         50
@@ -582,7 +701,7 @@ impl PlatformCapabilities {
                 }
             };
             if !matches!(event, Ok(false)) {
-                return Self::accessibility_is_trusted();
+                return permission.dismissed();
             }
         }
     }

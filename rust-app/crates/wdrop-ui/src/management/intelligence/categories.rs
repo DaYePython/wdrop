@@ -54,9 +54,8 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
 fn entry(form: &Form, index: usize, key: &str, detail: Option<&str>, custom: bool) -> AnyElement {
     let catalog = &form.m.intelligence.catalog;
     let edit_key = key.to_owned();
-    let mut actions = controls().child(form.button(
-        ("edit-category", index),
-        "Edit",
+    let mut actions = controls().child(form.action(
+        icon_button(("edit-category", index), "pencil", form.dark),
         true,
         move |m, cx| edit(m, Some(edit_key.clone()), cx),
     ));

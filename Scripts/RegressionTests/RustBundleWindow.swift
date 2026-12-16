@@ -3,8 +3,11 @@ import CoreGraphics
 import Foundation
 
 // Inspect only the process that the bundle test launched.
-guard (2...3).contains(CommandLine.arguments.count), let pid = Int(CommandLine.arguments[1]) else { exit(2) }
+guard (2...4).contains(CommandLine.arguments.count), let pid = Int(CommandLine.arguments[1]) else { exit(2) }
 let target = CommandLine.arguments.dropFirst(2).first ?? "sheet"
+let expectedHeight = CommandLine.arguments.dropFirst(3).first.flatMap(Int.init)
+let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
+let pointerDisplay = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
 let deadline = Date().addingTimeInterval(5)
 while Date() < deadline {
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
@@ -15,7 +18,11 @@ while Date() < deadline {
             let level = row[kCGWindowLayer as String] as? Int
         else { continue }
         if target == "sheet" {
-            guard width > 500, [280, 316, 362].contains(Int(height)), level == NSWindow.Level.statusBar.rawValue else { continue }
+            guard let frame = pointerDisplay?.frame, let x = bounds["X"], let y = bounds["Y"],
+                abs(width - frame.width) <= 1, abs(x - frame.minX) <= 1,
+                abs(y + height - (primaryTop - frame.minY)) <= 1,
+                [280, 316, 362].contains(Int(height)), expectedHeight == nil || Int(height) == expectedHeight,
+                level == NSWindow.Level.statusBar.rawValue else { continue }
         } else {
             guard width >= 760, height >= 480, level == NSWindow.Level.normal.rawValue else { continue }
         }

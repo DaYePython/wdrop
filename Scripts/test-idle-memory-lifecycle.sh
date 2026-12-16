@@ -18,7 +18,8 @@ xcrun swiftc -swift-version 6 -default-isolation MainActor -parse-as-library -D 
     "$repo_root"/wdrop/Shared/*.swift \
     "$repo_root/wdrop/App/ClipboardPauseOption.swift" \
     "$repo_root/wdrop/Management/ManagementModel.swift" \
-    "$repo_root/wdrop/Onboarding/AccessibilityGuideController.swift" \
+    "$repo_root/wdrop/Onboarding/PermissionGuideController.swift" \
+    "$repo_root/wdrop/Onboarding/OnboardingModel.swift" \
     "$repo_root/wdrop/Onboarding/AppIconDragSource.swift" \
     "$repo_root/wdrop/Settings/SettingsPage.swift" \
     "$repo_root/Scripts/RegressionTests/IdleMemoryLifecycleTests.swift" \

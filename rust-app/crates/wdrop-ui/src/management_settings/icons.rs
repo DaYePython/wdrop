@@ -1,5 +1,5 @@
 use super::controls::accent_fill;
-use crate::{card_media, management::symbol, secondary_text_color};
+use crate::{card_media, secondary_text_color, symbol};
 use gpui::{AnyElement, Div, ObjectFit, RenderImage, div, img, prelude::*, px};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSFileManager, NSString};
@@ -14,7 +14,13 @@ pub(super) fn tile(name: &'static str, dark: bool) -> Div {
         .justify_center()
         .rounded(px(7.))
         .bg(accent_fill(dark))
-        .child(symbol(name, if dark { 0x409cff } else { 0x007aff }, 16.))
+        .child(crate::sized_symbol(
+            name,
+            super::accent(dark),
+            16.,
+            13.,
+            crate::SymbolWeight::Medium,
+        ))
 }
 
 pub(crate) fn product_icon() -> Div {
@@ -25,7 +31,6 @@ pub(crate) fn product_icon() -> Div {
         ).map(|(image, _)| image);
     }
     div()
-        .size(px(36.))
         .flex_shrink_0()
         .when_some(ICON.with(Clone::clone), |el, image| {
             el.child(img(image).size_full().object_fit(ObjectFit::Contain))
@@ -105,11 +110,7 @@ fn app_info(id: &str) -> AppInfo {
     let name = NSFileManager::defaultManager()
         .displayNameAtPath(&path)
         .to_string();
-    let image = workspace
-        .iconForFile(&path)
-        .TIFFRepresentation()
-        .and_then(|data| card_media::decode(data.to_vec(), 52))
-        .map(|(image, _)| image);
+    let image = card_media::native_image(&workspace.iconForFile(&path), 52);
     AppInfo {
         name: Some(name.strip_suffix(".app").unwrap_or(&name).to_owned()),
         image,
