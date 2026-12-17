@@ -107,16 +107,20 @@ pub(crate) fn require_volume(path: &Path) -> Result<(), PersistenceError> {
     #[cfg(windows)]
     {
         use std::path::Prefix;
-        if let Some(Component::Prefix(prefix)) = path.components().next() {
-            let letter = match prefix.kind() {
-                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter),
-                _ => None,
-            };
-            if let Some(letter) = letter {
-                let volume = PathBuf::from(format!("{}:\\", letter as char));
-                if !volume.try_exists().unwrap_or(false) {
-                    return Err(PersistenceError::VolumeUnavailable(volume));
-                }
+        if path.has_root()
+            && let Some(Component::Prefix(prefix)) = path.components().next()
+            && matches!(
+                prefix.kind(),
+                Prefix::Disk(_)
+                    | Prefix::VerbatimDisk(_)
+                    | Prefix::UNC(..)
+                    | Prefix::VerbatimUNC(..)
+                    | Prefix::Verbatim(_)
+            )
+        {
+            let volume = path.ancestors().last().unwrap_or(path).to_path_buf();
+            if !volume.try_exists()? {
+                return Err(PersistenceError::VolumeUnavailable(volume));
             }
         }
     }

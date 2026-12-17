@@ -197,23 +197,26 @@ impl Form<'_, '_> {
 }
 
 fn clear_range(index: usize, now: DateTime<Utc>) -> Option<(Option<DateTime<Utc>>, &'static str)> {
-    clear_range_at(index, now, *Local::now().offset())
+    clear_range_at(index, now, &Local)
 }
 
-fn clear_range_at(
+fn clear_range_at<Tz>(
     index: usize,
     now: DateTime<Utc>,
-    offset: FixedOffset,
-) -> Option<(Option<DateTime<Utc>>, &'static str)> {
+    timezone: &Tz,
+) -> Option<(Option<DateTime<Utc>>, &'static str)>
+where
+    Tz: TimeZone<Offset = FixedOffset>,
+{
     match index {
         0 => Some((
             Some(now - TimeDelta::hours(1)),
             "Clear the last hour of clipboard history?",
         )),
         1 => {
-            let local = now.with_timezone(&offset);
+            let local = now.with_timezone(timezone);
             let start = local.date_naive().and_hms_opt(0, 0, 0)?;
-            let since = offset
+            let since = timezone
                 .from_local_datetime(&start)
                 .earliest()?
                 .with_timezone(&Utc);
@@ -235,11 +238,11 @@ mod tests {
         let now = Utc.with_ymd_and_hms(2026, 3, 8, 16, 0, 0).unwrap();
         let midnight = Utc.with_ymd_and_hms(2026, 3, 8, 5, 0, 0).unwrap();
         assert_eq!(
-            clear_range_at(0, now, offset).unwrap().0,
+            clear_range_at(0, now, &offset).unwrap().0,
             Some(now - TimeDelta::seconds(3600))
         );
-        assert_eq!(clear_range_at(1, now, offset).unwrap().0, Some(midnight));
-        assert_eq!(clear_range_at(2, now, offset).unwrap().0, None);
-        assert!(clear_range_at(3, now, offset).is_none());
+        assert_eq!(clear_range_at(1, now, &offset).unwrap().0, Some(midnight));
+        assert_eq!(clear_range_at(2, now, &offset).unwrap().0, None);
+        assert!(clear_range_at(3, now, &offset).is_none());
     }
 }

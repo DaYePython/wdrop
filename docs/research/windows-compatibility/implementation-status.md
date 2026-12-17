@@ -7,7 +7,7 @@
 - macOS 专属依赖和 AppKit、Security、Quartz 调用已按 `target_os = "macos"` 隔离，Windows 和 Linux 不再直接依赖 `objc2` 运行时。
 - 通用平台层使用 `arboard` 读写剪贴板，`keyring` 访问系统凭据，`image` 解码常见图片，`open` 打开外部目标，`trash` 移入系统回收站。
 - Windows 偏好保存到 `%APPDATA%\wdrop\rust-dev.json`；默认数据目录为 `%LOCALAPPDATA%\wdrop-rust-dev`，与 macOS 的 `~/Library/Application Support/wdrop-rust-dev` 分开。
-- 持久化层使用跨平台锁文件、目录同步和 UTF-8 路径；Windows 排他改名使用 `MoveFileExW`，恢复发布文件使用卷内文件 ID。
+- 持久化层使用跨平台锁文件和目录同步；待处理清单按平台编码路径（Unix 原始字节、Windows UTF-16LE），Windows 排他改名使用 `MoveFileExW`，恢复发布文件使用卷内文件 ID。
 - Windows 盘符根不存在时按卷离线处理，保留原件和共享附件，等待重新连接后重试。
 - HTML 纯文本提取在非 macOS 平台使用纯 Rust 实现，保留 `<pre>` 空白、表格单元格分隔和实体解码。
 - GPUI 启用 `windows-manifest`，确保 Common Controls 和 DPI 清单进入构建。

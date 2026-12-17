@@ -348,15 +348,30 @@ fn copy_to_folder(
         }
         path = directory.join(new_name);
     }
+    copy_item(source, &path).map_err(|_| PersistenceError::ItemUnavailable)
+}
+
+#[cfg(target_os = "macos")]
+fn copy_item(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
+    use objc2_foundation::{NSFileManager, NSURL};
+
+    let source = NSURL::from_file_path(source).ok_or(std::io::ErrorKind::InvalidInput)?;
+    let destination = NSURL::from_file_path(destination).ok_or(std::io::ErrorKind::InvalidInput)?;
+    NSFileManager::defaultManager()
+        .copyItemAtURL_toURL_error(&source, &destination)
+        .map_err(|_| std::io::ErrorKind::Other.into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn copy_item(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
     if source.is_dir() {
-        copy_directory(source, &path).map_err(|_| PersistenceError::ItemUnavailable)
+        copy_directory(source, destination)
     } else {
-        std::fs::copy(source, &path)
-            .map(|_| ())
-            .map_err(|_| PersistenceError::ItemUnavailable)
+        std::fs::copy(source, destination).map(|_| ())
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn copy_directory(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(destination)?;
     for entry in std::fs::read_dir(source)? {

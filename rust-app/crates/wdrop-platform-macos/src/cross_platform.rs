@@ -193,7 +193,7 @@ impl StatusItem {
     }
     pub fn set_shortcut(&self, index: usize, key: Option<&Keystroke>) -> Result<(), String> {
         if let Some(slot) = self.shortcuts.borrow_mut().get_mut(index) {
-            *slot = key.map_or_else(String::new, |key| key.to_string());
+            *slot = key.map_or_else(String::new, shortcut_label);
         }
         Ok(())
     }
@@ -266,6 +266,44 @@ impl StatusItem {
     pub fn take_undo_cut(&mut self) -> Option<Box<dyn FnOnce()>> {
         self.undo_cut.borrow_mut().take()
     }
+}
+
+fn shortcut_label(key: &gpui::Keystroke) -> String {
+    let mut labels = Vec::with_capacity(5);
+    if key.modifiers.control {
+        labels.push("Ctrl".to_owned());
+    }
+    if key.modifiers.alt {
+        labels.push("Alt".to_owned());
+    }
+    if key.modifiers.shift {
+        labels.push("Shift".to_owned());
+    }
+    if key.modifiers.platform {
+        #[cfg(windows)]
+        labels.push("Win".to_owned());
+        #[cfg(not(windows))]
+        labels.push("Super".to_owned());
+    }
+    let key_label = match key.key.as_str() {
+        "backspace" => "Backspace".to_owned(),
+        "delete" => "Delete".to_owned(),
+        "escape" => "Esc".to_owned(),
+        "enter" | "return" => "Enter".to_owned(),
+        "tab" => "Tab".to_owned(),
+        "space" => "Space".to_owned(),
+        "up" => "Up".to_owned(),
+        "down" => "Down".to_owned(),
+        "left" => "Left".to_owned(),
+        "right" => "Right".to_owned(),
+        "home" => "Home".to_owned(),
+        "end" => "End".to_owned(),
+        "pageup" => "PageUp".to_owned(),
+        "pagedown" => "PageDown".to_owned(),
+        other => other.to_ascii_uppercase(),
+    };
+    labels.push(key_label);
+    labels.join("+")
 }
 
 pub enum MenuEntry<T> {

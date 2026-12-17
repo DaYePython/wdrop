@@ -1,17 +1,26 @@
 use super::swift::CapturedContent;
 use super::{
-    AppPaths, ClipboardCutoffs, DateTime, PathBuf, PendingClipboardCapture, PersistenceError,
+    AppPaths, ClipboardCutoffs, DateTime, PendingClipboardCapture, PersistenceError,
     Representation, Utc, Uuid,
 };
 use crate::{content, files::CapturedFile};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+#[cfg(windows)]
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::{
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
 };
+
+const UNIX_PATH_ENCODING: &str = "unix-bytes";
+const WINDOWS_PATH_ENCODING: &str = "windows-utf16le";
+const UTF8_PATH_ENCODING: &str = "utf8";
 
 /// The open directory descriptor owns the lock. All mutations and scans use this guard.
 pub(super) struct PendingClipboardStore {
@@ -43,6 +52,8 @@ pub(super) struct Manifest {
     pub(super) sensitive: Option<bool>,
     pub(super) formats: Vec<Format>,
     pub(super) file_paths: Vec<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) file_path_encoding: Option<String>,
     #[serde(default)]
     pub(super) files: Vec<CapturedFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,8 +141,9 @@ impl PendingClipboardStore {
             file_paths: capture
                 .file_paths
                 .iter()
-                .map(|path| path.to_string_lossy().into_owned().into_bytes())
+                .map(|path| encode_file_path(path))
                 .collect(),
+            file_path_encoding: Some(file_path_encoding().to_owned()),
             source_app: capture.source_app.clone(),
             source_app_name: capture.source_app_name.clone(),
         };
@@ -279,13 +291,77 @@ impl Manifest {
             file_paths: self
                 .file_paths
                 .iter()
-                .map(|bytes| PathBuf::from(String::from_utf8_lossy(bytes).into_owned()))
+                .map(|bytes| decode_file_path(bytes, self.file_path_encoding.as_deref()))
                 .collect(),
             source_app: self.source_app.clone(),
             source_app_name: self.source_app_name.clone(),
         };
         capture.validate()?;
         Ok(capture)
+    }
+}
+
+fn file_path_encoding() -> &'static str {
+    #[cfg(unix)]
+    {
+        UNIX_PATH_ENCODING
+    }
+    #[cfg(windows)]
+    {
+        WINDOWS_PATH_ENCODING
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        UTF8_PATH_ENCODING
+    }
+}
+
+pub(super) fn encode_file_path(path: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        path.as_os_str().as_bytes().to_vec()
+    }
+    #[cfg(windows)]
+    {
+        path.as_os_str()
+            .encode_wide()
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        path.to_string_lossy().into_owned().into_bytes()
+    }
+}
+
+pub(super) fn decode_file_path(bytes: &[u8], encoding: Option<&str>) -> PathBuf {
+    if encoding == Some(WINDOWS_PATH_ENCODING) {
+        let wide = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>();
+        #[cfg(windows)]
+        {
+            return PathBuf::from(OsString::from_wide(&wide));
+        }
+        #[cfg(not(windows))]
+        {
+            return PathBuf::from(String::from_utf16_lossy(&wide));
+        }
+    }
+    if encoding == Some(UTF8_PATH_ENCODING)
+        || (cfg!(windows) && encoding != Some(UNIX_PATH_ENCODING))
+        || (!cfg!(unix) && !cfg!(windows))
+    {
+        return PathBuf::from(String::from_utf8_lossy(bytes).into_owned());
+    }
+    #[cfg(unix)]
+    {
+        PathBuf::from(OsString::from_vec(bytes.to_vec()))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
     }
 }
 

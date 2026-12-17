@@ -5,6 +5,23 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use tempfile::tempdir;
 
+#[cfg(windows)]
+#[test]
+fn file_paths_preserve_unpaired_utf16_surrogates() {
+    use std::os::windows::ffi::OsStringExt;
+
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&[
+        b'C' as u16,
+        b':' as u16,
+        b'\\' as u16,
+        0xd800,
+    ]));
+    let encoded = super::store::encode_file_path(&path);
+    let decoded = super::store::decode_file_path(&encoded, Some("windows-utf16le"));
+
+    assert_eq!(decoded, path);
+}
+
 impl PendingClipboardStore {
     // These fixtures stage a single plain-text format or file references.
     fn persist(
