@@ -22,6 +22,10 @@ output/
 # Rust build outputs
 /target/
 **/target/
+/target-gnu/
+
+# Local code index
+/.codegraph/
 
 # .scratch
 .scratch/

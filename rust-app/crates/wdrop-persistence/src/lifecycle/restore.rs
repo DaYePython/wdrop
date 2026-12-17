@@ -27,14 +27,28 @@ struct Output {
 }
 
 #[cfg(unix)]
-fn inode(meta: &fs::Metadata) -> u64 {
+fn inode(path: &Path) -> io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
-    meta.ino()
+    Ok(fs::metadata(path)?.ino())
 }
 
-#[cfg(not(unix))]
-fn inode(_: &fs::Metadata) -> u64 {
-    0
+#[cfg(windows)]
+fn inode(path: &Path) -> io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let file = fs::File::open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    Ok((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn inode(_: &Path) -> io::Result<u64> {
+    Ok(0)
 }
 
 pub(super) fn recover(
@@ -50,9 +64,9 @@ pub(super) fn recover(
     )?;
     if pending {
         require_volume(&output.path)?;
-        if let Some(meta) = metadata(&output.path)?
+        if metadata(&output.path)?.is_some()
             && output.inode != 0
-            && inode(&meta) == output.inode
+            && inode(&output.path)? == output.inode
         {
             (writer.trash)(&output.path)?;
         }
@@ -131,7 +145,7 @@ fn publish(
     let pending = root.join("blobs/.pending-moves");
     ensure_directory(&pending)?;
     let marker = pending.join(format!("{}.restore", Uuid::new_v4()));
-    let inode = inode(&staged.metadata()?);
+    let inode = inode(staged)?;
     for candidate in super::candidates(original)? {
         let mut temporary = tempfile::Builder::new()
             .prefix(".writing-")

@@ -113,7 +113,7 @@ pub(crate) fn prepare_with_progress(
     }
     let blobs = root.join("blobs");
     lifecycle::ensure_directory(&blobs)?;
-    let same_volume = same_volume(&meta, &blobs.metadata()?);
+    let same_volume = same_volume(&source, &blobs);
     let mut stage = None;
     let mut stage_lock = None;
     let (hash, size) = if storage == StorageMode::Moved && same_volume {
@@ -121,7 +121,7 @@ pub(crate) fn prepare_with_progress(
     } else {
         let staging = blobs.join(".staging");
         lifecycle::ensure_directory(&staging)?;
-        let lock = fs::File::open(&staging)?;
+        let lock = lifecycle::open_lock(&root.join(".staging.lock"))?;
         lock.lock_shared()?;
         let directory = tempfile::Builder::new()
             .prefix(".wdrop-copy-")
@@ -146,16 +146,36 @@ pub(crate) fn prepare_with_progress(
     })
 }
 
-fn same_volume(first: &fs::Metadata, second: &fs::Metadata) -> bool {
+fn same_volume(first: &Path, second: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        first.dev() == second.dev()
+        matches!(
+            (fs::metadata(first), fs::metadata(second)),
+            (Ok(first), Ok(second)) if first.dev() == second.dev()
+        )
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        volume_root(first) == volume_root(second)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         false
     }
+}
+
+#[cfg(windows)]
+fn volume_root(path: &Path) -> Option<String> {
+    let canonical = fs::canonicalize(path).ok()?;
+    Some(
+        canonical
+            .components()
+            .next()?
+            .as_os_str()
+            .to_string_lossy()
+            .to_uppercase(),
+    )
 }
 
 pub(crate) fn blob_path(root: &Path, hash: &str) -> Result<PathBuf, PersistenceError> {
@@ -454,6 +474,6 @@ pub(crate) fn copy(source: &Path, destination: &Path) -> io::Result<()> {
     fs::copy(source, destination).map(|_| ())
 }
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn trash(_path: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+pub(crate) fn trash(path: &Path) -> io::Result<()> {
+    ::trash::delete(path).map_err(|error| io::Error::other(error.to_string()))
 }

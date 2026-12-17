@@ -1,8 +1,6 @@
 use super::controls::accent_fill;
 use crate::{card_media, secondary_text_color, symbol};
 use gpui::{AnyElement, Div, ObjectFit, RenderImage, div, img, prelude::*, px};
-use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSFileManager, NSString};
 use std::sync::Arc;
 
 pub(super) fn tile(name: &'static str, dark: bool) -> Div {
@@ -99,7 +97,10 @@ impl RenderOnce for IgnoredApp {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn app_info(id: &str) -> AppInfo {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSFileManager, NSString};
     let workspace = NSWorkspace::sharedWorkspace();
     let Some(path) = workspace
         .URLForApplicationWithBundleIdentifier(&NSString::from_str(id))
@@ -114,5 +115,13 @@ fn app_info(id: &str) -> AppInfo {
     AppInfo {
         name: Some(name.strip_suffix(".app").unwrap_or(&name).to_owned()),
         image,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn app_info(id: &str) -> AppInfo {
+    AppInfo {
+        name: Some(id.to_owned()),
+        image: None,
     }
 }

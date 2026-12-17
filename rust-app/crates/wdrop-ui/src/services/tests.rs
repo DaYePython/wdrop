@@ -425,6 +425,7 @@ fn range_clear_compares_utc_and_epoch_dates_and_only_removes_whole_clipboard_ent
     assert!(reader.search_text(shelf).unwrap().is_some());
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn native_color_survives_the_recorder_worker_retry_and_replay(cx: &mut TestAppContext) {
     use objc2_app_kit::{NSColor, NSPasteboardTypeColor};

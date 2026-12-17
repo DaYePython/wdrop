@@ -1,6 +1,27 @@
 use super::*;
-use objc2_foundation::{NSBundle, NSString};
 use wdrop_platform_macos::LoginItemStatus;
+
+#[cfg(target_os = "macos")]
+fn app_info(key: &str) -> Option<String> {
+    use objc2_foundation::{NSBundle, NSString};
+    let bundle = NSBundle::mainBundle();
+    bundle
+        .objectForInfoDictionaryKey(&NSString::from_str(key))?
+        .downcast::<NSString>()
+        .ok()
+        .map(|value| value.to_string())
+        .filter(|value| !value.is_empty())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn app_info(key: &str) -> Option<String> {
+    match key {
+        "CFBundleName" => Some("wdrop".into()),
+        "CFBundleShortVersionString" => Some(env!("CARGO_PKG_VERSION").into()),
+        "CFBundleVersion" => option_env!("WDROP_BUILD").map(str::to_owned),
+        _ => None,
+    }
+}
 
 impl Form<'_, '_> {
     pub(super) fn general(&self) -> Vec<AnyElement> {
@@ -65,15 +86,7 @@ impl Form<'_, '_> {
     }
 
     fn about(&self) -> AnyElement {
-        let bundle = NSBundle::mainBundle();
-        let info = |key: &str| {
-            bundle
-                .objectForInfoDictionaryKey(&NSString::from_str(key))?
-                .downcast::<NSString>()
-                .ok()
-                .map(|s| s.to_string())
-                .filter(|s| !s.is_empty())
-        };
+        let info = app_info;
         let name = info("CFBundleName").unwrap_or_else(|| "wdrop-dev".into());
         let version =
             info("CFBundleShortVersionString").unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());

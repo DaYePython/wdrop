@@ -32,13 +32,13 @@ Windows 盘符可重新分配，旧路径可能指向另一块盘。可用卷 GU
 
 ## 本地资料和 Mac 记录
 
-Rust 开发版默认使用 Mac 的 Application Support。Windows 本机库可查询当前用户的 `FOLDERID_LocalAppData`，默认指向 `%LOCALAPPDATA%`。 `rust-app/crates/wdrop-persistence/src/paths.rs:9-17` [用户目录](https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid) · [查询路径](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath)
+Rust 开发版按平台选择数据目录：macOS 为 `~/Library/Application Support/wdrop-rust-dev`，Windows 为 `%LOCALAPPDATA%\wdrop-rust-dev`，Linux 优先 `$XDG_DATA_HOME`。Windows 库与 Mac 库保持独立。 `rust-app/crates/wdrop-persistence/src/paths.rs:9-37` [用户目录](https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid) · [查询路径](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath)
 
 NTFS 新文件默认继承父目录的访问控制列表。同卷改名保留原权限，`MoveFileExW` 跨卷采用目标目录的默认权限，exFAT 不支持访问控制列表。仅凭库的位置无法断定只有本人能读。[权限继承](https://learn.microsoft.com/en-us/windows/win32/fileio/file-security-and-access-rights) · [跨卷权限](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw) · [文件系统差异](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison)
 
-Rust 可解码 Swift 剪贴板待处理清单 v1，文件引用仍是 Mac 路径和书签，读写依赖 Unix 接口。 `rust-app/crates/wdrop-persistence/src/pending/swift.rs:122-151` `rust-app/crates/wdrop-persistence/src/pending/store.rs:8-15`
+Rust 可解码 Swift 剪贴板待处理清单 v1；待处理目录、锁和权限检查已按平台拆分。文件引用仍可能是 Mac 路径和书签，非 macOS 无法解析书签。 `rust-app/crates/wdrop-persistence/src/pending/swift.rs:122-151` `rust-app/crates/wdrop-persistence/src/pending/store.rs`
 
-按现有 Rust 源码，Windows 分支无法解析 Mac 书签，移入回收站和禁止覆盖的改名操作均返回 `Unsupported`。 `rust-app/crates/wdrop-persistence/src/content.rs:444-459` `rust-app/crates/wdrop-persistence/src/lifecycle.rs:256-259`
+Windows 分支已使用 `trash` 移入系统回收站，使用 `MoveFileExW` 做禁止覆盖的改名，并按盘符根检查卷是否离线；Mac 书签仍无法解析。跨卷剪切、文件被占用和回收站策略禁用等场景尚待 Windows 真机验证。 `rust-app/crates/wdrop-persistence/src/content.rs` `rust-app/crates/wdrop-persistence/src/lifecycle.rs`
 
 Swift 的剪切中断标记保存原路径，恢复时尝试写回，断盘时尝试按原名送入废纸篓。`/Volumes/…` 无法标明 Windows 目标卷，保留名及大小写规则也可能引发冲突，旧记录无法直接安全重放。 `Packages/wdropkit/Sources/Storage/ContentStore.swift:191-196` `Packages/wdropkit/Sources/Storage/ContentStore.swift:477-505` [Windows 路径规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
 

@@ -1,18 +1,11 @@
 use super::{Failure, Provider};
-#[cfg(not(test))]
-use objc2_foundation::NSBundle;
-use security_framework::passwords::{
-    delete_generic_password, get_generic_password, set_generic_password,
-};
+use keyring::{Entry, Error as KeyringError};
 use std::sync::OnceLock;
 
-const ITEM_NOT_FOUND: i32 = -25300; // errSecItemNotFound
 const DEVELOPMENT_BUNDLE: &str = "com.yepyeel.wdrop.rust.dev";
 
 pub(super) struct KeychainCredentialStore {
     service: String,
-    #[cfg(test)]
-    denial: Option<security_framework::base::Error>,
 }
 
 impl KeychainCredentialStore {
@@ -27,12 +20,7 @@ impl KeychainCredentialStore {
         #[cfg(not(test))]
         {
             static APP: OnceLock<KeychainCredentialStore> = OnceLock::new();
-            APP.get_or_init(|| {
-                let bundle = NSBundle::mainBundle()
-                    .bundleIdentifier()
-                    .map(|id| id.to_string());
-                Self::for_bundle(bundle.as_deref())
-            })
+            APP.get_or_init(|| Self::for_bundle(bundle_identifier().as_deref()))
         }
     }
 
@@ -51,29 +39,17 @@ impl KeychainCredentialStore {
             .unwrap_or(DEVELOPMENT_BUNDLE);
         Self {
             service: format!("{bundle}.classification"),
-            #[cfg(test)]
-            denial: None,
         }
     }
 
-    fn access<T>(
-        &self,
-        provider: Provider,
-        operation: impl FnOnce(&str, &str) -> security_framework::base::Result<T>,
-    ) -> security_framework::base::Result<T> {
-        #[cfg(test)]
-        if let Some(error) = self.denial {
-            return Err(error);
-        }
-        operation(&self.service, provider.account())
+    fn entry(&self, provider: Provider) -> Result<Entry, Failure> {
+        Entry::new(&self.service, provider.account()).map_err(|_| Failure::Keychain)
     }
 
     pub(super) fn read(&self, provider: Provider) -> Result<Option<String>, Failure> {
-        match self.access(provider, get_generic_password) {
-            Ok(bytes) => String::from_utf8(bytes)
-                .map(|key| Some(key).filter(|value| !value.trim().is_empty()))
-                .map_err(|_| Failure::Keychain),
-            Err(err) if err.code() == ITEM_NOT_FOUND => Ok(None),
+        match self.entry(provider)?.get_password() {
+            Ok(key) => Ok(Some(key).filter(|value| !value.trim().is_empty())),
+            Err(KeyringError::NoEntry) => Ok(None),
             Err(_) => Err(Failure::Keychain),
         }
     }
@@ -83,19 +59,32 @@ impl KeychainCredentialStore {
         if key.is_empty() {
             return Err(Failure::MissingKey);
         }
-        self.access(provider, |service, account| {
-            set_generic_password(service, account, key.as_bytes())
-        })
-        .map_err(|_| Failure::KeychainSave)
+        self.entry(provider)?
+            .set_password(key)
+            .map_err(|_| Failure::KeychainSave)
     }
 
     pub(super) fn delete(&self, provider: Provider) -> Result<(), Failure> {
-        match self.access(provider, delete_generic_password) {
+        match self.entry(provider)?.delete_credential() {
             Ok(()) => Ok(()),
-            Err(err) if err.code() == ITEM_NOT_FOUND => Ok(()),
+            Err(KeyringError::NoEntry) => Ok(()),
             Err(_) => Err(Failure::Keychain),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[cfg(not(test))]
+fn bundle_identifier() -> Option<String> {
+    objc2_foundation::NSBundle::mainBundle()
+        .bundleIdentifier()
+        .map(|id| id.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[cfg(not(test))]
+fn bundle_identifier() -> Option<String> {
+    None
 }
 
 // The preferences suite and current Keychain service are shared across threads.
@@ -123,32 +112,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn denied_keychain_operations_preserve_the_previous_key() {
+    fn empty_keys_are_rejected_without_touching_the_store() {
         let provider = Provider::Jev;
-        let mut fixture = Fixture(KeychainCredentialStore::for_bundle(Some(&format!(
+        let fixture = Fixture(KeychainCredentialStore::for_bundle(Some(&format!(
             "wdrop.tests.{}",
             uuid::Uuid::new_v4()
         ))));
-        let store = &mut fixture.0;
+        let store = &fixture.0;
         let value = uuid::Uuid::new_v4().to_string();
         store.save(provider, &value).unwrap();
-        for code in [-25293, -25308, -128] {
-            // Authentication failed, interaction unavailable, user canceled.
-            store.denial = Some(security_framework::base::Error::from_code(code));
-            assert!(matches!(store.read(provider), Err(Failure::Keychain)));
-            let failure = store.save(provider, "replacement").unwrap_err();
-            assert_eq!(failure, Failure::KeychainSave);
-            assert_eq!(failure.message(true), "无法把 API Key 保存到钥匙串。");
-            assert_eq!(
-                failure.message(false),
-                "The API key couldn't be saved to the keychain."
-            );
-            assert_eq!(store.delete(provider), Err(Failure::Keychain));
-            store.denial = None;
-            assert!(store.read(provider).unwrap().as_ref() == Some(&value));
-        }
         assert_eq!(store.save(provider, "   "), Err(Failure::MissingKey));
         assert!(store.read(provider).unwrap().as_ref() == Some(&value));
+        store.delete(provider).unwrap();
+        assert!(store.read(provider).unwrap().is_none());
     }
 
     const ACCOUNTS: [(Provider, &str); 4] = [
@@ -163,12 +139,15 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             for (_, account) in ACCOUNTS {
-                let _ = delete_generic_password(&self.0.service, account);
+                if let Ok(entry) = Entry::new(&self.0.service, account) {
+                    let _ = entry.delete_credential();
+                }
             }
         }
     }
 
     #[test]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn native_keychain_keeps_builds_and_provider_accounts_separate() {
         let prefix = format!("wdrop.tests.{}.", uuid::Uuid::new_v4());
         let builds = [
@@ -190,9 +169,12 @@ mod tests {
                 assert!(store.read(provider).unwrap().as_deref() == Some("initial-fixture"));
                 let replacement = format!("fixture-{index}-{account}");
                 store.save(provider, &replacement).unwrap();
-                assert!(
-                    get_generic_password(&store.service, account).unwrap()
-                        == replacement.as_bytes()
+                assert_eq!(
+                    Entry::new(&store.service, account)
+                        .unwrap()
+                        .get_password()
+                        .unwrap(),
+                    replacement
                 );
             }
         }

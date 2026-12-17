@@ -43,5 +43,9 @@ mod preferences;
 pub use macos::{PlatformCapabilities, WindowPlacement};
 
 #[cfg(not(target_os = "macos"))]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PlatformCapabilities;
+mod cross_platform;
+#[cfg(not(target_os = "macos"))]
+pub use cross_platform::*;
+
+#[cfg(target_os = "macos")]
+pub type Pasteboard = objc2::rc::Retained<objc2_app_kit::NSPasteboard>;

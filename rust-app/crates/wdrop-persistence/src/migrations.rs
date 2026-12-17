@@ -76,7 +76,10 @@ fn apply(db: &Connection, current: u32, target: u32) -> Result<(), PersistenceEr
     let mut applied = current;
     for section in include_str!("migrations.sql").split("-- v").skip(1) {
         let (number, sql) = section.split_once('\n').expect("versioned SQL migration");
-        let version = number.parse::<u32>().expect("valid migration version");
+        let version = number
+            .trim()
+            .parse::<u32>()
+            .expect("valid migration version");
         if version <= current || version > target {
             continue;
         }
@@ -132,7 +135,7 @@ fn migrate_agent_sources(db: &Connection) -> Result<(), PersistenceError> {
 
 fn backup(db: &Connection, directory: &Path, version: u32) -> Result<PathBuf, PersistenceError> {
     lifecycle::ensure_directory(directory)?;
-    let lock = fs::File::open(directory)?;
+    let lock = lifecycle::open_lock(&lifecycle::directory_lock_path(directory))?;
     lock.lock()?;
     let partial = tempfile::Builder::new()
         .prefix("wdrop-")
@@ -147,7 +150,11 @@ fn backup(db: &Connection, directory: &Path, version: u32) -> Result<PathBuf, Pe
         return Err(PersistenceError::UnrecognizedSchema);
     }
     drop(snapshot);
-    fs::File::open(&partial)?.sync_all()?;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&partial)?
+        .sync_all()?;
     partial
         .persist_noclobber(&destination)
         .map_err(|e| e.error)?;
@@ -162,7 +169,7 @@ pub(crate) fn reconcile_backups(directory: &Path) {
     if !matches!(lifecycle::directory(directory), Ok(true)) {
         return;
     }
-    if let Ok(lock) = fs::File::open(directory)
+    if let Ok(lock) = lifecycle::open_lock(&lifecycle::directory_lock_path(directory))
         && lock.try_lock().is_ok()
     {
         prune_backups(directory);

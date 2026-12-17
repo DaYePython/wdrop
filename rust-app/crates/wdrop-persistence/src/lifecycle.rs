@@ -70,14 +70,7 @@ pub struct FileOperationGuard {
 
 impl FileOperationGuard {
     pub fn acquire(root: &Path) -> io::Result<Self> {
-        let mut options = File::options();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        let file = options.open(root.join(".file-operations.lock"))?;
+        let file = open_lock(&root.join(".file-operations.lock"))?;
         file.lock_shared()?;
         Ok(Self {
             _file: Arc::new(file),
@@ -100,12 +93,31 @@ impl DatabaseWriter {
 }
 
 pub(crate) fn require_volume(path: &Path) -> Result<(), PersistenceError> {
-    if let Ok(relative) = path.strip_prefix("/Volumes")
-        && let Some(Component::Normal(name)) = relative.components().next()
+    #[cfg(target_os = "macos")]
     {
-        let volume = Path::new("/Volumes").join(name);
-        if !volume.try_exists()? {
-            return Err(PersistenceError::VolumeUnavailable(volume));
+        if let Ok(relative) = path.strip_prefix("/Volumes")
+            && let Some(Component::Normal(name)) = relative.components().next()
+        {
+            let volume = Path::new("/Volumes").join(name);
+            if !volume.try_exists()? {
+                return Err(PersistenceError::VolumeUnavailable(volume));
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        if let Some(Component::Prefix(prefix)) = path.components().next() {
+            let letter = match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter),
+                _ => None,
+            };
+            if let Some(letter) = letter {
+                let volume = PathBuf::from(format!("{}:\\", letter as char));
+                if !volume.try_exists().unwrap_or(false) {
+                    return Err(PersistenceError::VolumeUnavailable(volume));
+                }
+            }
         }
     }
     Ok(())
@@ -138,6 +150,37 @@ pub(crate) fn ensure_directory(path: &Path) -> io::Result<()> {
     }
 }
 
+pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        File::open(path)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+pub(crate) fn directory_lock_path(directory: &Path) -> PathBuf {
+    let name = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("directory");
+    directory.with_file_name(format!(".{name}.lock"))
+}
+
 pub(crate) fn prepare_store(
     root: &Path,
     database: &Path,
@@ -150,7 +193,7 @@ pub(crate) fn prepare_store(
     require_volume(root)?;
     fs::create_dir_all(root)?;
     let operation = FileOperationGuard::acquire(root)?;
-    let lock = File::open(root)?;
+    let lock = open_lock(&root.join(".store.lock"))?;
     lock.lock_shared()?;
     let paths = AppPaths {
         root: root.to_owned(),
@@ -253,7 +296,41 @@ pub(crate) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+pub(crate) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+    use windows::core::PCWSTR;
+
+    let from: Vec<u16> = source
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVE_FILE_FLAGS(0),
+        )
+    };
+    if result.is_ok() {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if matches!(error.raw_os_error(), Some(80 | 183)) {
+        Err(io::ErrorKind::AlreadyExists.into())
+    } else {
+        Err(error)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) fn rename_exclusive(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -312,7 +389,7 @@ impl DatabaseWriter {
         if !directory(staging)? {
             return Ok(());
         }
-        let lock = File::open(staging)?;
+        let lock = open_lock(&self.root.join(".staging.lock"))?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => return Ok(()),

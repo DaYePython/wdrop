@@ -318,8 +318,16 @@ fn disconnected_volume_keeps_the_source_and_the_shared_blob_for_retry() {
     let store = dir.path().join("store");
     let db = store.join("wdrop.sqlite");
     let writer = DatabaseWriter::open(&db).unwrap();
-    let missing =
-        std::path::Path::new("/Volumes").join(format!("wdrop-test-{}", uuid::Uuid::new_v4()));
+    #[cfg(windows)]
+    let missing = {
+        let drive = ('D'..='Z')
+            .find(|letter| !std::path::Path::new(&format!("{letter}:\\")).exists())
+            .expect("a free drive letter");
+        std::path::PathBuf::from(format!("{drive}:\\"))
+    };
+    #[cfg(not(windows))]
+    let missing = std::path::Path::new("/Volumes").to_owned();
+    let missing = missing.join(format!("wdrop-test-{}", uuid::Uuid::new_v4()));
     let unavailable = missing.join("document.txt");
     assert!(matches!(
         writer.import_files(

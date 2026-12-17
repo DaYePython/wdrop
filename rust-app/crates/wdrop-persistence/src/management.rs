@@ -508,7 +508,19 @@ fn same_volume(source: &Path, library: &Path) -> bool {
     matches!((source.metadata(), library.metadata()), (Ok(a), Ok(b)) if a.dev() == b.dev())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn same_volume(source: &Path, library: &Path) -> bool {
+    let root = |path: &Path| {
+        std::fs::canonicalize(path).ok().and_then(|path| {
+            path.components()
+                .next()
+                .map(|component| component.as_os_str().to_string_lossy().to_uppercase())
+        })
+    };
+    root(source) == root(library)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn same_volume(_source: &Path, _library: &Path) -> bool {
     false
 }

@@ -11,6 +11,10 @@ use wdrop_persistence::{AppPaths, CollectionSummary, ItemFacets, ItemSummary};
 use wdrop_platform_macos::PlatformCapabilities as Mac;
 
 mod actions;
+#[cfg(target_os = "macos")]
+mod card_media;
+#[cfg(not(target_os = "macos"))]
+#[path = "card_media_cross.rs"]
 mod card_media;
 mod cards;
 mod drag;
@@ -18,8 +22,12 @@ mod loading;
 mod management;
 mod management_settings;
 mod menus;
-#[cfg(feature = "native-smoke")]
+#[cfg(all(feature = "native-smoke", target_os = "macos"))]
 pub mod native_smoke;
+#[cfg(target_os = "macos")]
+mod preview;
+#[cfg(not(target_os = "macos"))]
+#[path = "preview_cross.rs"]
 mod preview;
 mod services;
 mod sheet_state;
@@ -223,9 +231,9 @@ struct SheetWindow {
     notice_task: Option<Task<()>>,
     export_task: Option<Task<()>>,
     paste_task: Option<Task<()>>,
-    #[cfg(feature = "native-smoke")]
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     paste_fixture: Option<std::rc::Rc<wdrop_platform_macos::PasteFixture>>,
-    pasteboard: Option<objc2::rc::Retained<objc2_app_kit::NSPasteboard>>,
+    pasteboard: Option<wdrop_platform_macos::Pasteboard>,
 }
 
 impl SheetWindow {

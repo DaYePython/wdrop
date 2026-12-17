@@ -1,5 +1,5 @@
 use super::*;
-use objc2_foundation::NSDate;
+use chrono::Utc;
 use wdrop_platform_macos::GuidedPermission::{self, Accessibility, FullDiskAccess};
 
 impl Form<'_, '_> {
@@ -182,7 +182,7 @@ impl Form<'_, '_> {
                 if !enabled {
                     Mac::set_preference_double(
                         Pref::FETCHES_LINK_TITLES_SINCE,
-                        NSDate::date().timeIntervalSince1970(),
+                        Utc::now().timestamp() as f64,
                     );
                 }
                 manager.set_preference_bool(Pref::FETCHES_LINK_TITLES, !enabled, cx);

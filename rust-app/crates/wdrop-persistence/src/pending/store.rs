@@ -5,13 +5,11 @@ use super::{
 };
 use crate::{content, files::CapturedFile};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    },
     path::Path,
 };
 
@@ -70,18 +68,11 @@ impl PendingClipboardStore {
             root: root.to_owned(),
         }
         .clipboard_pending();
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&directory)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-            .open(&directory)?;
+        create_private_dir(&directory)?;
+        // Keep the lock outside the pending directory. Tests and recovery may
+        // replace or remove that directory while the store is still alive.
+        let lock = open_private_file(&root.join(".clipboard-pending.lock"))?;
         lock.lock()?;
-        if lock.metadata()?.permissions().mode() & 0o777 != 0o700 {
-            lock.set_permissions(fs::Permissions::from_mode(0o700))?;
-        }
         Ok(Self { directory, lock })
     }
 
@@ -106,11 +97,7 @@ impl PendingClipboardStore {
             }
             return Ok(record);
         }
-        let temp = tempfile::Builder::new()
-            .prefix(".")
-            .suffix(".writing")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(&self.directory)?;
+        let temp = temporary_directory(&self.directory)?;
         let mut formats = Vec::with_capacity(capture.formats.len());
         for (index, format) in capture.formats.iter().enumerate() {
             write_file(&temp.path().join(format!("{index}.data")), &format.data)?;
@@ -143,7 +130,7 @@ impl PendingClipboardStore {
             file_paths: capture
                 .file_paths
                 .iter()
-                .map(|path| path.as_os_str().as_bytes().to_vec())
+                .map(|path| path.to_string_lossy().into_owned().into_bytes())
                 .collect(),
             source_app: capture.source_app.clone(),
             source_app_name: capture.source_app_name.clone(),
@@ -152,7 +139,7 @@ impl PendingClipboardStore {
             &temp.path().join("manifest.json"),
             &serde_json::to_vec(&manifest)?,
         )?;
-        File::open(temp.path())?.sync_all()?;
+        crate::lifecycle::sync_directory(temp.path())?;
         fs::rename(temp.path(), &path)?;
         self.lock.sync_all()?;
         Ok(Record {
@@ -292,7 +279,7 @@ impl Manifest {
             file_paths: self
                 .file_paths
                 .iter()
-                .map(|bytes| PathBuf::from(std::ffi::OsString::from_vec(bytes.clone())))
+                .map(|bytes| PathBuf::from(String::from_utf8_lossy(bytes).into_owned()))
                 .collect(),
             source_app: self.source_app.clone(),
             source_app_name: self.source_app_name.clone(),
@@ -303,11 +290,11 @@ impl Manifest {
 }
 
 fn write_file(path: &Path, data: &[u8]) -> Result<(), PersistenceError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path)?;
     file.write_all(data)?;
     file.sync_all()?;
     Ok(())
@@ -322,8 +309,38 @@ fn read_file(path: &Path) -> Result<Vec<u8>, PersistenceError> {
 
 fn is_partial(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
-        name.as_bytes().starts_with(b".") && name.as_bytes().ends_with(b".writing")
+        let name = name.to_string_lossy();
+        name.starts_with('.') && name.ends_with(".writing")
     })
+}
+
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(path)
+}
+
+fn open_private_file(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    if file.metadata()?.permissions().mode() & 0o777 != 0o600 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+fn temporary_directory(directory: &Path) -> Result<tempfile::TempDir, PersistenceError> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".").suffix(".writing");
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    Ok(builder.tempdir_in(directory)?)
 }
 
 fn remove_path(path: &Path) -> std::io::Result<()> {

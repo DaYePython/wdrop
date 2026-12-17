@@ -1,6 +1,8 @@
 use super::*;
 use crate::{DatabaseReader, DatabaseWriter};
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use tempfile::tempdir;
 
 impl PendingClipboardStore {
@@ -115,18 +117,21 @@ fn committed_formats_are_private_and_retry_preserves_submillisecond_precision() 
     store.persist(&original, 2).unwrap();
     assert_eq!(store.records().unwrap().len(), 1);
     assert_eq!(store.read(&record).unwrap().capture, original);
-    let path = store.pending_path(original.capture_id);
-    for directory in [path.parent().unwrap(), path.as_path()] {
-        assert_eq!(
-            fs::metadata(directory).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-    }
-    for file in fs::read_dir(path).unwrap() {
-        assert_eq!(
-            file.unwrap().metadata().unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+    #[cfg(unix)]
+    {
+        let path = store.pending_path(original.capture_id);
+        for directory in [path.parent().unwrap(), path.as_path()] {
+            assert_eq!(
+                fs::metadata(directory).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        for file in fs::read_dir(path).unwrap() {
+            assert_eq!(
+                file.unwrap().metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
     original.source_app = None;
     assert!(store.persist(&original, 2).is_err());

@@ -15,12 +15,14 @@ fn max_item_bytes(policy: &RegisteredPreferenceDefaults) -> usize {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code)]
 enum LargeFileChoice {
     Copy,
     Reference,
     Cancel,
 }
 
+#[cfg(target_os = "macos")]
 fn large_file_choice(chinese: bool, bytes: i64) -> LargeFileChoice {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSAlert;
@@ -45,6 +47,11 @@ fn large_file_choice(chinese: bool, bytes: i64) -> LargeFileChoice {
         1001 => LargeFileChoice::Reference,
         _ => LargeFileChoice::Cancel,
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn large_file_choice(_chinese: bool, _bytes: i64) -> LargeFileChoice {
+    LargeFileChoice::Cancel
 }
 
 struct Import {
@@ -75,6 +82,7 @@ impl Import {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn confirm_cut(chinese: bool) -> bool {
     if Mac::preference_bool(
         PreferenceKey::HAS_EXPLAINED_CUT,
@@ -105,6 +113,11 @@ fn confirm_cut(chinese: bool) -> bool {
         Mac::set_preference_bool(PreferenceKey::HAS_EXPLAINED_CUT, true);
     }
     confirmed
+}
+
+#[cfg(not(target_os = "macos"))]
+fn confirm_cut(_chinese: bool) -> bool {
+    false
 }
 
 pub(super) fn start(

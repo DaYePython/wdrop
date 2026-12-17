@@ -175,6 +175,7 @@ fn killed_migration_retries_from_v18_with_a_readable_backup() {
         .take(18)
     {
         let (version, sql) = section.split_once('\n').unwrap();
+        let version = version.trim();
         fixture.execute_batch(sql).unwrap();
         fixture
             .execute(

@@ -266,7 +266,7 @@ pub(super) fn start(trusted: bool, app: &mut App) {
         ..Default::default()
     };
     if let Err(error) = app.open_window(options, move |window, cx| {
-        #[cfg(not(test))]
+        #[cfg(all(not(test), target_os = "macos"))]
         {
             use objc2_app_kit::NSWindowButton;
             if let Ok(native) = Mac::window(window) {

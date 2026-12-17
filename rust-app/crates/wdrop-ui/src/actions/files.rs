@@ -332,7 +332,6 @@ fn copy_to_folder(
     source: &std::path::Path,
     directory: &std::path::Path,
 ) -> Result<(), PersistenceError> {
-    use objc2_foundation::{NSFileManager, NSURL};
     let name = source
         .file_name()
         .ok_or(PersistenceError::ItemUnavailable)?;
@@ -349,10 +348,25 @@ fn copy_to_folder(
         }
         path = directory.join(new_name);
     }
-    NSFileManager::defaultManager()
-        .copyItemAtURL_toURL_error(
-            &*NSURL::from_file_path(source).ok_or(PersistenceError::ItemUnavailable)?,
-            &*NSURL::from_file_path(path).ok_or(PersistenceError::ItemUnavailable)?,
-        )
-        .map_err(|_| PersistenceError::ItemUnavailable)
+    if source.is_dir() {
+        copy_directory(source, &path).map_err(|_| PersistenceError::ItemUnavailable)
+    } else {
+        std::fs::copy(source, &path)
+            .map(|_| ())
+            .map_err(|_| PersistenceError::ItemUnavailable)
+    }
+}
+
+fn copy_directory(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let target = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_directory(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }

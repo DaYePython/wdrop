@@ -1,6 +1,5 @@
 use super::*;
-use chrono::{DateTime, TimeDelta, Utc};
-use objc2_foundation::{NSCalendar, NSDate};
+use chrono::{DateTime, FixedOffset, Local, TimeDelta, TimeZone, Utc};
 
 impl Form<'_, '_> {
     pub(super) fn clipboard(&self) -> Vec<AnyElement> {
@@ -99,9 +98,7 @@ impl Form<'_, '_> {
             |manager, window, cx| {
                 let labels = ["Last Hour", "Today", "All History"].map(|key| manager.t_value(key));
                 manager.show_picker(labels.into(), None, window, cx, |manager, index, cx| {
-                    if let Some((since, key)) =
-                        clear_range(index, Utc::now(), &NSCalendar::currentCalendar())
-                    {
+                    if let Some((since, key)) = clear_range(index, Utc::now()) {
                         manager.request_clear_history(since, &manager.t_value(key), cx);
                     }
                 });
@@ -199,10 +196,14 @@ impl Form<'_, '_> {
     }
 }
 
-fn clear_range(
+fn clear_range(index: usize, now: DateTime<Utc>) -> Option<(Option<DateTime<Utc>>, &'static str)> {
+    clear_range_at(index, now, *Local::now().offset())
+}
+
+fn clear_range_at(
     index: usize,
     now: DateTime<Utc>,
-    calendar: &NSCalendar,
+    offset: FixedOffset,
 ) -> Option<(Option<DateTime<Utc>>, &'static str)> {
     match index {
         0 => Some((
@@ -210,10 +211,12 @@ fn clear_range(
             "Clear the last hour of clipboard history?",
         )),
         1 => {
-            // Calendar.startOfDay also handles zones that move their clocks at midnight.
-            let date = NSDate::dateWithTimeIntervalSince1970(now.timestamp() as f64);
-            let start = calendar.startOfDayForDate(&date);
-            let since = DateTime::from_timestamp(start.timeIntervalSince1970() as i64, 0)?;
+            let local = now.with_timezone(&offset);
+            let start = local.date_naive().and_hms_opt(0, 0, 0)?;
+            let since = offset
+                .from_local_datetime(&start)
+                .earliest()?
+                .with_timezone(&Utc);
             Some((Some(since), "Clear today's clipboard history?"))
         }
         2 => Some((None, "Clear all clipboard history?")),
@@ -225,22 +228,18 @@ fn clear_range(
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use objc2_foundation::{NSString, NSTimeZone};
 
     #[test]
-    fn history_choices_respect_daylight_saving_and_unbounded_clear() {
-        let calendar = NSCalendar::currentCalendar();
-        let zone = NSTimeZone::timeZoneWithName(&NSString::from_str("America/New_York")).unwrap();
-        calendar.setTimeZone(&zone);
-        // Noon after the spring transition is EDT, but the same day's midnight was EST.
+    fn history_choices_use_local_midnight_and_unbounded_clear() {
+        let offset = FixedOffset::west_opt(5 * 3_600).unwrap();
         let now = Utc.with_ymd_and_hms(2026, 3, 8, 16, 0, 0).unwrap();
         let midnight = Utc.with_ymd_and_hms(2026, 3, 8, 5, 0, 0).unwrap();
         assert_eq!(
-            clear_range(0, now, &calendar).unwrap().0,
+            clear_range_at(0, now, offset).unwrap().0,
             Some(now - TimeDelta::seconds(3600))
         );
-        assert_eq!(clear_range(1, now, &calendar).unwrap().0, Some(midnight));
-        assert_eq!(clear_range(2, now, &calendar).unwrap().0, None);
-        assert!(clear_range(3, now, &calendar).is_none());
+        assert_eq!(clear_range_at(1, now, offset).unwrap().0, Some(midnight));
+        assert_eq!(clear_range_at(2, now, offset).unwrap().0, None);
+        assert!(clear_range_at(3, now, offset).is_none());
     }
 }

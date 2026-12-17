@@ -5,16 +5,20 @@ use gpui::{
     PromptLevel, WindowAppearance, canvas, div, rgb, rgba,
 };
 use menus::Menu;
+#[cfg(target_os = "macos")]
 use objc2::{MainThreadMarker, rc::Retained};
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{
     NSApplication, NSRunningApplication, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 
+#[cfg(target_os = "macos")]
 pub(super) struct PromptFocus {
     panel: Retained<NSWindow>,
     previous: Retained<NSRunningApplication>,
 }
 
+#[cfg(target_os = "macos")]
 impl PromptFocus {
     pub(super) fn capture(window: &Window) -> Option<Self> {
         let panel = Mac::window(window).ok()?;
@@ -77,6 +81,20 @@ impl PromptFocus {
             }
             gpui::Timer::after(std::time::Duration::from_millis(20)).await;
         }
+        false
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) struct PromptFocus;
+
+#[cfg(not(target_os = "macos"))]
+impl PromptFocus {
+    pub(super) fn capture(_window: &Window) -> Option<Self> {
+        None
+    }
+
+    pub(super) async fn restore(self) -> bool {
         false
     }
 }
