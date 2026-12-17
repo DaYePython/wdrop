@@ -1,4 +1,4 @@
-use super::management::{ManagementWindow, SettingsPage, StorageAction, symbol};
+use super::management::{ManagementWindow, SettingsPage, StorageAction};
 use super::*;
 use controls::{accent, accent_fill, button, group, row, section, switch};
 use gpui::{

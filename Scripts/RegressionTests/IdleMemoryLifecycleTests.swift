@@ -16,6 +16,8 @@ enum IdleMemoryLifecycleTests {
         try await listsReleaseAndRestore()
         try await lateThumbnailCannotRefill()
         sameTabKeepsSearch()
+        await permissionOnboarding()
+        diskAccessCard()
         await hiddenGuideUnmountsCard()
         print("PASS: \(checks) idle memory lifecycle checks")
     }
@@ -237,10 +239,85 @@ enum IdleMemoryLifecycleTests {
         expect(model.query.isEmpty && model.libraryView == .all, "换标签重置搜索和库视图")
     }
 
+    /// OB-01–03：只记录请求打开的地址，不调用系统设置，不更改实际授权。
+    private static func permissionOnboarding() async {
+        let suite = "wdrop-onboarding-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var urls: [URL] = []
+        let guide = PermissionGuideController { url in
+            urls.append(url)
+            return true
+        }
+        guide.panel.alphaValue = 0
+        guide.panel.ignoresMouseEvents = true
+        guide.isAccessibilityTrusted = { false }
+        func begin() -> OnboardingModel { OnboardingModel(guide: guide, defaults: defaults) }
+
+        let skipped = begin()
+        expect(skipped.step == .permission(.accessibility), "未获辅助功能授权时先引导自动粘贴")
+        skipped.advance()
+        expect(skipped.step == .permission(.fullDiskAccess), "跳过自动粘贴仍可选择完全磁盘访问权限")
+        skipped.advance()
+        expect(skipped.step == .tips && !skipped.automaticPasteEnabled && urls.isEmpty, "两步均跳过不打开系统设置，不误报自动粘贴")
+
+        var returns = 0
+        let model = begin()
+        expect(model.openSettings { returns += 1 }, "打开辅助功能设置")
+        expect(urls.last?.query == "Privacy_Accessibility", "自动粘贴只打开辅助功能")
+        guide.dismissCard()
+        expect(model.step == .permission(.accessibility) && returns == 1, "关闭辅助功能引导回到原步骤")
+        guide.isAccessibilityTrusted = { true }
+        expect(model.openSettings { returns += 1 }, "可以重试授权")
+        await eventually { returns == 2 }
+        expect(model.step == .permission(.fullDiskAccess), "自动粘贴授权成功后进入磁盘权限页")
+        expect(begin().step == .permission(.fullDiskAccess), "启动时已有辅助功能权限只显示磁盘权限页")
+        expect(model.openSettings { returns += 1 }, "打开完全磁盘访问权限设置")
+        expect(urls.last?.query == "Privacy_AllFiles", "磁盘权限打开独立的设置页面")
+        await Task.yield()
+        expect(returns == 2 && model.step == .permission(.fullDiskAccess), "辅助功能已授权不能让磁盘引导自动完成")
+        expect(begin().step == .tips, "系统要求退出并重新打开时继续显示使用提示")
+        guide.cancel()
+        expect(returns == 3 && begin().step == .permission(.fullDiskAccess), "取消时可继续原授权步骤")
+        expect(model.openSettings { returns += 1 }, "重新打开磁盘权限设置")
+        guide.start(.fullDiskAccess)
+        guide.dismissCard()
+        expect(model.step == .tips && returns == 4, "重复打开后手动完成只回到新手提示一次")
+        model.finish()
+        expect(defaults.bool(forKey: Preferences.Key.hasFinishedOnboarding), "关闭引导后不再主动展示")
+        expect(!defaults.bool(forKey: Preferences.Key.resumeOnboardingAtTips), "关闭引导后清除重启进度")
+
+        let failed = PermissionGuideController { _ in false }
+        failed.isAccessibilityTrusted = { true }
+        let retry = OnboardingModel(guide: failed, defaults: defaults)
+        expect(!retry.openSettings { returns += 1 }, "系统设置打开失败时保留引导窗口")
+        expect(retry.step == .permission(.fullDiskAccess) && returns == 4, "打开失败不跳过当前步骤")
+    }
+
+    /// OB-02、OB-03：设置入口也使用相同的面板。手动完成只结束引导，不伪造授权状态。
+    private static func diskAccessCard() {
+        for usesPicker in [false, true] {
+            let guide = PermissionGuideController(usesAppPicker: usesPicker) { _ in true }
+            guide.panel.alphaValue = 0
+            guide.panel.ignoresMouseEvents = true
+            var results: [PermissionGuideController.Outcome] = []
+            guide.start(.accessibility) { results.append($0) }
+            guide.start(.fullDiskAccess) { results.append($0) }
+            expect(results == [.cancelled], "切换权限结束旧引导")
+            guide.follow(CGRect(x: 200, y: 400, width: 700, height: 500))
+            let view = guide.panel.contentView!
+            view.layoutSubtreeIfNeeded()
+            let icon: AppIconDragView? = descendant(in: view)
+            expect(guide.panel.isVisible && (icon == nil) == usesPicker, "仅拖拽版挂载可拖动图标")
+            guide.dismissCard()
+            expect(results == [.cancelled, .finished] && !guide.panel.isVisible, "完成磁盘引导收起面板，不声称已授权")
+        }
+    }
+
     /// Issue #13：卡片上的循环动画在窗口隐藏后仍会逐帧刷新，所以只能在显示期间挂载。
     /// 不打开系统设置，直接传入它的窗口位置；面板全透明，等待期间不接收鼠标。
     private static func hiddenGuideUnmountsCard() async {
-        let guide = AccessibilityGuideController()
+        let guide = PermissionGuideController(usesAppPicker: false)
         let panel = guide.panel
         panel.alphaValue = 0
         panel.ignoresMouseEvents = true

@@ -1,4 +1,4 @@
-//! Background-only card media reads. Only owned Rust values cross into GPUI.
+//! Background card media reads and on-demand image playback.
 use gpui::{
     FontStyle, FontWeight, HighlightStyle, RenderImage, Rgba, StrikethroughStyle, UnderlineStyle,
     http_client::Url, px,
@@ -17,21 +17,43 @@ use objc2_core_graphics::{
 use objc2_foundation::{
     NSAttributedString, NSData, NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString,
 };
-use rusqlite::{Connection, OpenFlags};
-use std::{
-    ops::Range,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use rusqlite::Connection;
+use std::{ops::Range, path::Path, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use wdrop_domain::Zone;
-use wdrop_persistence::ItemSummary;
+use wdrop_persistence::{DatabaseReader, ItemSummary};
+
+mod image_source;
+mod playback;
+#[cfg(test)]
+mod tests;
+use image_source::Animation;
+pub(crate) use image_source::{Bitmap, Poster, large_poster};
+pub(crate) use playback::play;
+
+#[cfg(any(test, feature = "native-smoke"))]
+pub(crate) fn sample_webp() -> Vec<u8> {
+    // Swift v1.4.3 AnimatedImagePreviewTests, lossless two-frame WebP.
+    let encoded = concat!(
+        "UklGRooAAABXRUJQVlA4WAoAAAACAAAAHwAADwAAQU5JTQYAAAD/////AABBTk1G",
+        "KAAAAAAAAAAAAB8AAA8AADwAAAJWUDhMEAAAAC8fwAMAB1CT/kf/AxHR/wBBTk1G",
+        "LgAAAAAAAAAAAB8AAA8AAIIAAABWUDhMFQAAAC8fwAMAB9AZAklbvO3vf//jiIj+BwA=",
+    );
+    NSData::initWithBase64EncodedString_options(
+        NSData::alloc(),
+        &NSString::from_str(encoded),
+        objc2_foundation::NSDataBase64DecodingOptions::empty(),
+    )
+    .unwrap()
+    .to_vec()
+}
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct CardMedia {
     pub app_icon: Option<Arc<RenderImage>>,
     pub tint: Option<Rgba>,
     pub thumbnail: Option<Arc<RenderImage>>,
+    animation: Option<Arc<Animation>>,
     pub pixels: Option<(usize, usize)>,
     pub file_count: usize,
     pub rich: Option<RichText>,
@@ -66,6 +88,7 @@ pub(super) enum MediaTarget {
     Grid(Zone),
     List,
     Inspector,
+    Preview,
 }
 
 pub(super) fn load_media(database: &Path, item: &ItemSummary, target: MediaTarget) -> CardMedia {
@@ -122,11 +145,7 @@ fn read_preview(
     media: &mut CardMedia,
     target: MediaTarget,
 ) -> Option<()> {
-    let mut db = Connection::open_with_flags(
-        database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
+    let mut db = image_source::reader(database)?;
     let db = db.transaction().ok()?;
     if !matches_item(&db, item) {
         return None;
@@ -146,7 +165,12 @@ fn read_preview(
         } else {
             item.row_id
         };
-        media.thumbnail = file_thumbnail(&db, database.parent()?, id);
+        if let Some(poster) = image_source::poster(&db, database, item, id, target) {
+            media.thumbnail = Some(poster.bitmap.render()?);
+            media.animation = poster.animation;
+        } else {
+            media.thumbnail = file_thumbnail(&db, database.parent()?, id);
+        }
     } else if item.kind == "richText" {
         let data:Vec<u8>=db.query_row("SELECT data FROM representation WHERE itemRowID=?1 AND type='public.rtf' AND (SELECT COUNT(DISTINCT itemIndex) FROM representation WHERE itemRowID=?1 AND type IN ('public.utf8-plain-text','public.utf16-plain-text','public.utf16-external-plain-text','public.plain-text','public.url','public.rtf','com.apple.flat-rtfd','public.html'))=1 ORDER BY itemIndex,position LIMIT 1",[item.row_id],|row|row.get(0)).ok()?;
         media.rich = rich_text(data);
@@ -161,39 +185,25 @@ fn read_preview(
             .ok()?;
         media.thumbnail = decode(bytes, 52).map(|(image, _)| image);
     } else if item.kind == "image" {
-        let bytes:Vec<u8>=db.query_row("SELECT data FROM representation WHERE itemRowID=? AND type IN ('public.png','public.jpeg','public.tiff','public.heic','public.heif','public.webp','org.webmproject.webp','com.compuserve.gif','com.microsoft.bmp','public.avif','public.image') ORDER BY itemIndex,position LIMIT 1",[item.row_id],|row|row.get(0)).ok()?;
-        let edge = if target == MediaTarget::List { 64 } else { 480 };
-        let (image, pixels) = decode(bytes, edge)?;
-        media.thumbnail = Some(image);
-        media.pixels = Some(pixels);
+        let poster = image_source::poster(&db, database, item, item.row_id, target)?;
+        media.thumbnail = Some(poster.bitmap.render()?);
+        media.pixels = poster.pixels;
+        media.animation = poster.animation;
     }
     Some(())
 }
 
-fn blob_path(root: &Path, hash: &str) -> Option<PathBuf> {
-    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(root.join("blobs").join(&hash[..2]).join(hash))
-}
-
 fn file_thumbnail(db: &Connection, root: &Path, id: i64) -> Option<Arc<RenderImage>> {
-    let (hash, path, kind): (Option<String>, Option<String>, String) = db
-        .query_row(
-            "SELECT blobHash,lastKnownPath,kind FROM item WHERE rowID=?",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+    let kind: String = db
+        .query_row("SELECT kind FROM item WHERE rowID=?", [id], |r| r.get(0))
         .ok()?;
-    let path = match hash {
-        Some(hash) => blob_path(root, &hash)?,
-        None => PathBuf::from(path?),
-    };
+    let path = DatabaseReader::preview_file_path(db, root, id).ok()?;
     if !path.is_absolute() || !path.exists() {
         return None;
     }
     let name = NSString::from_str(path.to_str()?);
     if matches!(kind.as_str(), "image" | "pdf")
+        && image_source::is_local_file(&path)
         && let Some(image) = NSImage::initWithContentsOfFile(NSImage::alloc(), &name)
         && let Some(image) = native_image(&image, 240)
     {
@@ -209,11 +219,15 @@ fn app_icon(id: &str) -> Option<Arc<RenderImage>> {
     native_image(&workspace.iconForFile(&path), 120)
 }
 
-fn native_image(image: &NSImage, edge: usize) -> Option<Arc<RenderImage>> {
-    let mut rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(edge as f64, edge as f64));
+pub(super) fn native_image(image: &NSImage, edge: usize) -> Option<Arc<RenderImage>> {
+    sized_image(image, NSSize::new(edge as f64, edge as f64))
+}
+
+pub(super) fn sized_image(image: &NSImage, size: NSSize) -> Option<Arc<RenderImage>> {
+    let mut rect = NSRect::new(NSPoint::new(0., 0.), size);
     // SAFETY: The suggested bounds are writable and live throughout the call; no drawing context or hints are supplied.
     let cg = unsafe { image.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
-    rasterize(&cg, edge)
+    rasterize(&cg, size.width.max(size.height) as usize)
 }
 
 pub(super) fn decode(data: Vec<u8>, edge: usize) -> Option<(Arc<RenderImage>, (usize, usize))> {

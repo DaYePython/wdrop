@@ -15,6 +15,7 @@ mod agent;
 pub(super) use agent::disable_agent_access;
 mod browser;
 mod commands;
+pub(super) use commands::folder_color;
 mod controls;
 mod intelligence;
 mod navigation;
@@ -111,6 +112,7 @@ struct SidebarCounts {
 struct Snapshot {
     facets: ItemFacets,
     colors: HashMap<uuid::Uuid, String>,
+    header_colors: HashMap<i64, gpui::Rgba>,
     rows: Vec<ItemSummary>,
     total: u64,
     collections: Vec<CollectionSummary>,
@@ -153,7 +155,7 @@ pub(super) struct ManagementWindow {
     confirmation: Option<Confirmation>,
     shortcut_recording: Option<usize>,
     shortcuts: [String; 3],
-    pub(super) login_error: Option<String>,
+    pub(super) failed_login_change: Option<bool>,
     anchor: Option<i64>,
     sidebar_focus: FocusHandle,
     browser: browser::Browser,
@@ -161,6 +163,7 @@ pub(super) struct ManagementWindow {
     facets: ItemFacets,
     filter_date: DateTime<chrono::Local>,
     collection_colors: HashMap<uuid::Uuid, String>,
+    header_colors: HashMap<i64, gpui::Rgba>,
     categories_expanded: bool,
     observation: Option<Task<()>>,
     mutation_busy: bool,
@@ -234,7 +237,7 @@ impl ManagementWindow {
             confirmation: None,
             shortcut_recording: None,
             shortcuts: Self::shortcut_labels(cx),
-            login_error: None,
+            failed_login_change: None,
             anchor: None,
             sidebar_focus: cx.focus_handle(),
             browser: browser::Browser::default(),
@@ -242,6 +245,7 @@ impl ManagementWindow {
             facets: ItemFacets::default(),
             filter_date: chrono::Local::now(),
             collection_colors: HashMap::new(),
+            header_colors: HashMap::new(),
             categories_expanded: Mac::preference_bool("management.categoriesExpanded", true),
             observation: None,
             mutation_busy: false,
@@ -282,6 +286,12 @@ impl ManagementWindow {
                 manager.shortcut_recording = None;
             } else {
                 manager.shortcuts = Self::shortcut_labels(cx);
+                if manager
+                    .failed_login_change
+                    .is_some_and(|requested| Mac::login_item_status().is_registered() == requested)
+                {
+                    manager.failed_login_change = None;
+                }
             }
             cx.notify();
         })
@@ -522,6 +532,7 @@ impl ManagementWindow {
                     Ok(snapshot) => {
                         this.collections = snapshot.collections;
                         this.collection_colors = snapshot.colors;
+                        this.header_colors = snapshot.header_colors;
                         this.facets = snapshot.facets;
                         this.categories = snapshot.categories;
                         this.counts = snapshot.counts;
@@ -640,41 +651,18 @@ fn read_snapshot(
             .query_items(&ItemQuery::new(QueryScope::Zone(Zone::Clipboard), "", 0))?
             .total_count,
     };
+    let colors = reader.collection_colors()?;
+    let header_colors = loading::header_colors(&reader, &query.scope, &page.rows, &colors)?;
     Ok(Snapshot {
         rows: page.rows,
         total: page.total_count,
         collections: reader.collections()?,
-        colors: reader.collection_colors()?,
+        colors,
+        header_colors,
         categories: reader.facets(&library)?.categories,
         facets: reader.facets(query)?,
         counts,
     })
-}
-
-pub(crate) fn symbol(name: &'static str, color: u32, edge: f32) -> gpui::Div {
-    use std::{cell::RefCell, sync::Arc};
-    type Symbols = HashMap<(&'static str, u32), Option<Arc<gpui::RenderImage>>>;
-    thread_local! { static CACHE: RefCell<Symbols> = RefCell::default(); }
-    let image = CACHE.with_borrow_mut(|cache| {
-        cache
-            .entry((name, color))
-            .or_insert_with(|| {
-                Mac::symbol(name, color)
-                    .and_then(|data| card_media::decode(data, 56))
-                    .map(|(image, _)| image)
-            })
-            .clone()
-    });
-    div()
-        .size(px(edge))
-        .flex_shrink_0()
-        .when_some(image, |el, image| {
-            el.child(
-                gpui::img(image)
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Contain),
-            )
-        })
 }
 
 impl Render for ManagementWindow {
@@ -696,7 +684,7 @@ impl Render for ManagementWindow {
                 .size_full()
                 .child(self.toolbar(dark, cx))
                 .when(self.browse.filtered(), |body| {
-                    body.child(self.active_filters(cx))
+                    body.child(self.active_filters(dark, cx))
                 })
                 .child(self.browser_content(dark, cx))
                 .when(!self.selected.is_empty(), |body| {

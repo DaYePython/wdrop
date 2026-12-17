@@ -1,6 +1,4 @@
 use super::*;
-use gpui::{ObjectFit, RenderImage, img};
-use std::sync::Arc;
 use wdrop_persistence::PersistenceError;
 
 impl ManagementWindow {
@@ -367,7 +365,7 @@ mod tests {
 struct PreviewData {
     item: ItemSummary,
     text: String,
-    image: Option<Arc<RenderImage>>,
+    media: card_media::CardMedia,
 }
 
 impl PreviewData {
@@ -391,9 +389,8 @@ impl PreviewData {
         if let Some((end, _)) = text.grapheme_indices(true).nth(20_000) {
             text.truncate(end);
         }
-        let image =
-            card_media::load_media(path, &item, card_media::MediaTarget::Inspector).thumbnail;
-        Ok(Self { item, text, image })
+        let media = card_media::load_media(path, &item, card_media::MediaTarget::Preview);
+        Ok(Self { item, text, media })
     }
 
     fn set_title(&self, window: &mut Window, chinese: bool) {
@@ -428,7 +425,7 @@ impl Preview {
         let row = data.item.row_id;
         let id = data.item.id.expect("item_summary matched a UUID");
         cx.on_release(|view, cx| {
-            if let Some(image) = view.data.image.take() {
+            if let Some(image) = view.data.media.thumbnail.take() {
                 cx.drop_image(image, None);
             }
         })
@@ -447,7 +444,7 @@ impl Preview {
                 if weak
                     .update_in(cx, |view, window, cx| match update {
                         Ok(data) => {
-                            if let Some(old) = view.data.image.take() {
+                            if let Some(old) = view.data.media.thumbnail.take() {
                                 cx.drop_image(old, Some(window));
                             }
                             data.set_title(window, chinese);
@@ -508,13 +505,8 @@ impl Render for Preview {
                     )
                 },
             )
-            .when_some(self.data.image.clone(), |el, image| {
-                el.child(
-                    img(image)
-                        .w_full()
-                        .h(px(320.))
-                        .object_fit(ObjectFit::Contain),
-                )
+            .when_some(self.data.media.preview_image(false, true), |el, image| {
+                el.child(div().w_full().h(px(320.)).child(image))
             })
             .child(
                 div()

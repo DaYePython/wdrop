@@ -27,6 +27,7 @@ impl Cache {
 pub(super) struct Inspector {
     target: Option<(i64, Option<Uuid>, bool)>,
     pub(super) revealed: bool,
+    pub(super) hovering_image: bool,
     pub(super) detail: Option<Detail>,
     pub(super) text_anchor: Option<usize>,
     pub(super) text_selection: Range<usize>,
@@ -37,7 +38,6 @@ pub(super) struct Inspector {
 pub(super) struct Detail {
     pub(super) media: CardMedia,
     pub(super) text: Option<String>,
-    pub(super) collection: Option<Uuid>,
     pub(super) deleted_at: Option<DateTime<Utc>>,
     pub(super) health: Option<wdrop_domain::ReferenceHealth>,
     pub(super) bytes: Option<i64>,
@@ -115,21 +115,15 @@ impl ManagementWindow {
         } else {
             MediaTarget::Grid(self.browse.scope.zone())
         };
-        let membership = !list
-            && !self.collection_colors.is_empty()
-            && matches!(
-                self.section,
-                Section::Library | Section::Category(_) | Section::RecentlyDeleted
-            );
         let deleted = self.section == Section::RecentlyDeleted;
         let read = cx.background_spawn(async move {
-            let db = (list || membership || deleted)
+            let db = (list || deleted)
                 .then(|| metadata_reader(&database))
                 .flatten();
             let mut reader = None;
             let mut loaded = Vec::with_capacity(items.len());
             for (index, item) in items {
-                let mut detail = metadata(db.as_ref(), &item, list, membership, deleted);
+                let mut detail = metadata(db.as_ref(), &item, list, deleted);
                 if card_media::needed(&item) {
                     detail.media = card_media::load_media(&database, &item, target);
                 }
@@ -222,7 +216,7 @@ impl ManagementWindow {
         let deleted = self.section == Section::RecentlyDeleted;
         let read = cx.background_spawn(async move {
             let db = metadata_reader(&database);
-            let mut detail = metadata(db.as_ref(), &item, true, false, deleted);
+            let mut detail = metadata(db.as_ref(), &item, true, deleted);
             if item.storage == wdrop_domain::StorageMode::Reference
                 && let Some(id) = item.id
             {
@@ -268,7 +262,7 @@ impl ManagementWindow {
     }
 }
 
-// ItemSummary omits these three fields. Read only the visible rows, including on pre-v19 stores.
+// Load sizes and expiration dates only for visible rows, including on pre-v19 stores.
 fn metadata_reader(path: &Path) -> Option<Connection> {
     Connection::open_with_flags(
         path,
@@ -277,13 +271,7 @@ fn metadata_reader(path: &Path) -> Option<Connection> {
     .ok()
 }
 
-fn metadata(
-    db: Option<&Connection>,
-    item: &ItemSummary,
-    size: bool,
-    membership: bool,
-    deleted: bool,
-) -> Detail {
+fn metadata(db: Option<&Connection>, item: &ItemSummary, size: bool, deleted: bool) -> Detail {
     let mut detail = Detail::default();
     let Some(db) = db.and_then(|db| db.unchecked_transaction().ok()) else {
         return detail;
@@ -299,13 +287,6 @@ fn metadata(
             "SELECT SUM(length(data)) FROM representation WHERE itemRowID=?"
         };
         detail.bytes = db.query_row(sql, [row_id], |r| r.get(0)).ok();
-    }
-    if membership {
-        detail.collection = db.query_row(
-            "SELECT c.id FROM collectionItem link JOIN itemCollection c ON c.rowID=link.collectionRowID
-             WHERE link.itemRowID=? ORDER BY link.addedAt DESC,link.collectionRowID DESC LIMIT 1",
-            [row_id], |r| r.get(0).map(Uuid::from_bytes),
-        ).ok();
     }
     if deleted {
         detail.deleted_at = db

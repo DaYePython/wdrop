@@ -63,10 +63,38 @@ fn check_placement(mtm: MainThreadMarker) {
     );
 }
 
+fn check_login_item() {
+    let bundle = objc2_foundation::NSBundle::mainBundle();
+    let identifier = bundle
+        .bundleIdentifier()
+        .expect("run inside a fixture bundle");
+    assert!(
+        identifier
+            .to_string()
+            .starts_with("com.yepyeel.wdrop.test.login.")
+    );
+    let before = Mac::login_item_status();
+    assert!(!before.is_registered(), "login fixture must start disabled");
+    let registration = Mac::set_login_item_enabled(true);
+    let registered = Mac::login_item_status();
+    // Always attempt cleanup before asserting the observed registration result.
+    let removal = Mac::set_login_item_enabled(false);
+    let after = Mac::login_item_status();
+    println!("Login item {before:?} -> {registered:?} -> {after:?}");
+    removal.expect("unregister login fixture");
+    assert_eq!(after, before);
+    registration.expect("register login fixture");
+    assert!(registered.is_registered());
+    println!("PASS ServiceManagement registration and removal");
+}
+
 fn main() {
     autoreleasepool(|_| {
         let mtm = MainThreadMarker::new().unwrap();
         let _app = NSApplication::sharedApplication(mtm);
+        if std::env::args().nth(1).as_deref() == Some("--login-item") {
+            return check_login_item();
+        }
         Mac::isolate_smoke_preferences();
         check_placement(mtm);
         Mac::set_preference_bool("general.statusItemVisible", true);

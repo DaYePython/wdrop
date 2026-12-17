@@ -153,8 +153,17 @@ impl ManagementWindow {
         }
         let detail = inspector.detail.as_ref();
         if item.is_file || item.kind == "image" {
-            let thumbnail = detail.and_then(|d| d.media.thumbnail.clone());
+            let thumbnail =
+                detail.and_then(|d| d.media.preview_image(inspector.hovering_image, false));
             let media = div()
+                .id(("inspector-image", id as u64))
+                .debug_selector(|| "inspector-image".into())
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if this.inspected_item().is_some_and(|item| item.row_id == id) {
+                        this.browser.inspector.hovering_image = *hovered;
+                        cx.notify();
+                    }
+                }))
                 .flex()
                 .w_full()
                 .h(px(164.))
@@ -164,9 +173,7 @@ impl ManagementWindow {
                 .when(thumbnail.is_none(), |el| {
                     el.child(symbol(table::kind_symbol(item), 0x949499, 30.))
                 })
-                .when_some(thumbnail, |el, image| {
-                    el.child(img(image).size_full().object_fit(ObjectFit::Contain))
-                });
+                .when_some(thumbnail, |el, image| el.child(image));
             let surface = surface.child(media);
             return match detail.and_then(|d| d.text.as_deref()) {
                 Some(text) => surface

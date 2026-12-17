@@ -265,6 +265,17 @@ impl DatabaseWriter {
         now: DateTime<Utc>,
     ) -> Result<(), PersistenceError> {
         let db = self.transaction()?;
+        Self::mark_used_in(&db, ids, moves_to_front, now)?;
+        db.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn mark_used_in(
+        db: &Connection,
+        ids: &[Uuid],
+        moves_to_front: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(), PersistenceError> {
         for (offset, id) in ids.iter().enumerate() {
             let time = timestamp(now - chrono::Duration::milliseconds(offset as i64));
             db.execute(
@@ -275,7 +286,6 @@ impl DatabaseWriter {
                 params![time, moves_to_front, id.as_bytes()],
             )?;
         }
-        db.commit()?;
         Ok(())
     }
 }

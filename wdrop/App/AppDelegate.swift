@@ -17,8 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// ST-24：Sheet 和管理窗口共用的集合列表。
     private var collections: CollectionList?
     private let confirmation = ConfirmationController()
-    /// OB-02：拖拽授权，首次启动引导、设置和「去开启」提示共用。
-    private let accessibilityGuide = AccessibilityGuideController()
+    /// OB-02：权限引导，首次启动引导、设置和「去开启」提示共用。
+    private let permissionGuide = PermissionGuideController()
     /// OB-01：首次启动引导，关闭后释放。
     private var onboarding: OnboardingWindowController?
 
@@ -44,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             onOpenSettings: { [weak self] in self?.showSettings() },
             onOpenManager: { [weak self] in self?.showManager() },
             onInstallUpdate: { [weak self] in self?.showUpdate() },
-            onOpenAccessibilityGuide: { [weak self] in self?.accessibilityGuide.start() })
+            onOpenAccessibilityGuide: { [weak self] in self?.permissionGuide.start(.accessibility) })
         self.sheetController = sheetController
 
         let idleMemory = IdleMemoryController(
@@ -111,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         #if DEBUG
             DebugCommands.install(
-                sheetController: sheetController, updates: updates, guide: accessibilityGuide,
+                sheetController: sheetController, updates: updates, guide: permissionGuide,
                 onboarding: { [weak self] in self?.showOnboarding() },
                 manager: { [weak self] in
                     self?.showManager()
@@ -134,21 +134,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return false
     }
 
-    /// OB-01：第一次启动时带用户授权。已经有权限（如重装后）时不打扰。
+    /// OB-01：已有用户不重复引导。自动粘贴已开启时直接从可选的磁盘权限开始。
     private func showOnboardingIfNeeded() {
-        let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: Preferences.Key.hasFinishedOnboarding) else { return }
-        if AutoPaste.isAccessibilityTrusted {
-            defaults.set(true, forKey: Preferences.Key.hasFinishedOnboarding)
-        } else {
-            showOnboarding()
-        }
+        guard !UserDefaults.standard.bool(forKey: Preferences.Key.hasFinishedOnboarding) else { return }
+        showOnboarding()
     }
 
     private func showOnboarding() {
         let controller =
             onboarding
-            ?? OnboardingWindowController(guide: accessibilityGuide) { [weak self] in self?.onboarding = nil }
+            ?? OnboardingWindowController(guide: permissionGuide) { [weak self] in self?.onboarding = nil }
         onboarding = controller
         controller.show()
     }
@@ -199,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 previews: sheetController.cards.previews,
                 classification: services.classification, updates: updates.state, statusItem: statusItemController,
                 recorder: services.clipboardRecorder, agentAccess: services.agentAccess,
-                onOpenAccessibilityGuide: { [weak self] in self?.accessibilityGuide.start() },
+                onOpenPermissionGuide: { [weak self] in self?.permissionGuide.start($0) },
                 onQuickLook: { [weak self] item in self?.showManagementQuickLook(item) })
         managementWindowController = controller
         controller.onVisibilityChange = { [weak idleMemory] in idleMemory?.activityChanged() }

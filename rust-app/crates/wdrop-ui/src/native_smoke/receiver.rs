@@ -24,11 +24,31 @@ pub(super) async fn test(
     );
     let board = NSPasteboard::pasteboardWithName(&NSString::from_str(name));
     let destination = target.clone();
+    let native = std::env::var_os("WDROP_PASTE_NATIVE").is_some();
+    if native {
+        let executable =
+            objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+                .and_then(|app| app.executableURL())
+                .and_then(|url| url.to_file_path())
+                .and_then(|path| path.canonicalize().ok());
+        check(
+            executable == Some(root.join("Receiver").canonicalize().unwrap()),
+            "verified disposable paste receiver",
+        );
+        check(
+            Mac::accessibility_is_trusted(),
+            "Accessibility for targeted key events",
+        );
+    }
     let fixture = std::rc::Rc::new(wdrop_platform_macos::PasteFixture {
         target: pid,
         trusted: true.into(),
         secure: false.into(),
-        deliver: Box::new(move || command(&destination, "paste")),
+        deliver: if native {
+            None
+        } else {
+            Some(Box::new(move || command(&destination, "paste")))
+        },
     });
     let original = handle
         .update(cx, |sheet, _, _| {
@@ -40,7 +60,11 @@ pub(super) async fn test(
     let result = target.join("result");
     check(
         wait_until(&handle, cx, |s| !s.shown && result.exists()).await,
-        "Return delivers to the named receiver",
+        if native {
+            "Return posts Command-V to the AppKit receiver"
+        } else {
+            "Return delivers to the named receiver"
+        },
     );
     let payload = "Review is Friday at 3 PM.\nBring the second draft and the notes from last time.";
     let expected = format!(
@@ -146,5 +170,124 @@ pub(super) async fn test(
     check(
         wait_until(&handle, cx, |s| !s.loading && panel.isKeyWindow()).await,
         "reopen after controlled delivery",
+    );
+    if std::env::var("WDROP_TEST_DRAG_OUT").as_deref() == Ok("1") {
+        drag_out(handle, panel, &target, cx).await;
+    }
+}
+
+async fn drag_out(
+    handle: WindowHandle<SheetWindow>,
+    panel: &NSWindow,
+    target: &Path,
+    cx: &mut AsyncApp,
+) {
+    use wdrop_domain::PreferenceKey as Pref;
+    const PAYLOAD: &str = "Shelf drag fixture";
+    let database = handle.read_with(cx, |s, _| s.database.clone()).unwrap();
+    let writer = wdrop_persistence::DatabaseWriter::open(&database).unwrap();
+    let (row, id) = writer
+        .add_content(
+            &[Representation::plain_text(PAYLOAD)],
+            Zone::Shelf,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let reader = DatabaseReader::open(&database).unwrap();
+    let writable = handle
+        .update(cx, |s, _, cx| {
+            s.choose(Choice::View(Scope::Shelf), cx);
+            std::mem::replace(&mut s.writable, true)
+        })
+        .unwrap();
+    let delivered = target.join("drop");
+    let ended = target.join("drag-end");
+    for mode in ["cancel", "keep", "remove"] {
+        let remove = mode == "remove";
+        Mac::set_preference_bool(Pref::SHEET_HIDES_AFTER_DRAG, mode != "keep");
+        Mac::set_preference_bool(Pref::SHELF_REMOVES_DRAGGED_ITEMS, mode != "keep");
+        check(
+            wait_until(&handle, cx, |s| {
+                !s.loading
+                    && s.shown
+                    && s.items().first().is_some_and(|i| i.id == Some(id))
+                    && s.scroll.bounds_for_item(0).is_some()
+            })
+            .await,
+            "Shelf card available for drag",
+        );
+        let point = handle
+            .read_with(cx, |s, _| s.scroll.bounds_for_item(0).unwrap().center())
+            .unwrap();
+        let x = panel.frame().origin.x + f64::from(f32::from(point.x));
+        let y = panel.frame().origin.y + panel.frame().size.height - f64::from(f32::from(point.y));
+        command(
+            target,
+            &format!("drag {mode} {} {x} {y}", std::process::id()),
+        );
+        check(
+            wait_until(&handle, cx, |s| s.drag.active).await,
+            "AppKit accepted the card drag",
+        );
+        check(
+            wait_until(&handle, cx, |s| {
+                ended.exists() && !s.drag.active && !s.mutation_busy
+            })
+            .await,
+            "card drag ended",
+        );
+        check(
+            fs::read_to_string(&ended).as_deref().ok() == Some("done"),
+            "fixture windows visible during the drag",
+        );
+        fs::remove_file(&ended).unwrap();
+        if mode == "cancel" {
+            check(!delivered.exists(), "rejected drag did not deliver");
+        } else {
+            check(
+                fs::read_to_string(&delivered).as_deref().ok() == Some(PAYLOAD),
+                "external receiver read the card text",
+            );
+            fs::remove_file(&delivered).unwrap();
+        }
+        check(
+            panel.isVisible() != remove && panel.alphaValue() == 1. && !panel.ignoresMouseEvents(),
+            "drag-out visibility preference and panel restoration",
+        );
+        check(
+            reader.recent_items("shelf", 1).unwrap().is_empty() == remove,
+            "drag-out Shelf removal preference",
+        );
+    }
+    handle
+        .update(cx, |s, w, cx| s.show(Zone::Shelf, w, cx))
+        .unwrap();
+    check(
+        wait_until(&handle, cx, |s| {
+            !s.loading && panel.isKeyWindow() && s.undo.is_some()
+        })
+        .await,
+        "Shelf drag receipt survives reopening",
+    );
+    key(panel, "z", 6, true);
+    check(
+        wait_until(&handle, cx, |s| {
+            !s.mutation_busy && s.items().first().is_some_and(|i| i.id == Some(id))
+        })
+        .await,
+        "Command-Z restores the dragged Shelf item",
+    );
+    writer.mark_deleted(&[row]).unwrap();
+    handle
+        .update(cx, |s, _, cx| {
+            s.writable = writable;
+            s.choose(Choice::View(Scope::Clipboard), cx);
+        })
+        .unwrap();
+    check(
+        wait_until(&handle, cx, |s| !s.loading && s.items().len() == 5).await,
+        "return from drag fixture",
     );
 }

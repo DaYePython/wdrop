@@ -1,6 +1,6 @@
 use super::{
     ManagementWindow, SettingsPage,
-    settings::{button, row, section, switch},
+    settings::{button, choice_button, icon_button, row, section, switch},
 };
 use gpui::{AnyElement, App, Context, Div, ElementId, Stateful, div, prelude::*, px};
 use std::path::{Path, PathBuf};
@@ -166,6 +166,20 @@ impl Form<'_, '_> {
         }))
     }
 
+    fn choice(
+        &self,
+        id: impl Into<ElementId>,
+        label: String,
+        selected: bool,
+        click: impl Fn(&mut ManagementWindow, &mut Cx) + 'static,
+    ) -> Stateful<Div> {
+        self.action(
+            choice_button(id, label, selected, self.dark),
+            !selected,
+            click,
+        )
+    }
+
     fn button(
         &self,
         id: impl Into<ElementId>,
@@ -206,9 +220,11 @@ pub(super) fn sections(
                 m.intelligence.redirect = None;
                 m.settings_page(from, cx);
             }))
-            .child(form.button("ai-close", "×", true, |m, _| {
-                m.intelligence.redirect = None
-            }));
+            .child(
+                form.action(icon_button("ai-close", "xmark", dark), true, |m, _| {
+                    m.intelligence.redirect = None
+                }),
+            );
         sections.push(form.section("AI", vec![form.row(message, None, actions)]));
     }
     match page {

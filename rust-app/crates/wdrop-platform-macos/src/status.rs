@@ -1,4 +1,5 @@
 mod drop_mode;
+pub use drop_mode::PromiseDelivery;
 mod shortcuts;
 
 use std::{

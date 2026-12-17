@@ -23,7 +23,7 @@ final class ManagementWindowController: NSWindowController, NSWindowDelegate, It
         library: Library, collections: CollectionList, confirmation: ConfirmationController, previews: PreviewLoader,
         classification: ClassificationController, updates: UpdateState, statusItem: StatusItemController,
         recorder: ClipboardRecorder, agentAccess: AgentAccessController,
-        onOpenAccessibilityGuide: @escaping () -> Void,
+        onOpenPermissionGuide: @escaping (GuidedPermission) -> Void,
         onQuickLook: @escaping (Item) -> Void = { _ in }
     ) {
         let progressToast = ProgressToastController()
@@ -36,7 +36,7 @@ final class ManagementWindowController: NSWindowController, NSWindowDelegate, It
             rootView: ManagementView(
                 model: model, classification: classification, updates: updates, statusItem: statusItem,
                 recorder: recorder, agentAccess: agentAccess,
-                onOpenAccessibilityGuide: onOpenAccessibilityGuide))
+                onOpenPermissionGuide: onOpenPermissionGuide))
         // 工具栏和窗口标题由 SwiftUI 的 .toolbar 和 .navigationTitle 提供
         hostingController.sceneBridgingOptions = [.toolbars, .title]
         let window = NSWindow(contentViewController: hostingController)

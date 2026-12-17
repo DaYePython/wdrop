@@ -9,10 +9,11 @@ struct ItemPreview: View {
     let previews: PreviewLoader
     /// 卡片可能只读了全文的开头（`ItemRow`）。
     var isTextTruncated = false
+    var isHovering = false
 
     var body: some View {
         if item.isFile {
-            FilePreview(item: item, previews: previews)
+            FilePreview(item: item, previews: previews, isHovering: isHovering)
         } else {
             switch item.kind {
             case .text: SearchableTextPreview(item: item, previews: previews, isTruncated: isTextTruncated)
@@ -20,7 +21,7 @@ struct ItemPreview: View {
             case .link: LinkPreview(item: item, previews: previews, isTruncated: isTextTruncated)
             // ST-25：标题可以重命名，色值始终来自保存的内容。
             case .color: ColorPreview(hex: item.searchText)
-            case .image: ImagePreview(item: item, previews: previews)
+            case .image: ImagePreview(item: item, previews: previews, isHovering: isHovering)
             default: FilePreview(item: item, previews: previews)
             }
         }
@@ -305,7 +306,8 @@ private struct ColorPreview: View {
 private struct ImagePreview: View {
     let item: Item
     let previews: PreviewLoader
-    @State private var image: NSImage?
+    let isHovering: Bool
+    @State private var image: PreviewLoader.Image?
 
     var body: some View {
         // 图片完整显示（类似 CSS 的 background-size: contain）：长边铺满，另一边留白，留白处是棋盘格。
@@ -316,11 +318,9 @@ private struct ImagePreview: View {
             }
             .overlay {
                 if let image {
-                    Image(nsImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
+                    PreviewThumbnail(image: image, item: item, previews: previews, isHovering: isHovering)
                         #if DEBUG
-                            .onAppear { PreviewDisplayProbe.didDisplay?(item.id, image) }
+                            .onAppear { PreviewDisplayProbe.didDisplay?(item.id, image.image) }
                         #endif
                 } else {
                     Image(systemName: "photo")
@@ -330,7 +330,7 @@ private struct ImagePreview: View {
             }
             .clipped()
             .task(id: item.id) {
-                image = await previews.image(for: item)?.image
+                image = await previews.image(for: item)
             }
     }
 }
@@ -380,7 +380,8 @@ private struct FilePreview: View {
 
     let item: Item
     let previews: PreviewLoader
-    @State private var image: NSImage?
+    var isHovering = false
+    @State private var image: PreviewLoader.Image?
     @State private var fileCount: Int?
     @Environment(\.cardSize) private var cardSize
 
@@ -424,19 +425,17 @@ private struct FilePreview: View {
                 guard !Task.isCancelled else { return }
                 if let info, info.count > 0 {
                     fileCount = info.count
-                    image = await previews.image(for: info.firstFile)?.image
+                    image = await previews.image(for: info.firstFile)
                     return
                 }
             }
-            image = await previews.image(for: item)?.image
+            image = await previews.image(for: item)
         }
     }
 
     @ViewBuilder private var thumbnail: some View {
         if let image {
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
+            PreviewThumbnail(image: image, item: item, previews: previews, isHovering: isHovering)
                 .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
         } else {
             Image(systemName: "doc")

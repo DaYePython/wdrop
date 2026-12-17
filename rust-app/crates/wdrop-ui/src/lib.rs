@@ -13,6 +13,7 @@ use wdrop_platform_macos::PlatformCapabilities as Mac;
 mod actions;
 mod card_media;
 mod cards;
+mod drag;
 mod loading;
 mod management;
 mod management_settings;
@@ -86,6 +87,7 @@ pub fn run() {
         }
     });
     app.run(move |cx: &mut App| {
+        Mac::install_application_icon();
         TextInput::bind_keys(cx);
         let panel = open_sheet(
             paths,
@@ -153,6 +155,7 @@ fn open_sheet(
                 if !window.is_window_active()
                     && this.shown
                     && !this.save_prompt_open
+                    && !this.drag.active
                     && this.dialog_task.is_none()
                 {
                     this.hide(window, cx);
@@ -195,8 +198,10 @@ struct SheetWindow {
     previews: HashMap<i64, Option<String>>,
     facets: ItemFacets,
     collections: Vec<CollectionSummary>,
+    header_colors: HashMap<i64, gpui::Rgba>,
     selection: Selection,
     hovered: Option<i64>,
+    drag: drag::CardGesture,
     media: HashMap<i64, card_media::CardMedia>,
     command_held: bool,
     scroll: ScrollHandle,
@@ -287,8 +292,10 @@ impl SheetWindow {
             previews: HashMap::new(),
             facets: ItemFacets::default(),
             collections: Vec::new(),
+            header_colors: HashMap::new(),
             selection: Selection::default(),
             hovered: None,
+            drag: Default::default(),
             media: HashMap::new(),
             media_task: None,
             command_held: false,
@@ -367,6 +374,9 @@ impl SheetWindow {
             Mac::remember_sheet_tab(self.browse.scope.zone());
         }
         self.shown = false;
+        if !self.drag.active {
+            self.drag = drag::CardGesture::default();
+        }
         self.quick_look = None;
         self.undo = None;
         self.dialog_task = None;
@@ -379,6 +389,7 @@ impl SheetWindow {
         self.command_held = false;
         self.media.clear();
         self.rows.clear();
+        self.header_colors.clear();
         self.previews.clear();
         self.selection.reset(0);
         window.focus(&self.focus_handle);

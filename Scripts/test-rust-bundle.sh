@@ -14,6 +14,7 @@ for helper in wdrop-agent wdrop-mcp; do
     codesign --verify --strict "$app/Contents/MacOS/$helper"
 done
 test -s "$app/Contents/Resources/AppIcon.icns"
+test -s "$app/Contents/Resources/Assets.car"
 test_dir="$(mktemp -d "${TMPDIR:-/tmp}/wdrop-bundle-test.XXXXXX")"
 trap 'rm -rf "$test_dir"' EXIT
 xcrun swiftc Scripts/RegressionTests/RustBundleWindow.swift -o "$test_dir/check-window"
@@ -42,9 +43,23 @@ with (app / 'Contents/Info.plist').open('rb') as stream:
     info = plistlib.load(stream)
 if info.get('CFBundleIdentifier') != 'com.yepyeel.wdrop.rust.dev' or not info.get('LSUIElement'):
     raise SystemExit('Expected the wdrop development menu bar app')
+assert info['CFBundleIconName'] == info['CFBundleIconFile'] == 'AppIcon'
+
+services = {entry['NSMessage']: entry for entry in info['NSServices']}
+assert set(services) == {'addToShelf', 'pinToLibrary'}
+for language in ('en', 'zh-Hans'):
+    strings = app / f'Contents/Resources/{language}.lproj/ServicesMenu.strings'
+    with strings.open('rb') as stream:
+        menu = plistlib.load(stream)
+    for entry in services.values():
+        assert entry['NSRequiredContext']['NSApplicationIdentifier'] == 'com.apple.finder'
+        assert entry['NSSendFileTypes'] == ['public.item'] and entry['NSPortName'] == info['CFBundleName']
+        key = entry['NSMenuItem']['default']
+        assert menu[key] and (language == 'en' or menu[key] != key)
+print('PASS both Finder services and English and Simplified Chinese menu resources')
 
 
-def verify(mode, connection, version, digest):
+def verify(mode, connection, version, digest, card=None):
     ignored = root / 'ignored'
     env = os.environ.copy()
     env['WDROP_DATA_DIRECTORY'] = str(ignored if mode == 'argument' else store)
@@ -53,9 +68,16 @@ def verify(mode, connection, version, digest):
     args = [str(app / 'Contents/MacOS/wdrop')]
     if mode == 'argument':
         args.append(str(store))
+    check = [str(root / 'check-window')]
+    if card:
+        # NSArgumentDomain overrides the card size for this process only.
+        args.extend(['-sheet.cardSize', card, '-sheet.defaultTab', 'lastUsed', '-sheet.lastTab', 'library'])
     process = subprocess.Popen(args, env=env)
     try:
-        subprocess.run([str(root / 'check-window'), str(process.pid), target], check=True, timeout=10)
+        check.extend([str(process.pid), target])
+        if card:
+            check.append(str({'small': 280, 'medium': 316, 'large': 362}[card]))
+        subprocess.run(check, check=True, timeout=10)
         # Allow at least two active polling intervals and the initial cleanup to run.
         time.sleep(1.3)
         records = subprocess.check_output(
@@ -91,4 +113,6 @@ with closing(sqlite3.connect(database)) as connection:
     version = connection.execute('PRAGMA data_version').fetchone()
     for mode in ['argument', 'environment', 'management', 'settings']:
         verify(mode, connection, version, digest)
+    for card in ['small', 'medium', 'large']:
+        verify('argument', connection, version, digest, card)
 PY

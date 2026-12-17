@@ -30,7 +30,8 @@ pub struct PasteFixture {
     pub target: i32,
     pub trusted: std::cell::Cell<bool>,
     pub secure: std::cell::Cell<bool>,
-    pub deliver: Box<dyn Fn()>,
+    /// A controlled AppKit receiver can consume the real key event on its own named board.
+    pub deliver: Option<Box<dyn Fn()>>,
 }
 
 fn frontmost() -> Option<i32> {
@@ -40,7 +41,7 @@ fn frontmost() -> Option<i32> {
 }
 
 impl PasteRequest {
-    /// Named boards support capture and replay but can never trigger a system paste.
+    /// Named boards are copy-only unless a native smoke receiver is explicitly attached.
     pub fn prepare(private_board: Option<Retained<NSPasteboard>>) -> Self {
         let pasteboard_count = private_board.as_ref().map_or_else(
             || NSPasteboard::generalPasteboard().changeCount(),
@@ -147,8 +148,13 @@ impl PasteRequest {
             if fixture.target != target_pid {
                 return Some(PasteOutcome::Cancelled);
             }
-            (fixture.deliver)();
-            return Some(PasteOutcome::Pasted);
+            if let Some(deliver) = &fixture.deliver {
+                deliver();
+                return Some(PasteOutcome::Pasted);
+            }
+            if !accessibility_trusted() || secure_input_enabled() {
+                return Some(PasteOutcome::Cancelled);
+            }
         }
         if let Err(error) = post_command_v(target_pid) {
             eprintln!("Automatic paste failed: {error}");

@@ -1,4 +1,4 @@
-use super::{Layout, ManagementWindow, Section, commands::folder_color, intelligence, symbol};
+use super::{Layout, ManagementWindow, Section, intelligence, symbol};
 use crate::{
     CardLayout, Mac, card_border_color, cards::Card, secondary_text_color, tab_track_color,
 };
@@ -225,12 +225,19 @@ impl ManagementWindow {
                 }
             }
             Layout::List => {
-                visible = visible.children(
+                visible = visible.px(px(8.)).children(
                     viewport
                         .visible
                         .clone()
                         .map(|index| self.browser_row(index, dark, cx)),
                 );
+                if self.total == self.rows.len() as u64 && viewport.content < viewport.height {
+                    let visible_slots = (viewport.height / ROW).floor() as usize;
+                    visible = visible.children(
+                        (self.rows.len()..visible_slots)
+                            .map(|index| table::row_background(index, dark)),
+                    );
+                }
             }
         }
         let mut content = div()
@@ -333,13 +340,7 @@ impl ManagementWindow {
         let item = &self.rows[index];
         let id = item.row_id;
         let detail = self.browser.cache.get(id);
-        let collection = match self.section {
-            Section::Collection(id) => Some(id),
-            Section::Clipboard => None,
-            _ => detail.and_then(|row| row.collection),
-        }
-        .and_then(|id| self.collection_colors.get(&id))
-        .map(|name| rgb(folder_color(name)));
+        let collection = self.header_colors.get(&id).copied();
         let expiry = detail
             .and_then(|row| row.deleted_at)
             .map(|date| self.expiry_badge(date));

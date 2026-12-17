@@ -1,6 +1,8 @@
 use super::{Context, ManagementAction, ManagementWindow};
 
-pub(super) use crate::management_settings::controls::{button, row, section, switch};
+pub(super) use crate::management_settings::controls::{
+    button, choice_button, icon_button, row, section, switch,
+};
 
 impl ManagementWindow {
     pub(crate) fn settings_database(&self) -> &std::path::Path {
@@ -23,8 +25,12 @@ impl ManagementWindow {
         }
     }
 
-    pub(crate) fn accessibility_settings(&mut self, cx: &mut Context<Self>) {
-        if self.can_write() && !super::onboarding::open_from_privacy(self.chinese, cx) {
+    pub(crate) fn permission_settings(
+        &mut self,
+        permission: wdrop_platform_macos::GuidedPermission,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_write() && !super::onboarding::open_from_privacy(permission, self.chinese, cx) {
             self.show_notice(self.t_value("Couldn't change this setting. Try again."), cx);
         }
     }

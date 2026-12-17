@@ -195,6 +195,42 @@ fn marked_text_and_emoji_are_committed_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn library_headers_follow_the_current_collection_and_stack_parent(cx: &mut TestAppContext) {
+    let dir = fixture();
+    let db = Connection::open(dir.path().join("wdrop.sqlite")).unwrap();
+    db.execute_batch(
+        "
+        ALTER TABLE itemCollection ADD COLUMN color TEXT DEFAULT 'blue';
+        ALTER TABLE collectionItem ADD COLUMN addedAt INTEGER DEFAULT 1;
+        INSERT INTO itemCollection VALUES (2, randomblob(16), 'Other', 'orange');
+        INSERT INTO collectionItem VALUES (2, 1, 1), (1, 5, 2);
+        UPDATE item SET zone='library' WHERE rowID IN (5,6,7);
+        UPDATE item SET isSensitive=1 WHERE rowID=1;
+    ",
+    )
+    .unwrap();
+    let (view, cx) = open(&dir, cx);
+    click(cx, "Library", Modifiers::none());
+    view.read_with(cx, |sheet, _| {
+        assert_eq!(sheet.header_color(1), Some(gpui::rgb(0xb85a00)));
+        assert_eq!(sheet.header_color(2), None);
+    });
+    click(cx, "card-0", Modifiers::none());
+    view.read_with(cx, |sheet, _| {
+        assert_eq!(sheet.items()[0].title, "PDF");
+        assert_eq!(sheet.header_color(6), Some(gpui::rgb(0x2b6cd4)));
+    });
+    click(cx, "back", Modifiers::none());
+    view.update(cx, |sheet, cx| {
+        sheet.choose(Choice::View(Scope::Collection(uuid::Uuid::nil())), cx)
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |sheet, _| {
+        assert_eq!(sheet.header_color(1), Some(gpui::rgb(0x2b6cd4)))
+    });
+}
+
+#[gpui::test]
 fn menu_facets_tab_scopes_and_stack_members_follow_swift(cx: &mut TestAppContext) {
     let dir = fixture();
     let (view, cx) = open(&dir, cx);
@@ -488,11 +524,12 @@ fn context_click(cx: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[gpui::test]
-fn sensitive_card_masks_immediately_and_reveals_only_on_hover(cx: &mut TestAppContext) {
+fn sensitive_card_reveals_on_selection_or_hover(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let writer = wdrop_persistence::DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+    writer.save_clipboard_text("Other", None, None).unwrap();
     writer
-        .save_clipboard_text("Private note", None, None)
+        .save_clipboard_text("Private note", Some("com.apple.Notes"), Some("Notes"))
         .unwrap();
     let (view, cx) = open(&dir, cx);
     view.update(cx, |s, _| s.writable = true);
@@ -508,12 +545,26 @@ fn sensitive_card_masks_immediately_and_reveals_only_on_hover(cx: &mut TestAppCo
         assert_eq!(s.selection.current(), Some(0));
         assert_eq!(s.hovered, None);
     });
-    assert!(cx.debug_bounds("masked-1").is_some());
+    view.read_with(cx, |s, _| assert!(s.media.contains_key(&id)));
+    assert!(cx.debug_bounds("text-2").is_some());
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("masked-2").is_some());
     for (position, hovered) in [(outside, None), (center, Some(id)), (outside, None)] {
         cx.simulate_mouse_move(position, None, Modifiers::none());
         cx.run_until_parked();
-        view.read_with(cx, |s, _| assert_eq!(s.hovered, hovered));
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.hovered, hovered);
+            assert_eq!(s.can_preview(0, &s.items()[0]), hovered.is_some());
+        });
     }
+    cx.simulate_keystrokes("left shift-right");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.selection.ordered, [0, 1]);
+        assert!(s.can_preview(0, &s.items()[0]));
+    });
+    cx.simulate_keystrokes("left");
     context_click(cx, "card-0");
     cx.simulate_keystrokes("up up enter");
     cx.run_until_parked();
@@ -565,6 +616,14 @@ fn hover_and_multi_selection_buttons_follow_their_card_targets(cx: &mut TestAppC
     let target = cx.debug_bounds("card-1").unwrap().center();
     cx.simulate_mouse_move(target, None, Modifiers::none());
     cx.run_until_parked();
+    let pin = cx.debug_bounds("card-pin").unwrap();
+    let more = cx.debug_bounds("card-more").unwrap();
+    let card = cx.debug_bounds("card-1").unwrap();
+    assert_eq!(pin.size, size(px(24.), px(24.)));
+    assert_eq!(pin.size, more.size);
+    assert_eq!(pin.top(), card.top() + px(48.));
+    assert_eq!(pin.right() + px(2.), more.left());
+    assert_eq!(more.right() + px(8.), card.right());
     click(cx, "card-pin", Modifiers::none());
     view.read_with(cx, |s, _| {
         assert_eq!(

@@ -12,7 +12,7 @@ struct ManagementView: View {
     let statusItem: StatusItemController
     let recorder: ClipboardRecorder
     let agentAccess: AgentAccessController
-    let onOpenAccessibilityGuide: () -> Void
+    let onOpenPermissionGuide: (GuidedPermission) -> Void
 
     var body: some View {
         NavigationSplitView {
@@ -24,7 +24,7 @@ struct ManagementView: View {
                 SettingsDetail(
                     page: page, model: model, classification: classification, updates: updates, statusItem: statusItem,
                     recorder: recorder, agentAccess: agentAccess,
-                    onOpenAccessibilityGuide: onOpenAccessibilityGuide
+                    onOpenPermissionGuide: onOpenPermissionGuide
                 )
                 .modifier(KeepsToolbar())
             default:
@@ -98,7 +98,7 @@ private struct SettingsDetail: View {
     let statusItem: StatusItemController
     let recorder: ClipboardRecorder
     let agentAccess: AgentAccessController
-    let onOpenAccessibilityGuide: () -> Void
+    let onOpenPermissionGuide: (GuidedPermission) -> Void
 
     var body: some View {
         switch page {
@@ -113,7 +113,7 @@ private struct SettingsDetail: View {
             }
         case .shelfAndLibrary: StorageSettingsView { model.section = .settings(.storage) }
         case .storage: StorageView(model: model)
-        case .privacy: PrivacySettingsView(onOpenAccessibilityGuide: onOpenAccessibilityGuide)
+        case .privacy: PrivacySettingsView(onOpenPermissionGuide: onOpenPermissionGuide)
         case .classification:
             ClassificationSettingsView(
                 controller: classification, database: model.database,

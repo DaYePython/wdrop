@@ -69,9 +69,16 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     let mut advanced = vec![form.row(
         "Advanced",
         None,
-        form.button(
-            "advanced",
-            if state.advanced { "⌃" } else { "⌄" },
+        form.action(
+            icon_button(
+                "advanced",
+                if state.advanced {
+                    "chevron.up"
+                } else {
+                    "chevron.down"
+                },
+                form.dark,
+            ),
             true,
             |m, _| m.intelligence.advanced = !m.intelligence.advanced,
         ),
@@ -81,11 +88,10 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
         for percent in [50, 60, 70, 80] {
             let value = percent as f64 / 100.;
             let chosen = threshold() == value;
-            let label = format!("{}{percent}%", if chosen { "✓ " } else { "" });
-            cutoffs = cutoffs.child(form.button(
+            cutoffs = cutoffs.child(form.choice(
                 ("cutoff", percent as usize),
-                &label,
-                !chosen,
+                format!("{percent}%"),
+                chosen,
                 move |m, _| {
                     Mac::set_preference_double(Pref::CLASSIFICATION_THRESHOLD, value);
                     m.intelligence.changed();
@@ -97,11 +103,10 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
         let mut lengths = controls();
         for length in [1000, 2000, 4000] {
             let chosen = excerpt_length() == length;
-            let label = format!("{}{length}", if chosen { "✓ " } else { "" });
-            lengths = lengths.child(form.button(
+            lengths = lengths.child(form.choice(
                 ("length", length),
-                &label,
-                !chosen,
+                length.to_string(),
+                chosen,
                 move |m, _| {
                     Mac::set_preference_integer(Pref::CLASSIFICATION_EXCERPT_LENGTH, length as i64);
                     m.intelligence.changed();

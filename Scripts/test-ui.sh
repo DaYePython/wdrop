@@ -1,5 +1,5 @@
 #!/bin/bash
-# 界面回归的汇总入口。Scripts/RegressionTests 的 24 套各有一个 test-*.sh 启动脚本，这里是唯一的一份清单，
+# 界面回归的汇总入口。Scripts/RegressionTests 的每一套各有一个 test-*.sh 启动脚本，这里是唯一的一份清单，
 # 按对桌面的影响分成两组：
 #   静默（quiet）：不建窗口，或者窗口放在屏幕外、App 不会成为前台。本机可以在后台跑，不打扰正在用电脑的人。
 #   前台（foreground）：会弹出可见窗口或抢走键盘焦点。由 CI 的 ui-regression job 运行，本机只在主动想看时运行。
@@ -34,6 +34,7 @@ DiskUsage|quiet|test-disk-usage.sh|
 IdleMemoryLifecycle|quiet|test-idle-memory-lifecycle.sh|
 ManagementNavigation|quiet|test-management-navigation.sh|
 PreviewMemoryBudget|quiet|test-preview-memory-budget.sh|
+AnimatedImagePreview|quiet|test-animated-image-preview.sh|
 ReferenceHealth|quiet|test-reference-health.sh|
 SiteIconCache|quiet|test-site-icon-cache.sh|
 SearchHighlight|quiet|test-search-highlight.sh|
