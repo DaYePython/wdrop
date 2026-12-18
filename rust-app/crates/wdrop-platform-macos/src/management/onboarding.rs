@@ -55,13 +55,7 @@ impl GuidedPermission {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GuideOutcome {
-    Granted,
-    // Full Disk Access can only be confirmed by the user in System Settings.
-    Finished,
-    Cancelled,
-}
+pub use wdrop_platform_api::GuideOutcome;
 
 #[cfg(test)]
 mod tests {

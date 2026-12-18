@@ -8,7 +8,7 @@ Sheet、管理窗口和设置页的符号、尺寸、状态与截图验收见[�
 |---|---|
 | `app-icon.svg` | 1024×1024 完整画布，供 Icon Composer 编译；浅色和深色模式共用，外轮廓由系统裁切 |
 | `menubar-template.svg` | 20×20 菜单栏单色模板，由系统着色 |
-| `app-icon-1024-masked.png` | 带透明圆角的导出图 |
+| `app-icon-1024-masked.png` | 带透明圆角的导出图，也作为 Rust/Windows 可执行文件图标的构建源 |
 
 在仓库根目录运行 `python3 Scripts/generate-icons.py`，同步应用和菜单栏图标资源。生成过程不改造型、颜色或比例。
 

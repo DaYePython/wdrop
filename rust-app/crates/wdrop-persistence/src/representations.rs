@@ -8,55 +8,7 @@ use wdrop_domain::{Zone, contains_sensitive_content, representation_fingerprint}
 
 const UTF8: &str = "public.utf8-plain-text";
 
-/// A single NSPasteboardItem format in pasteboard order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Representation {
-    pub item_index: usize,
-    pub type_id: String,
-    pub data: Vec<u8>,
-}
-
-impl Representation {
-    pub fn is_image(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_foundation::NSString;
-            use objc2_uniform_type_identifiers::{UTType, UTTypeImage};
-            // SAFETY: UTTypeImage is available on all supported macOS versions.
-            UTType::typeWithIdentifier(&NSString::from_str(&self.type_id))
-                .is_some_and(|ty| ty.conformsToType(unsafe { UTTypeImage }))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            matches!(
-                self.type_id.as_str(),
-                "public.png"
-                    | "public.tiff"
-                    | "public.jpeg"
-                    | "public.heic"
-                    | "com.compuserve.gif"
-                    | "org.webmproject.webp"
-                    | "public.svg-image"
-                    | "com.microsoft.bmp"
-            )
-        }
-    }
-
-    fn is_rich_text(&self) -> bool {
-        matches!(
-            self.type_id.as_str(),
-            "public.rtf" | "public.html" | "com.apple.flat-rtfd"
-        )
-    }
-
-    pub fn plain_text(text: &str) -> Self {
-        Self {
-            item_index: 0,
-            type_id: UTF8.into(),
-            data: text.as_bytes().to_vec(),
-        }
-    }
-}
+use crate::{Representation, filesystem::is_image};
 
 pub(crate) struct Entry<'a> {
     pub hash: String,
@@ -99,7 +51,7 @@ impl<'a> Entry<'a> {
         let kind = if color.is_some() {
             "color"
         } else if text.is_empty() {
-            if !formats.iter().any(|f| f.is_image()) {
+            if !formats.iter().any(|format| is_image(&format.type_id)) {
                 return None;
             }
             "image"
@@ -287,7 +239,7 @@ fn fit(formats: &mut Vec<Cow<'_, Representation>>, maximum: usize, kind: &str) -
         if fits {
             remaining -= format.data.len();
         }
-        if kind == "image" && !keeps_image && format.is_image() {
+        if kind == "image" && !keeps_image && is_image(&format.type_id) {
             if fits {
                 keeps_image = true;
                 oversized_image = None;

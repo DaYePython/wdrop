@@ -2,7 +2,7 @@ use super::{
     FileLifecycle, FileProgress, ensure_directory, metadata, rename_exclusive, require_volume,
     restore_parent,
 };
-use crate::{DatabaseWriter, PersistenceError, content};
+use crate::{DatabaseWriter, PersistenceError, content, filesystem::inode};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -24,31 +24,6 @@ struct Output {
     item: Uuid,
     path: PathBuf,
     inode: u64,
-}
-
-#[cfg(unix)]
-fn inode(path: &Path) -> io::Result<u64> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(fs::metadata(path)?.ino())
-}
-
-#[cfg(windows)]
-fn inode(path: &Path) -> io::Result<u64> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
-    let file = fs::File::open(path)?;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    Ok((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn inode(_: &Path) -> io::Result<u64> {
-    Ok(0)
 }
 
 pub(super) fn recover(

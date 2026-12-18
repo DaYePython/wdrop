@@ -134,23 +134,24 @@ impl Form<'_, '_> {
                 && self.manager.preference_bool(Pref::HAS_EXPLAINED_CUT, false),
             |manager, _, cx| manager.set_preference_bool(Pref::HAS_EXPLAINED_CUT, false, cx),
         );
-        let shelf = vec![
-            self.toggle(
+        let mut shelf = Vec::new();
+        if CAPABILITIES.drag_drop.available() {
+            shelf.push(self.toggle(
                 "arrow.up.forward.square",
                 "Remove items after dragging them out",
                 None,
                 Pref::SHELF_REMOVES_DRAGGED_ITEMS,
                 true,
-            ),
-            self.picker(
-                "timer",
-                "Clean up idle items after",
-                None,
-                Pref::SHELF_IDLE_DAYS,
-                3,
-                &[(1, "1 Day"), (3, "3 Days"), (7, "7 Days"), (0, "Never")],
-            ),
-        ];
+            ));
+        }
+        shelf.push(self.picker(
+            "timer",
+            "Clean up idle items after",
+            None,
+            Pref::SHELF_IDLE_DAYS,
+            3,
+            &[(1, "1 Day"), (3, "3 Days"), (7, "7 Days"), (0, "Never")],
+        ));
         let library = vec![
             self.toggle(
                 "doc.on.doc",
@@ -179,15 +180,15 @@ impl Form<'_, '_> {
         let storage = self.redirect("show-storage", "Show Storage", SettingsPage::Storage);
         let detail = self
             .t("Explains that cut files move into the library and can be put back at any time.");
-        let actions = vec![
-            self.labeled("internaldrive", "sidebar.storage", None, storage),
-            self.labeled(
+        let mut actions = vec![self.labeled("internaldrive", "sidebar.storage", None, storage)];
+        if CAPABILITIES.native_dialogs.available() {
+            actions.push(self.labeled(
                 "scissors",
                 "Explanation before the first cut",
                 Some(&detail),
                 reset,
-            ),
-        ];
+            ));
+        }
         vec![
             self.section("Shelf", shelf),
             self.section("Library", library),

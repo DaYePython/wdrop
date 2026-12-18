@@ -3,7 +3,7 @@ use gpui::{Div, Stateful};
 use uuid::Uuid;
 use wdrop_domain::StorageMode;
 use wdrop_persistence::{PersistenceError, Representation};
-use wdrop_platform_macos::PasteRequest;
+use wdrop_platform::PasteRequest;
 
 const COLORS: [(&str, u32); 10] = [
     ("red", 0xc93c37),
@@ -116,7 +116,7 @@ impl ManagementWindow {
             return;
         }
         let convert =
-            Mac::preference_bool(wdrop_domain::PreferenceKey::PIN_CONVERTS_REFERENCES, true);
+            Platform::preference_bool(wdrop_domain::PreferenceKey::PIN_CONVERTS_REFERENCES, true);
         if !convert
             || !matches!(
                 action,
@@ -128,9 +128,11 @@ impl ManagementWindow {
             self.write(cx, move |db| db.manage(&ids, action).map(|_| None));
             return;
         }
-        let threshold =
-            Mac::preference_integer(wdrop_domain::PreferenceKey::LARGE_FILE_THRESHOLD_MB, 1024)
-                .saturating_mul(1_048_576);
+        let threshold = Platform::preference_integer(
+            wdrop_domain::PreferenceKey::LARGE_FILE_THRESHOLD_MB,
+            1024,
+        )
+        .saturating_mul(1_048_576);
         let database = self.database.clone();
         let selected = ids.clone();
         let sizes = cx.background_spawn(async move {
@@ -162,13 +164,17 @@ impl ManagementWindow {
                 }
             };
             for (row,bytes) in prompts {
+                if !CAPABILITIES.native_dialogs.available() {
+                    convert.remove(&row);
+                    continue;
+                }
                 if weak.upgrade().is_none() { return; }
                 let t = |key: &'static str| localized(key,chinese,false).to_owned();
                 let size = cards::file_size(bytes,chinese);
                 let name = titles.get(&row).map(String::as_str).unwrap_or("");
                 let title = t("“%@” is %@").replace("%1$@",name).replace("%2$@",&size).replacen("%@",name,1).replace("%@",&size);
                 let message = t("Copy it into the library? Keeping a reference uses no space, but the item won't open if the original is deleted or its disk is disconnected.");
-                match Mac::confirm_file_copy(title,message,t("Copy (%@)").replace("%@",&size),t("Keep Reference"),t("Cancel")).await {
+                match Platform::confirm_file_copy(title,message,t("Copy (%@)").replace("%@",&size),t("Keep Reference"),t("Cancel")).await {
                     Some(true) => {}
                     Some(false) => { convert.remove(&row); }
                     None => ids.retain(|(id,_)| *id != row),
@@ -214,6 +220,10 @@ impl ManagementWindow {
     }
 
     pub(super) fn new_text(&mut self, cx: &mut Context<Self>) {
+        if !CAPABILITIES.native_dialogs.available() {
+            self.show_notice(self.t("Unavailable"), cx);
+            return;
+        }
         let collection = match self.section {
             Section::Collection(id) => Some(id),
             _ => None,
@@ -221,7 +231,7 @@ impl ManagementWindow {
         let title = self.t("New Text");
         let chinese = self.chinese;
         cx.spawn(async move |weak, cx| {
-            if let Some(text) = Mac::edit_text(title, String::new(), chinese).await
+            if let Some(text) = Platform::edit_text(title, String::new(), chinese).await
                 && !text.trim().is_empty()
             {
                 let _ = weak.update(cx, |m, cx| {
@@ -236,6 +246,10 @@ impl ManagementWindow {
         self.prompt_collection(id, Vec::new(), cx);
     }
     fn prompt_collection(&mut self, id: Option<Uuid>, ids: Ids, cx: &mut Context<Self>) {
+        if !CAPABILITIES.native_dialogs.available() {
+            self.show_notice(self.t("Unavailable"), cx);
+            return;
+        }
         let title = self.t(if id.is_some() {
             "Edit Collection"
         } else {
@@ -251,7 +265,7 @@ impl ManagementWindow {
             .unwrap_or_else(|| "blue".into());
         let chinese = self.chinese;
         cx.spawn(async move |weak, cx| {
-            if let Some(name) = Mac::prompt_text(&title, &initial, false, chinese).await
+            if let Some(name) = Platform::prompt_text(&title, &initial, false, chinese).await
                 && !name.trim().is_empty()
             {
                 let _ = weak.update(cx, |m, cx| {
@@ -287,48 +301,55 @@ impl ManagementWindow {
                 )
             })
             .collect();
-        self.menu(
-            vec![
-                Item(self.t("Edit Collection"), CollectionCommand::Edit, false),
-                Submenu(self.t("kind.single.color"), colors),
-                Separator,
-                Item(
-                    self.t("Delete Collection"),
-                    CollectionCommand::Delete,
-                    false,
-                ),
-            ],
-            cx,
-            move |m, choice, cx| {
-                let Some(collection) = m.collections.iter().find(|c| c.id == id) else {
-                    return;
-                };
-                let name = collection.name.clone();
-                match choice {
-                    CollectionCommand::Edit => m.edit_collection(Some(id), cx),
-                    CollectionCommand::Color(color) => m.write(cx, move |db| {
-                        db.update_collection(id, &name, color).map(|_| None)
-                    }),
-                    CollectionCommand::Delete => {
-                        m.confirmation = Some(Confirmation {
-                            title: m.t("Delete “%@”?").replace("%@", &name),
-                            message: m.t("The items in this collection stay in the library."),
-                            confirm_title: m.t("Delete"),
-                            action: ConfirmationAction::DeleteCollection(id),
-                        });
-                        cx.notify();
-                    }
+        let mut menu = Vec::new();
+        if CAPABILITIES.native_dialogs.available() {
+            menu.push(Item(
+                self.t("Edit Collection"),
+                CollectionCommand::Edit,
+                false,
+            ));
+        }
+        menu.extend([
+            Submenu(self.t("kind.single.color"), colors),
+            Separator,
+            Item(
+                self.t("Delete Collection"),
+                CollectionCommand::Delete,
+                false,
+            ),
+        ]);
+        self.menu(menu, cx, move |m, choice, cx| {
+            let Some(collection) = m.collections.iter().find(|c| c.id == id) else {
+                return;
+            };
+            let name = collection.name.clone();
+            match choice {
+                CollectionCommand::Edit => m.edit_collection(Some(id), cx),
+                CollectionCommand::Color(color) => m.write(cx, move |db| {
+                    db.update_collection(id, &name, color).map(|_| None)
+                }),
+                CollectionCommand::Delete => {
+                    m.confirmation = Some(Confirmation {
+                        title: m.t("Delete “%@”?").replace("%@", &name),
+                        message: m.t("The items in this collection stay in the library."),
+                        confirm_title: m.t("Delete"),
+                        action: ConfirmationAction::DeleteCollection(id),
+                    });
+                    cx.notify();
                 }
-            },
-        );
+            }
+        });
     }
 
     fn collections_menu(&self) -> Vec<MenuEntry<Command>> {
-        let mut entries = vec![MenuEntry::Item(
-            self.t("New Collection"),
-            Command::NewCollection,
-            false,
-        )];
+        let mut entries = Vec::new();
+        if CAPABILITIES.native_dialogs.available() {
+            entries.push(MenuEntry::Item(
+                self.t("New Collection"),
+                Command::NewCollection,
+                false,
+            ));
+        }
         entries.extend(
             self.collections
                 .iter()
@@ -401,7 +422,7 @@ impl ManagementWindow {
                 menu.push(entry("Open", Command::Open));
             }
             if single && first.storage == StorageMode::Reference {
-                menu.push(entry("Show in Finder", Command::Reveal));
+                menu.push(entry(platform::reveal_label(self.chinese), Command::Reveal));
             }
             menu.push(entry("Copy", Command::Copy));
             if items
@@ -418,10 +439,10 @@ impl ManagementWindow {
                         Command::Change(ManagementAction::Pin),
                     ));
                 }
-                menu.push(Submenu(
-                    self.t("Add to Collection"),
-                    self.collections_menu(),
-                ));
+                let collections = self.collections_menu();
+                if !collections.is_empty() {
+                    menu.push(Submenu(self.t("Add to Collection"), collections));
+                }
                 if let Section::Collection(id) = self.section {
                     menu.push(entry(
                         "Remove",
@@ -430,10 +451,14 @@ impl ManagementWindow {
                 }
                 menu.push(Submenu(self.t("Category"), self.categories_menu(&items)));
                 if single {
-                    if matches!(first.kind.as_str(), "text" | "color" | "link") && !first.is_file {
-                        menu.push(entry("Edit", Command::Edit));
+                    if CAPABILITIES.native_dialogs.available() {
+                        if matches!(first.kind.as_str(), "text" | "color" | "link")
+                            && !first.is_file
+                        {
+                            menu.push(entry("Edit", Command::Edit));
+                        }
+                        menu.push(entry("Rename", Command::Rename));
                     }
-                    menu.push(entry("Rename", Command::Rename));
                     if self.section == Section::Clipboard {
                         menu.push(entry(
                             if first.is_sensitive {
@@ -487,7 +512,7 @@ impl ManagementWindow {
                 let chinese = self.chinese;
                 let old = first.title.clone();
                 cx.spawn(async move |weak, cx| {
-                    if let Some(value) = Mac::prompt_text(&title, &old, false, chinese).await
+                    if let Some(value) = Platform::prompt_text(&title, &old, false, chinese).await
                         && !value.trim().is_empty()
                     {
                         let _ = weak.update(cx, |m, cx| {

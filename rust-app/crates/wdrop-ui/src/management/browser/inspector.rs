@@ -2,7 +2,7 @@ use super::*;
 use crate::{Runtime, cards::file_size, menus, primary_text_color};
 use gpui::{ClipboardItem, HighlightStyle, Hsla, KeyDownEvent, Rgba, StyledText};
 use wdrop_persistence::{ManagementAction, Representation};
-use wdrop_platform_macos::PasteRequest;
+use wdrop_platform::PasteRequest;
 
 impl ManagementWindow {
     pub(super) fn browser_inspector(&self, dark: bool, cx: &mut Context<Self>) -> Div {

@@ -1,4 +1,4 @@
-use super::{Mac, Pref};
+use super::{Platform, Pref};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use wdrop_domain::{BUILT_IN, category_title};
@@ -25,14 +25,14 @@ pub(super) fn manual_only(key: &str) -> bool {
 
 impl Catalog {
     pub fn load() -> Self {
-        Mac::preference_data(Pref::CLASSIFICATION_CATEGORIES)
+        Platform::preference_data(Pref::CLASSIFICATION_CATEGORIES)
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default()
     }
 
     pub fn save(&self) {
         let data = serde_json::to_vec(self).expect("category catalog contains only JSON values");
-        Mac::set_preference_data(Pref::CLASSIFICATION_CATEGORIES, &data);
+        Platform::set_preference_data(Pref::CLASSIFICATION_CATEGORIES, &data);
     }
 
     pub fn name(&self, key: &str, chinese: bool) -> String {

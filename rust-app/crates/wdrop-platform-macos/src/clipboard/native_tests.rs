@@ -110,7 +110,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSColor, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData};
 use wdrop_domain::RegisteredPreferenceDefaults;
-use wdrop_persistence::Representation;
+use wdrop_domain::Representation;
 use wdrop_platform_macos::write_to_pasteboard;
 
 fn publish(board: &NSPasteboard, items: &[&[(&str, &[u8])]]) {

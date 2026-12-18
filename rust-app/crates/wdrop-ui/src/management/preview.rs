@@ -48,7 +48,7 @@ impl ManagementWindow {
         self.export_task = Some(cx.spawn(async move |weak, cx| {
             let result = read.await;
             let _ = weak.update(cx, |m, cx| {
-                if !result.is_ok_and(|urls| Mac::show_urls(&urls, reveal)) {
+                if !result.is_ok_and(|urls| Platform::show_urls(&urls, reveal)) {
                     m.show_notice(m.t("Unavailable"), cx);
                 }
             });
@@ -60,6 +60,10 @@ impl ManagementWindow {
         ids: Vec<(i64, uuid::Uuid)>,
         cx: &mut Context<Self>,
     ) {
+        if !CAPABILITIES.native_dialogs.available() {
+            self.show_notice(self.t("Unavailable"), cx);
+            return;
+        }
         let db = self.database.clone();
         let outbox = self.outbox();
         let title = self.t("Edit");
@@ -81,7 +85,7 @@ impl ManagementWindow {
                 let _ = weak.update(cx, |m, cx| m.show_notice(m.t("Unavailable"), cx));
                 return;
             };
-            if let Some(value) = Mac::edit_text(title, initial.clone(), chinese).await
+            if let Some(value) = Platform::edit_text(title, initial.clone(), chinese).await
                 && value != initial
             {
                 let _ = weak.update(cx, |m, cx| {
@@ -172,34 +176,75 @@ impl ManagementWindow {
                     m.show_notice(m.t("Unavailable"), cx);
                     return;
                 };
-                if let Some(handle) = cx
-                    .windows()
-                    .into_iter()
-                    .find_map(|w| w.downcast::<Preview>())
+                if let Err(error) = present_preview_window(database, db, version, data, chinese, cx)
                 {
-                    let result = handle.update(cx, move |_, window, cx| {
-                        window.replace_root(cx, move |window, cx| {
-                            Preview::new(database, db, version, data, chinese, window, cx)
-                        });
-                        window.activate_window();
-                    });
-                    if let Err(error) = result {
-                        m.show_notice(error.to_string(), cx);
-                    }
-                    return;
-                }
-                let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::centered(size(px(680.), px(470.)), cx)),
-                    window_min_size: Some(size(px(560.), px(320.))),
-                    ..Default::default()
-                };
-                if let Err(error) = cx.open_window(options, move |window, cx| {
-                    cx.new(|cx| Preview::new(database, db, version, data, chinese, window, cx))
-                }) {
-                    m.show_notice(error.to_string(), cx);
+                    m.show_notice(error, cx);
                 }
             });
         }));
+    }
+}
+
+pub(crate) fn present_preview_window(
+    database: PathBuf,
+    db: wdrop_persistence::DatabaseReader,
+    version: i64,
+    data: PreviewData,
+    chinese: bool,
+    cx: &mut App,
+) -> Result<(), String> {
+    if let Some(handle) = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<Preview>())
+    {
+        handle
+            .update(cx, move |_, window, cx| {
+                window.replace_root(cx, move |window, cx| {
+                    Preview::new(database, db, version, data, chinese, window, cx)
+                });
+                window.activate_window();
+            })
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(size(px(680.), px(470.)), cx)),
+        window_min_size: Some(size(px(560.), px(320.))),
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| Preview::new(database, db, version, data, chinese, window, cx))
+    })
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+pub(crate) fn preview_window_open(cx: &mut App) -> bool {
+    cx.windows()
+        .into_iter()
+        .any(|window| window.downcast::<Preview>().is_some())
+}
+
+pub(crate) fn preview_window_active(cx: &mut App) -> bool {
+    cx.windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<Preview>())
+        .and_then(|handle| {
+            handle
+                .update(cx, |_, window, _| window.is_window_active())
+                .ok()
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn close_preview_window(cx: &mut App) {
+    for handle in cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<Preview>())
+    {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
 }
 
@@ -208,6 +253,7 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use std::time::Duration;
+    use wdrop_persistence::Representation;
 
     #[gpui::test]
     #[ignore = "Scripts/test-rust-extraction.sh prepares a temporary Swift library"]
@@ -360,16 +406,85 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.windows().len(), 1);
     }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn sheet_space_opens_png_preview_and_escape_closes_it(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        let writer = DatabaseWriter::open(&database).unwrap();
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut output = encoder.write_header().unwrap();
+            output
+                .write_image_data(&[255, 0, 0, 255, 0, 255, 0, 255])
+                .unwrap();
+        }
+        writer
+            .save_clipboard(
+                &[Representation {
+                    item_index: 0,
+                    type_id: "public.png".into(),
+                    data: bytes,
+                }],
+                None,
+                None,
+            )
+            .unwrap();
+        drop(writer);
+
+        cx.update(TextInput::bind_keys);
+        let (sheet, cx) = cx.add_window_view(|window, cx| {
+            SheetWindow::new(
+                database,
+                wdrop_domain::Zone::Clipboard,
+                wdrop_domain::SheetCardSize::Medium,
+                false,
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(size(px(1440.), px(316.)));
+        cx.run_until_parked();
+        sheet.read_with(cx, |sheet, _| {
+            assert_eq!(sheet.items().len(), 1);
+            assert_eq!(sheet.selection.current(), Some(0));
+        });
+
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        let preview = cx
+            .windows()
+            .into_iter()
+            .find_map(|window| window.downcast::<Preview>())
+            .expect("Space opens the preview window");
+        assert!(
+            preview
+                .read_with(cx, |preview, _| preview.data.media.thumbnail.is_some())
+                .unwrap()
+        );
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(
+            cx.windows()
+                .into_iter()
+                .all(|window| window.downcast::<Preview>().is_none())
+        );
+    }
 }
 
-struct PreviewData {
+pub(crate) struct PreviewData {
     item: ItemSummary,
     text: String,
     media: card_media::CardMedia,
 }
 
 impl PreviewData {
-    fn load(
+    pub(crate) fn load(
         path: &Path,
         db: &wdrop_persistence::DatabaseReader,
         row: i64,

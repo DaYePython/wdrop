@@ -119,7 +119,9 @@ impl SheetWindow {
                 else {
                     return;
                 };
-                if let (Ok((item, text, image, file)), Ok(parent)) = (result, Mac::window(window)) {
+                if let (Ok((item, text, image, file)), Ok(parent)) =
+                    (result, Platform::window(window))
+                {
                     preview.show(parent.frame(), &item.title, text, image, file, cx);
                     if preview.playback.is_some() && !item.is_file {
                         preview.displayed_image = Some(item);
@@ -130,6 +132,11 @@ impl SheetWindow {
                 }
             });
         }));
+    }
+
+    pub(super) fn close_preview(&mut self, cx: &mut Context<Self>) {
+        self.quick_look = None;
+        cx.notify();
     }
 }
 

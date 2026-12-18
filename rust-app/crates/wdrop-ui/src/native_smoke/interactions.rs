@@ -237,12 +237,12 @@ pub(super) async fn test(
         )
         .unwrap();
     let resize = |cx: &mut AsyncApp, size: &str| {
-        Mac::set_preference_string(wdrop_domain::PreferenceKey::SHEET_CARD_SIZE, size);
+        Platform::set_preference_string(wdrop_domain::PreferenceKey::SHEET_CARD_SIZE, size);
         handle
-            .update(cx, |s, w, cx| s.show(Mac::opening_sheet_tab(), w, cx))
+            .update(cx, |s, w, cx| s.show(Platform::opening_sheet_tab(), w, cx))
             .unwrap();
     };
-    Mac::set_preference_string(wdrop_domain::PreferenceKey::SHEET_DEFAULT_TAB, "lastUsed");
+    Platform::set_preference_string(wdrop_domain::PreferenceKey::SHEET_DEFAULT_TAB, "lastUsed");
     for (size, height) in [("small", 280.), ("large", 362.), ("medium", 316.)] {
         key(panel, "\u{1b}", 53, false);
         check(

@@ -1,7 +1,7 @@
 use super::actions::{StorageAction, TextTransform};
 use super::{
-    SheetWindow, SymbolWeight, card_border_color, card_fill_color, control_symbol,
-    secondary_text_color, tab_track_color,
+    CAPABILITIES, SheetWindow, SymbolWeight, card_border_color, card_fill_color, control_symbol,
+    platform, secondary_text_color, tab_track_color,
 };
 use crate::sheet_state::{Choice, Period, Scope};
 use gpui::{
@@ -10,7 +10,7 @@ use gpui::{
 };
 use wdrop_domain::{ItemKind, StorageMode, Zone, category_title};
 use wdrop_persistence::ManagementAction;
-use wdrop_platform_macos::{MenuEntry, PlatformCapabilities as Mac};
+use wdrop_platform::{MenuEntry, Platform};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Menu {
@@ -334,7 +334,9 @@ impl SheetWindow {
                         ));
                     }
                 }
-                entries.push(Entry::command(self.t("New Collection"), NewCollection));
+                if CAPABILITIES.native_dialogs.available() {
+                    entries.push(Entry::command(self.t("New Collection"), NewCollection));
+                }
                 return entries;
             }
             Menu::Categories => {
@@ -372,7 +374,7 @@ impl SheetWindow {
             if single {
                 entries.push(Entry::command(self.t("View Item"), Preview));
             }
-            if self.writable {
+            if self.writable && CAPABILITIES.native_dialogs.available() {
                 entries.push(Entry::command(
                     label("Delete Permanently", "Delete %lld Items Permanently"),
                     Change(Action::DeletePermanently),
@@ -394,7 +396,10 @@ impl SheetWindow {
                 entries.push(Entry::command(self.t("Open"), Open));
             }
             if item.storage == StorageMode::Reference {
-                entries.push(Entry::command(self.t("Show in Finder"), Reveal));
+                entries.push(Entry::command(
+                    self.t(platform::reveal_label(self.chinese)),
+                    Reveal,
+                ));
             }
         }
         if cards.iter().all(|i| i.storage == StorageMode::Reference) {
@@ -416,7 +421,9 @@ impl SheetWindow {
                     Change(Action::Pin),
                 ));
             }
-            if self.expanded.is_none() {
+            if self.expanded.is_none()
+                && (CAPABILITIES.native_dialogs.available() || !self.collections.is_empty())
+            {
                 entries.push(Entry::command(
                     self.t("Add to Collection"),
                     Submenu(Menu::Collections),
@@ -430,13 +437,15 @@ impl SheetWindow {
                 }
             }
             if single {
-                if !item.is_file
-                    && self.browse.scope != Scope::Shelf
-                    && matches!(item.kind.as_str(), "text" | "link" | "richText" | "color")
-                {
-                    entries.push(Entry::command(self.t("Edit"), Edit(false)));
+                if CAPABILITIES.native_dialogs.available() {
+                    if !item.is_file
+                        && self.browse.scope != Scope::Shelf
+                        && matches!(item.kind.as_str(), "text" | "link" | "richText" | "color")
+                    {
+                        entries.push(Entry::command(self.t("Edit"), Edit(false)));
+                    }
+                    entries.push(Entry::command(self.t("Rename"), Edit(true)));
                 }
-                entries.push(Entry::command(self.t("Rename"), Edit(true)));
                 if item.is_file {
                     entries.push(Entry::command(self.t("Storage"), Submenu(Menu::Storage)));
                 }
@@ -511,7 +520,7 @@ impl SheetWindow {
         if self.native
             && let Some(popup) = &self.popup
         {
-            let Some(screen) = Mac::menu_anchor(window, anchor) else {
+            let Some(screen) = Platform::menu_anchor(window, anchor) else {
                 self.popup = None;
                 return;
             };
@@ -519,7 +528,7 @@ impl SheetWindow {
             let generation = self.generation;
             let targets = self.selection.ordered.clone();
             cx.spawn_in(window, async move |weak, cx| {
-                let selected = Mac::popup_above(entries, screen).await;
+                let selected = Platform::popup_above(entries, screen).await;
                 let _ = weak.update_in(cx, |sheet, window, cx| {
                     if !sheet.shown
                         || sheet.generation != generation

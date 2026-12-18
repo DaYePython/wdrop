@@ -36,11 +36,11 @@ pub(super) async fn test(
             "verified disposable paste receiver",
         );
         check(
-            Mac::accessibility_is_trusted(),
+            Platform::accessibility_is_trusted(),
             "Accessibility for targeted key events",
         );
     }
-    let fixture = std::rc::Rc::new(wdrop_platform_macos::PasteFixture {
+    let fixture = std::rc::Rc::new(wdrop_platform::PasteFixture {
         target: pid,
         trusted: true.into(),
         secure: false.into(),
@@ -206,8 +206,8 @@ async fn drag_out(
     let ended = target.join("drag-end");
     for mode in ["cancel", "keep", "remove"] {
         let remove = mode == "remove";
-        Mac::set_preference_bool(Pref::SHEET_HIDES_AFTER_DRAG, mode != "keep");
-        Mac::set_preference_bool(Pref::SHELF_REMOVES_DRAGGED_ITEMS, mode != "keep");
+        Platform::set_preference_bool(Pref::SHEET_HIDES_AFTER_DRAG, mode != "keep");
+        Platform::set_preference_bool(Pref::SHELF_REMOVES_DRAGGED_ITEMS, mode != "keep");
         check(
             wait_until(&handle, cx, |s| {
                 !s.loading

@@ -1,6 +1,6 @@
 use super::{Layout, ManagementWindow, Section, intelligence, symbol};
 use crate::{
-    CardLayout, Mac, card_border_color, cards::Card, secondary_text_color, tab_track_color,
+    CardLayout, Platform, card_border_color, cards::Card, secondary_text_color, tab_track_color,
 };
 use chrono::{DateTime, Local, Utc};
 use gpui::{
@@ -90,7 +90,7 @@ impl Viewport {
 impl ManagementWindow {
     pub(super) fn reset_browser(&mut self, scroll_top: bool, cx: &mut Context<Self>) {
         self.browser.clear_previews(cx);
-        self.browser.size = Mac::sheet_card_size();
+        self.browser.size = Platform::sheet_card_size();
         self.browser.highlight = SearchHighlight::new(&self.query);
         self.browser.hovered = None;
         self.browser.drag = None;

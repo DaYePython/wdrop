@@ -11,8 +11,8 @@ pub(super) struct KeychainCredentialStore {
 impl KeychainCredentialStore {
     pub(super) fn current() -> &'static Self {
         // A smoke session can start after the normal preferences have been opened.
-        #[cfg(feature = "native-smoke")]
-        if super::Mac::smoke_preferences_isolated() {
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+        if super::Platform::smoke_preferences_isolated() {
             return Self::isolated();
         }
         #[cfg(test)]
@@ -20,11 +20,11 @@ impl KeychainCredentialStore {
         #[cfg(not(test))]
         {
             static APP: OnceLock<KeychainCredentialStore> = OnceLock::new();
-            APP.get_or_init(|| Self::for_bundle(bundle_identifier().as_deref()))
+            APP.get_or_init(|| Self::for_bundle(Platform::bundle_identifier().as_deref()))
         }
     }
 
-    #[cfg(any(test, feature = "native-smoke"))]
+    #[cfg(any(test, all(feature = "native-smoke", target_os = "macos")))]
     fn isolated() -> &'static Self {
         static FIXTURE: OnceLock<KeychainCredentialStore> = OnceLock::new();
         FIXTURE.get_or_init(|| {
@@ -73,20 +73,8 @@ impl KeychainCredentialStore {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[cfg(not(test))]
-fn bundle_identifier() -> Option<String> {
-    objc2_foundation::NSBundle::mainBundle()
-        .bundleIdentifier()
-        .map(|id| id.to_string())
-}
-
-#[cfg(not(target_os = "macos"))]
-#[cfg(not(test))]
-fn bundle_identifier() -> Option<String> {
-    None
-}
-
+use wdrop_platform::Platform;
 // The preferences suite and current Keychain service are shared across threads.
 // Run each test that changes the app's credentials apart from other GPUI windows.
 #[cfg(test)]

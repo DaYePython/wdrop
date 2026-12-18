@@ -28,7 +28,7 @@ impl Fixture {
         provider: Provider,
         reply: impl Fn(usize) -> Result<Response<Body>, ureq::Error> + Send + Sync + 'static,
     ) -> Self {
-        Mac::isolate_smoke_preferences();
+        Platform::isolate_smoke_preferences();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wdrop.sqlite");
         DatabaseWriter::open(&path)
@@ -57,7 +57,11 @@ impl Fixture {
             .into();
         assert!(TRANSPORT.set(agent).is_ok());
         provider.select();
-        Mac::set_preference_fields(provider.fields(), "test-model", "https://provider.invalid");
+        Platform::set_preference_fields(
+            provider.fields(),
+            "test-model",
+            "https://provider.invalid",
+        );
         Self {
             _dir: dir,
             path,
@@ -68,9 +72,9 @@ impl Fixture {
 
     fn enable(&self) {
         self.provider.store(Some("fixture-key")).unwrap();
-        Mac::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
-        Mac::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 1.);
-        Mac::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
+        Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
+        Platform::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 1.);
+        Platform::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
     }
 
     fn start(&self, cx: &mut TestAppContext) {
@@ -91,7 +95,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = self.provider.store(None);
-        Mac::clear_smoke_preferences();
+        Platform::clear_smoke_preferences();
     }
 }
 
@@ -167,13 +171,13 @@ fn rejected_key_pauses_queue_until_replaced(cx: &mut TestAppContext) {
         _ => panic!("duplicate request"),
     });
     fixture.enable();
-    Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, true);
+    Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, true);
     fixture.start(cx);
-    assert!(Mac::preference_bool(
+    assert!(Platform::preference_bool(
         Pref::CLASSIFICATION_KEY_REJECTED,
         false
     ));
-    assert!(!Mac::preference_bool(
+    assert!(!Platform::preference_bool(
         Pref::CLASSIFICATION_KEY_VERIFIED,
         true
     ));
@@ -182,7 +186,7 @@ fn rejected_key_pauses_queue_until_replaced(cx: &mut TestAppContext) {
     assert_eq!(fixture.calls.lock().unwrap().len(), 1);
     assert_eq!(fixture.category(), None);
     fixture.provider.store(Some("replacement-fixture")).unwrap();
-    Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false);
+    Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false);
     queue::invalidate();
     advance(cx, 1);
     assert_eq!(fixture.category().as_deref(), Some("other"));
@@ -218,15 +222,15 @@ fn only_approved_fields_leave_after_opt_in_and_retries_respect_limits(cx: &mut T
         )],
     )
     .unwrap();
-    Mac::set_preference_integer(Pref::CLASSIFICATION_EXCERPT_LENGTH, 800);
+    Platform::set_preference_integer(Pref::CLASSIFICATION_EXCERPT_LENGTH, 800);
     fixture.provider.store(Some("fixture-key")).unwrap();
     fixture.start(cx);
-    Mac::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
+    Platform::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
     advance(cx, 3);
-    Mac::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
+    Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
     advance(cx, 3);
     fixture.provider.store(None).unwrap();
-    Mac::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 1.);
+    Platform::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 1.);
     advance(cx, 3);
     assert!(fixture.calls.lock().unwrap().is_empty());
     cx.update(|app| assert_eq!(queue::status(app), "Not set up: add an API key"));
@@ -259,7 +263,7 @@ fn withdrawing_consent_in_flight_discards_answer_and_stops_queue(cx: &mut TestAp
     }
     let fixture = Fixture::new(Provider::Jev, |call| {
         assert_eq!(call, 1);
-        Mac::set_preference_bool(Pref::CLASSIFICATION_ENABLED, false);
+        Platform::set_preference_bool(Pref::CLASSIFICATION_ENABLED, false);
         queue::invalidate();
         Ok(success(Provider::Jev))
     });
@@ -270,11 +274,11 @@ fn withdrawing_consent_in_flight_discards_answer_and_stops_queue(cx: &mut TestAp
     )
     .unwrap();
     fixture.enable();
-    Mac::set_preference_bool(Pref::CLASSIFICATION_LIBRARY, false);
+    Platform::set_preference_bool(Pref::CLASSIFICATION_LIBRARY, false);
     fixture.start(cx);
     advance(cx, 3);
     assert!(fixture.calls.lock().unwrap().is_empty());
-    Mac::set_preference_bool(Pref::CLASSIFICATION_LIBRARY, true);
+    Platform::set_preference_bool(Pref::CLASSIFICATION_LIBRARY, true);
     queue::invalidate();
     advance(cx, 1);
     advance(cx, 10);

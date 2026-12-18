@@ -10,11 +10,6 @@ pub struct PromiseBatch {
     providers: RefCell<Vec<Provider>>,
 }
 
-pub struct PromiseDelivery {
-    pub paths: Vec<PathBuf>,
-    pub incomplete: bool,
-}
-
 struct Provider {
     expected: usize,
     received: usize,

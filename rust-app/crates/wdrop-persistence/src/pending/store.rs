@@ -3,24 +3,16 @@ use super::{
     AppPaths, ClipboardCutoffs, DateTime, PendingClipboardCapture, PersistenceError,
     Representation, Utc, Uuid,
 };
+use crate::filesystem::pending::{
+    create_private_dir, decode_file_path, encode_file_path, file_path_encoding, open_private_file,
+    temporary_directory, valid_file_paths, write_file,
+};
 use crate::{content, files::CapturedFile};
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-#[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-#[cfg(windows)]
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::{
-    ffi::OsString,
-    fs::{self, File, OpenOptions},
-    io::Write,
+    fs::{self, File},
     path::{Path, PathBuf},
 };
-
-const UNIX_PATH_ENCODING: &str = "unix-bytes";
-const WINDOWS_PATH_ENCODING: &str = "windows-utf16le";
-const UTF8_PATH_ENCODING: &str = "utf8";
 
 /// The open directory descriptor owns the lock. All mutations and scans use this guard.
 pub(super) struct PendingClipboardStore {
@@ -255,6 +247,7 @@ impl Manifest {
         };
         if manifest.version != 1
             || (!manifest.files.is_empty() && manifest.files.len() != manifest.file_paths.len())
+            || !valid_file_paths(&manifest.file_paths, manifest.file_path_encoding.as_deref())
             || manifest
                 .formats
                 .iter()
@@ -301,81 +294,6 @@ impl Manifest {
     }
 }
 
-fn file_path_encoding() -> &'static str {
-    #[cfg(unix)]
-    {
-        UNIX_PATH_ENCODING
-    }
-    #[cfg(windows)]
-    {
-        WINDOWS_PATH_ENCODING
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        UTF8_PATH_ENCODING
-    }
-}
-
-pub(super) fn encode_file_path(path: &Path) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        path.as_os_str().as_bytes().to_vec()
-    }
-    #[cfg(windows)]
-    {
-        path.as_os_str()
-            .encode_wide()
-            .flat_map(u16::to_le_bytes)
-            .collect()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        path.to_string_lossy().into_owned().into_bytes()
-    }
-}
-
-pub(super) fn decode_file_path(bytes: &[u8], encoding: Option<&str>) -> PathBuf {
-    if encoding == Some(WINDOWS_PATH_ENCODING) {
-        let wide = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect::<Vec<_>>();
-        #[cfg(windows)]
-        {
-            return PathBuf::from(OsString::from_wide(&wide));
-        }
-        #[cfg(not(windows))]
-        {
-            return PathBuf::from(String::from_utf16_lossy(&wide));
-        }
-    }
-    if encoding == Some(UTF8_PATH_ENCODING)
-        || (cfg!(windows) && encoding != Some(UNIX_PATH_ENCODING))
-        || (!cfg!(unix) && !cfg!(windows))
-    {
-        return PathBuf::from(String::from_utf8_lossy(bytes).into_owned());
-    }
-    #[cfg(unix)]
-    {
-        PathBuf::from(OsString::from_vec(bytes.to_vec()))
-    }
-    #[cfg(not(unix))]
-    {
-        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
-    }
-}
-
-fn write_file(path: &Path, data: &[u8]) -> Result<(), PersistenceError> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(path)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    Ok(())
-}
-
 fn read_file(path: &Path) -> Result<Vec<u8>, PersistenceError> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(invalid("expected a regular pending file"));
@@ -388,35 +306,6 @@ fn is_partial(path: &Path) -> bool {
         let name = name.to_string_lossy();
         name.starts_with('.') && name.ends_with(".writing")
     })
-}
-
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    builder.mode(0o700);
-    builder.create(path)
-}
-
-fn open_private_file(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let file = options.open(path)?;
-    #[cfg(unix)]
-    if file.metadata()?.permissions().mode() & 0o777 != 0o600 {
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(file)
-}
-
-fn temporary_directory(directory: &Path) -> Result<tempfile::TempDir, PersistenceError> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".").suffix(".writing");
-    #[cfg(unix)]
-    builder.permissions(fs::Permissions::from_mode(0o700));
-    Ok(builder.tempdir_in(directory)?)
 }
 
 fn remove_path(path: &Path) -> std::io::Result<()> {

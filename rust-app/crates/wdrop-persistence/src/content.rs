@@ -1,3 +1,5 @@
+use crate::filesystem::{allocated_size, kind, resolve_alias, same_volume};
+pub(crate) use crate::filesystem::{bookmark, copy, resolve_bookmark, trash};
 use crate::{FileOperationGuard, FileProgress, PersistenceError, lifecycle};
 use sha2::{Digest, Sha256};
 use std::{
@@ -66,9 +68,8 @@ pub(crate) fn prepare_with_progress(
     progress: &dyn Fn(FileProgress) -> bool,
 ) -> Result<PreparedFile, PersistenceError> {
     lifecycle::require_volume(path)?;
-    #[cfg(target_os = "macos")]
-    let path = resolve_alias(path).unwrap_or_else(|| path.to_path_buf());
-    let source = path.canonicalize()?;
+    let alias = resolve_alias(path);
+    let source = alias.as_deref().unwrap_or(path).canonicalize()?;
     if source.starts_with(root) || root.starts_with(&source) {
         return Err(PersistenceError::ItemUnavailable);
     }
@@ -95,10 +96,7 @@ pub(crate) fn prepare_with_progress(
     }
     if storage == StorageMode::Reference {
         let bookmark = bookmark(&source)?;
-        #[cfg(unix)]
-        let size = std::os::unix::fs::MetadataExt::blocks(&meta) as i64 * 512;
-        #[cfg(not(unix))]
-        let size = meta.len() as i64;
+        let size = allocated_size(&meta);
         return Ok(PreparedFile {
             path,
             name,
@@ -144,38 +142,6 @@ pub(crate) fn prepare_with_progress(
         operation: Some(operation.clone()),
         _stage_lock: stage_lock,
     })
-}
-
-fn same_volume(first: &Path, second: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        matches!(
-            (fs::metadata(first), fs::metadata(second)),
-            (Ok(first), Ok(second)) if first.dev() == second.dev()
-        )
-    }
-    #[cfg(windows)]
-    {
-        volume_root(first) == volume_root(second)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        false
-    }
-}
-
-#[cfg(windows)]
-fn volume_root(path: &Path) -> Option<String> {
-    let canonical = fs::canonicalize(path).ok()?;
-    Some(
-        canonical
-            .components()
-            .next()?
-            .as_os_str()
-            .to_string_lossy()
-            .to_uppercase(),
-    )
 }
 
 pub(crate) fn blob_path(root: &Path, hash: &str) -> Result<PathBuf, PersistenceError> {
@@ -346,134 +312,4 @@ pub(crate) fn resolve_reference(
     path.map(PathBuf::from)
         .filter(|path| path.is_absolute() && path.exists())
         .ok_or(PersistenceError::ItemUnavailable)
-}
-
-#[cfg(target_os = "macos")]
-use objc2_foundation::{
-    NSData, NSFileManager, NSString, NSURL, NSURLBookmarkCreationOptions,
-    NSURLBookmarkResolutionOptions,
-};
-
-#[cfg(target_os = "macos")]
-pub(crate) fn bookmark(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let url = NSURL::from_file_path(path).ok_or(io::ErrorKind::InvalidInput)?;
-    let data = url
-        .bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
-            NSURLBookmarkCreationOptions::empty(),
-            None,
-            None,
-        )
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(Some(data.to_vec()))
-}
-#[cfg(target_os = "macos")]
-fn resolve_alias(path: &Path) -> Option<PathBuf> {
-    let url = NSURL::from_file_path(path)?;
-    let options =
-        NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting;
-    NSURL::URLByResolvingAliasFileAtURL_options_error(&url, options)
-        .ok()?
-        .to_file_path()
-}
-#[cfg(target_os = "macos")]
-pub(crate) fn resolve_bookmark(data: &[u8]) -> Option<(PathBuf, bool)> {
-    let options =
-        NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting;
-    let mut stale = Default::default();
-    // SAFETY: the local flag stays live until Foundation returns.
-    let url = unsafe {
-        NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
-            &NSData::with_bytes(data),
-            options,
-            None,
-            &mut stale,
-        )
-    }
-    .ok()?;
-    Some((url.to_file_path()?, stale.as_bool()))
-}
-#[cfg(target_os = "macos")]
-pub(crate) fn copy(source: &Path, destination: &Path) -> io::Result<()> {
-    let src = NSURL::from_file_path(source).ok_or(io::ErrorKind::InvalidInput)?;
-    let dst = NSURL::from_file_path(destination).ok_or(io::ErrorKind::InvalidInput)?;
-    NSFileManager::defaultManager()
-        .copyItemAtURL_toURL_error(&src, &dst)
-        .map_err(|e| io::Error::other(e.to_string()))
-}
-#[cfg(target_os = "macos")]
-pub(crate) fn trash(path: &Path) -> io::Result<()> {
-    let url = NSURL::from_file_path(path).ok_or(io::ErrorKind::InvalidInput)?;
-    NSFileManager::defaultManager()
-        .trashItemAtURL_resultingItemURL_error(&url, None)
-        .map_err(|e| io::Error::other(e.to_string()))
-}
-#[cfg(target_os = "macos")]
-fn kind(path: &Path) -> &'static str {
-    use objc2_uniform_type_identifiers::*;
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    if path.is_dir() {
-        return if ext.eq_ignore_ascii_case("app") {
-            "app"
-        } else {
-            "folder"
-        };
-    }
-    let Some(content_type) = UTType::typeWithFilenameExtension(&NSString::from_str(ext)) else {
-        return "file";
-    };
-    if ext.eq_ignore_ascii_case("pkg") {
-        return "installer";
-    }
-    // SAFETY: Each UTType constant is exported by UniformTypeIdentifiers on macOS 14+.
-    let rules = unsafe {
-        [
-            (UTTypePDF, "pdf"),
-            (UTTypeImage, "image"),
-            (UTTypeMovie, "video"),
-            (UTTypeAudio, "audio"),
-            (UTTypeSpreadsheet, "spreadsheet"),
-            (UTTypeCommaSeparatedText, "spreadsheet"),
-            (UTTypePresentation, "presentation"),
-            (UTTypeSourceCode, "code"),
-            (UTTypeScript, "code"),
-            (UTTypeJSON, "code"),
-            (UTTypeXML, "code"),
-            (UTTypeYAML, "code"),
-            (UTTypeDiskImage, "installer"),
-            (UTTypeArchive, "archive"),
-            (UTTypeRTF, "document"),
-            (UTTypeRTFD, "document"),
-            (UTTypeFlatRTFD, "document"),
-            (UTTypeHTML, "document"),
-            (UTTypeText, "document"),
-            (UTTypeContent, "document"),
-        ]
-    };
-    rules
-        .into_iter()
-        .find(|(ty, _)| content_type.conformsToType(ty))
-        .map_or("file", |(_, kind)| kind)
-}
-#[cfg(not(target_os = "macos"))]
-fn kind(path: &Path) -> &'static str {
-    if path.is_dir() { "folder" } else { "file" }
-}
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn bookmark(_path: &Path) -> io::Result<Option<Vec<u8>>> {
-    Ok(None)
-}
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn resolve_bookmark(_data: &[u8]) -> Option<(PathBuf, bool)> {
-    None
-}
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn copy(source: &Path, destination: &Path) -> io::Result<()> {
-    fs::copy(source, destination).map(|_| ())
-}
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn trash(path: &Path) -> io::Result<()> {
-    ::trash::delete(path).map_err(|error| io::Error::other(error.to_string()))
 }

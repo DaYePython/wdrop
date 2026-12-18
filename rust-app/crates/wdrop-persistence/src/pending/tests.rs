@@ -16,10 +16,25 @@ fn file_paths_preserve_unpaired_utf16_surrogates() {
         b'\\' as u16,
         0xd800,
     ]));
-    let encoded = super::store::encode_file_path(&path);
-    let decoded = super::store::decode_file_path(&encoded, Some("windows-utf16le"));
+    let encoded = crate::filesystem::pending::encode_file_path(&path);
+    let decoded = crate::filesystem::pending::decode_file_path(&encoded, Some("windows-utf16le"));
 
     assert_eq!(decoded, path);
+}
+
+#[test]
+fn pending_paths_accept_legacy_and_known_encodings_only() {
+    use crate::filesystem::pending::{decode_file_path, valid_file_paths};
+    let legacy = "旧记录/示例".as_bytes();
+    assert_eq!(
+        decode_file_path(legacy, None),
+        std::path::Path::new("旧记录/示例")
+    );
+    assert!(valid_file_paths(&[legacy.to_vec()], None));
+    assert!(valid_file_paths(&[legacy.to_vec()], Some("unix-bytes")));
+    assert!(valid_file_paths(&[legacy.to_vec()], Some("utf8")));
+    assert!(!valid_file_paths(&[vec![1]], Some("windows-utf16le")));
+    assert!(!valid_file_paths(&[], Some("unknown")));
 }
 
 impl PendingClipboardStore {

@@ -2,6 +2,7 @@
 mod moves;
 mod references;
 mod restore;
+pub(crate) use crate::filesystem::{open_lock, rename_exclusive, require_volume, sync_directory};
 use crate::{AppPaths, DatabaseWriter, PersistenceError, content};
 use rusqlite::Connection;
 use std::{
@@ -92,41 +93,6 @@ impl DatabaseWriter {
     }
 }
 
-pub(crate) fn require_volume(path: &Path) -> Result<(), PersistenceError> {
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(relative) = path.strip_prefix("/Volumes")
-            && let Some(Component::Normal(name)) = relative.components().next()
-        {
-            let volume = Path::new("/Volumes").join(name);
-            if !volume.try_exists()? {
-                return Err(PersistenceError::VolumeUnavailable(volume));
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::path::Prefix;
-        if path.has_root()
-            && let Some(Component::Prefix(prefix)) = path.components().next()
-            && matches!(
-                prefix.kind(),
-                Prefix::Disk(_)
-                    | Prefix::VerbatimDisk(_)
-                    | Prefix::UNC(..)
-                    | Prefix::VerbatimUNC(..)
-                    | Prefix::Verbatim(_)
-            )
-        {
-            let volume = path.ancestors().last().unwrap_or(path).to_path_buf();
-            if !volume.try_exists()? {
-                return Err(PersistenceError::VolumeUnavailable(volume));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Inspect the directory entry itself. A dangling symlink still occupies a name.
 fn metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match path.symlink_metadata() {
@@ -151,29 +117,6 @@ pub(crate) fn ensure_directory(path: &Path) -> io::Result<()> {
     match fs::create_dir(path) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && directory(path)? => Ok(()),
         result => result,
-    }
-}
-
-pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
-    let mut options = File::options();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    options.open(path)
-}
-
-pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        File::open(path)?.sync_all()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(())
     }
 }
 
@@ -268,75 +211,6 @@ fn move_available(source: &Path, path: &Path) -> io::Result<PathBuf> {
         }
     }
     unreachable!()
-}
-
-/// Finder or another process can claim the name between an existence check and rename.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let from = CString::new(source.as_os_str().as_bytes())?;
-    let to = CString::new(destination.as_os_str().as_bytes())?;
-    // SAFETY: both C strings are NUL terminated and live throughout this call.
-    let result = unsafe {
-        #[cfg(target_os = "macos")]
-        {
-            libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL)
-        }
-        #[cfg(target_os = "linux")]
-        {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                from.as_ptr(),
-                libc::AT_FDCWD,
-                to.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        }
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
-    use windows::core::PCWSTR;
-
-    let from: Vec<u16> = source
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let to: Vec<u16> = destination
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let result = unsafe {
-        MoveFileExW(
-            PCWSTR(from.as_ptr()),
-            PCWSTR(to.as_ptr()),
-            MOVE_FILE_FLAGS(0),
-        )
-    };
-    if result.is_ok() {
-        return Ok(());
-    }
-    let error = io::Error::last_os_error();
-    if matches!(error.raw_os_error(), Some(80 | 183)) {
-        Err(io::ErrorKind::AlreadyExists.into())
-    } else {
-        Err(error)
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-pub(crate) fn rename_exclusive(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Summary of completed recovery work. Retrying an already recovered store returns zeroes.

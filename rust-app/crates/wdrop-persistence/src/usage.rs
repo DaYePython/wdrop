@@ -1,3 +1,4 @@
+use crate::filesystem::allocated_size as allocated_bytes;
 use crate::{DatabaseReader, DatabaseWriter, PersistenceError, writer::timestamp};
 use chrono::{TimeDelta, Utc};
 use rusqlite::params;
@@ -568,18 +569,6 @@ fn allocated_tree(path: &Path) -> Result<i64, PersistenceError> {
         }
     }
     Ok(total)
-}
-
-fn allocated_bytes(metadata: &fs::Metadata) -> i64 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (metadata.blocks() as i64).saturating_mul(512)
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.len().min(i64::MAX as u64) as i64
-    }
 }
 
 fn safe_directory(root: &Path, path: &Path) -> Result<bool, PersistenceError> {

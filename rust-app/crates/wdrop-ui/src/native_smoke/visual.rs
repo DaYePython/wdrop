@@ -232,12 +232,14 @@ async fn sheets(
     }
     handle
         .update(cx, |_, w, _| {
-            Mac::show_fixture_drop(w);
-            assert_eq!(Mac::shake_drop_accepted(w), Some(false));
+            Platform::show_fixture_drop(w);
+            assert_eq!(Platform::shake_drop_accepted(w), Some(false));
         })
         .unwrap();
     shot(panel, folder, "DropMode").await;
-    handle.update(cx, |_, w, _| Mac::end_sheet_drop(w)).unwrap();
+    handle
+        .update(cx, |_, w, _| Platform::end_sheet_drop(w))
+        .unwrap();
 }
 
 async fn library(handle: Sheet, panel: &NSWindow, folder: &Path, cx: &mut AsyncApp) {
@@ -259,7 +261,7 @@ async fn library(handle: Sheet, panel: &NSWindow, folder: &Path, cx: &mut AsyncA
 
 pub fn run(paths: AppPaths, folder: PathBuf, dark: bool, cleanup: impl FnOnce() + 'static) {
     std::fs::create_dir_all(&folder).unwrap();
-    Mac::isolate_smoke_preferences();
+    Platform::isolate_smoke_preferences();
     Application::new().run(move |cx| {
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
         // SAFETY: Both names are immutable AppKit constants.
@@ -272,13 +274,14 @@ pub fn run(paths: AppPaths, folder: PathBuf, dark: bool, cleanup: impl FnOnce() 
         };
         app.setAppearance(Some(&NSAppearance::appearanceNamed(style).unwrap()));
         TextInput::bind_keys(cx);
-        let chinese = Mac::prefers_simplified_chinese();
+        let chinese = Platform::prefers_simplified_chinese();
         println!("Visual fixture chinese={chinese} dark={dark}");
         let handle = open_sheet(
             paths.clone(),
             Zone::Clipboard,
             SheetCardSize::Medium,
             chinese,
+            true,
             cx,
         )
         .unwrap();
@@ -289,14 +292,16 @@ pub fn run(paths: AppPaths, folder: PathBuf, dark: bool, cleanup: impl FnOnce() 
                 s.pasteboard = Some(NSPasteboard::pasteboardWithUniqueName());
                 let mut status = StatusItem::install(chinese, true, |_| {}).unwrap();
                 status.install_imports(|_| false);
-                status.attach_drop_receiver(w, paths.database()).unwrap();
+                status
+                    .attach_drop_receiver(w, services::drop_collections(paths.database()))
+                    .unwrap();
                 s.status = Some(status);
-                Mac::window(w).unwrap()
+                Platform::window(w).unwrap()
             })
             .unwrap();
         cx.spawn(async move |cx| {
             sheets(handle, &panel, &paths, &folder, cx).await;
-            Mac::set_preference_bool(wdrop_domain::PreferenceKey::RECORDS_CLIPBOARD, false);
+            Platform::set_preference_bool(wdrop_domain::PreferenceKey::RECORDS_CLIPBOARD, false);
             handle
                 .update(cx, |s, w, cx| {
                     s.open_manager(management::Destination::Manage, w, cx)
@@ -310,7 +315,7 @@ pub fn run(paths: AppPaths, folder: PathBuf, dark: bool, cleanup: impl FnOnce() 
             handle.update(cx, |s, w, cx| s.hide(w, cx)).unwrap();
             management::smoke::visual_onboarding(&folder, cx).await;
             handle.update(cx, |s, _, _| s.status = None).unwrap();
-            Mac::clear_smoke_preferences();
+            Platform::clear_smoke_preferences();
             cleanup();
             println!("PASS visual capture");
             let _ = cx.update(|app| app.quit());

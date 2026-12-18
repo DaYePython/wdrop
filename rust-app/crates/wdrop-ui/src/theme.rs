@@ -1,74 +1,7 @@
-#[cfg(target_os = "macos")]
-use crate::{Mac, card_media};
-#[cfg(target_os = "macos")]
-use gpui::{Bounds, Pixels, Point, RenderImage, point};
-use gpui::{Canvas, canvas, div, prelude::*, px, rgb, rgba};
-#[cfg(target_os = "macos")]
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
-pub(super) use wdrop_platform_macos::SymbolWeight;
-
-/// Render compact controls at the symbol's native aspect ratio and display scale.
-#[cfg(target_os = "macos")]
-pub(super) fn control_symbol(name: &'static str, points: u8, weight: SymbolWeight) -> Canvas<()> {
-    symbol_canvas(name, f32::from(points), weight)
-        .w(px(f32::from(points) + 2.))
-        .h(px(16.))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn control_symbol(_name: &'static str, points: u8, _weight: SymbolWeight) -> Canvas<()> {
-    empty_symbol(f32::from(points))
-}
-
-#[cfg(target_os = "macos")]
-fn symbol_canvas(name: &'static str, points: f32, weight: SymbolWeight) -> Canvas<()> {
-    type Icon = (Arc<RenderImage>, Point<Pixels>);
-    type Symbols = HashMap<(&'static str, u32, u32, SymbolWeight, u32), Option<Icon>>;
-    thread_local! { static CACHE: RefCell<Symbols> = RefCell::default(); }
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let color = u32::from(window.text_style().color.to_rgb()) >> 8;
-            let scale = window.scale_factor();
-            let icon = CACHE.with_borrow_mut(|cache| {
-                cache
-                    .entry((name, color, points.to_bits(), weight, scale.to_bits()))
-                    .or_insert_with(|| {
-                        let symbol = Mac::control_symbol(name, color, points, weight)?;
-                        let mut size = symbol.size();
-                        // AppKit's optical center is measured from the bottom left.
-                        let center = symbol.alignmentRect().mid();
-                        let anchor =
-                            point(px(center.x as f32), px((size.height - center.y) as f32));
-                        size.width *= f64::from(scale);
-                        size.height *= f64::from(scale);
-                        Some((card_media::sized_image(&symbol, size)?, anchor))
-                    })
-                    .clone()
-            });
-            if let Some((image, anchor)) = icon {
-                let size = image.size(0).map(|v| px(v.0 as f32 / scale));
-                let rect = Bounds::new(bounds.center() - anchor, size)
-                    .map_origin(|v| (v * scale).round() / scale);
-                let _ = window.paint_image(rect, Default::default(), image, 0, false);
-            }
-        },
-    )
-    .flex_shrink_0()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn symbol_canvas(_name: &'static str, points: f32, _weight: SymbolWeight) -> Canvas<()> {
-    empty_symbol(points)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn empty_symbol(points: f32) -> Canvas<()> {
-    canvas(|_, _, _| (), |_, _, _, _| ())
-        .w(px(points + 2.))
-        .h(px(16.))
-        .flex_shrink_0()
-}
+pub(super) use crate::platform::control_symbol;
+use crate::platform::symbol_canvas;
+use gpui::{div, prelude::*, px, rgb, rgba};
+pub(super) use wdrop_platform::SymbolWeight;
 
 pub(super) fn sheet_surface_color(is_dark: bool) -> gpui::Rgba {
     if is_dark {

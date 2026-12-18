@@ -89,19 +89,19 @@ impl ManagementWindow {
         self.storage_busy
     }
     pub(crate) fn preference_bool(&self, key: &str, fallback: bool) -> bool {
-        Mac::preference_bool(key, fallback)
+        Platform::preference_bool(key, fallback)
     }
     pub(crate) fn preference_integer(&self, key: &str, fallback: i64) -> i64 {
-        Mac::preference_integer(key, fallback)
+        Platform::preference_integer(key, fallback)
     }
     pub(crate) fn preference_string(&self, key: &str, fallback: &str) -> String {
-        Mac::preference_string(key, fallback)
+        Platform::preference_string(key, fallback)
     }
     pub(crate) fn preference_strings(&self, key: &str) -> Vec<String> {
         if key == wdrop_domain::PreferenceKey::CLIPBOARD_IGNORED_APPS {
-            Mac::clipboard_preferences().clipboard_ignored_apps
+            Platform::clipboard_preferences().clipboard_ignored_apps
         } else {
-            Mac::preference_strings(key)
+            Platform::preference_strings(key)
         }
     }
 
@@ -111,7 +111,7 @@ impl ManagementWindow {
         value: bool,
         cx: &mut Context<Self>,
     ) {
-        Mac::set_preference_bool(key, value);
+        Platform::set_preference_bool(key, value);
         self.apply_preferences(key, cx);
     }
     pub(crate) fn set_preference_integer(
@@ -120,7 +120,7 @@ impl ManagementWindow {
         value: i64,
         cx: &mut Context<Self>,
     ) {
-        Mac::set_preference_integer(key, value);
+        Platform::set_preference_integer(key, value);
         self.apply_preferences(key, cx);
     }
     pub(crate) fn set_preference_string(
@@ -129,7 +129,7 @@ impl ManagementWindow {
         value: &str,
         cx: &mut Context<Self>,
     ) {
-        Mac::set_preference_string(key, value);
+        Platform::set_preference_string(key, value);
         cx.notify();
     }
     pub(crate) fn set_preference_strings(
@@ -138,7 +138,7 @@ impl ManagementWindow {
         values: &[String],
         cx: &mut Context<Self>,
     ) {
-        Mac::set_preference_strings(key, values);
+        Platform::set_preference_strings(key, values);
         self.apply_preferences(key, cx);
     }
     fn apply_preferences(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -147,7 +147,7 @@ impl ManagementWindow {
             && let Some(handle) = cx.try_global::<Runtime>().map(|runtime| runtime.0)
         {
             let _ = handle.update(cx, |sheet, _, cx| {
-                sheet.apply_preferences(Mac::clipboard_preferences(), cx)
+                sheet.apply_preferences(Platform::clipboard_preferences(), cx)
             });
             if matches!(key, "clipboard.fetchesLinkTitles" | "clipboard.ignoredApps") {
                 agent::apply_preferences(cx);
@@ -282,7 +282,7 @@ impl ManagementWindow {
     ) {
         let section = self.section.clone();
         cx.spawn(async move |weak, cx| {
-            if let Some(choice) = Mac::popup(entries).await {
+            if let Some(choice) = Platform::popup(entries).await {
                 let _ = weak.update(cx, |m, cx| {
                     if m.section == section && m.confirmation.is_none() {
                         select(m, choice, cx);

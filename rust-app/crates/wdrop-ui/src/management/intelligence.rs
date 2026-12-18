@@ -5,14 +5,14 @@ use super::{
 use gpui::{AnyElement, App, Context, Div, ElementId, Stateful, div, prelude::*, px};
 use std::path::{Path, PathBuf};
 use wdrop_domain::PreferenceKey as Pref;
-use wdrop_platform_macos::PlatformCapabilities as Mac;
+use wdrop_platform::Platform;
 
 mod catalog;
 mod categories;
 mod classification;
 mod client;
 mod credentials;
-#[cfg(all(test, feature = "native-smoke"))]
+#[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
 pub(super) use credentials::in_fixture_process;
 mod db;
 mod models;
@@ -104,16 +104,16 @@ pub(crate) fn service(database: PathBuf, cx: &mut App) {
 }
 
 fn enabled() -> bool {
-    Mac::preference_bool(Pref::CLASSIFICATION_ENABLED, false)
-        && Mac::preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, false)
-        && Mac::preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 0.) > 0.
+    Platform::preference_bool(Pref::CLASSIFICATION_ENABLED, false)
+        && Platform::preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, false)
+        && Platform::preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 0.) > 0.
 }
 
 fn threshold() -> f64 {
-    Mac::preference_double(Pref::CLASSIFICATION_THRESHOLD, 0.6).clamp(0., 1.)
+    Platform::preference_double(Pref::CLASSIFICATION_THRESHOLD, 0.6).clamp(0., 1.)
 }
 fn excerpt_length() -> usize {
-    Mac::preference_integer(Pref::CLASSIFICATION_EXCERPT_LENGTH, 4000).clamp(0, 4000) as usize
+    Platform::preference_integer(Pref::CLASSIFICATION_EXCERPT_LENGTH, 4000).clamp(0, 4000) as usize
 }
 
 fn redirect(

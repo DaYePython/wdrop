@@ -2,7 +2,7 @@ mod monitor;
 mod promises;
 mod sheet;
 use promises::PromiseBatch;
-pub use promises::PromiseDelivery;
+pub use wdrop_platform_api::{Hover, IncomingDrop, PromiseDelivery};
 #[test]
 fn shake_only_once_after_drag_board_changes() {
     let mut shake = DragShake::default();
@@ -159,7 +159,7 @@ fn file_paths(board: &NSPasteboard) -> Option<Vec<PathBuf>> {
 
 use crate::ClipboardSnapshot;
 use objc2::ClassType;
-use wdrop_persistence::Representation;
+use wdrop_domain::Representation;
 
 fn promises(board: &NSPasteboard) -> Vec<Retained<NSFilePromiseReceiver>> {
     let classes = NSArray::from_slice(&[NSFilePromiseReceiver::class()]);
@@ -174,17 +174,11 @@ fn promises(board: &NSPasteboard) -> Vec<Retained<NSFilePromiseReceiver>> {
         .unwrap_or_default()
 }
 
-#[derive(Clone, Default, Debug, PartialEq)]
-pub struct Hover {
-    pub files: usize,
-    pub promised: usize,
-    pub image: bool,
-    pub supported: bool,
-    pub app: Option<String>,
-    pub name: Option<String>,
+trait ReadHover {
+    fn read(board: &NSPasteboard) -> Self;
 }
 
-impl Hover {
+impl ReadHover for Hover {
     fn read(board: &NSPasteboard) -> Self {
         let mut hover = Self::default();
         let app = NSWorkspace::sharedWorkspace().frontmostApplication();
@@ -222,18 +216,6 @@ impl Hover {
         }
         hover
     }
-}
-
-pub struct IncomingDrop {
-    pub copy: ClipboardSnapshot,
-    pub zone: Zone,
-    pub mode: StorageMode,
-    pub collection: Option<[u8; 16]>,
-    pub pending: Option<(
-        async_channel::Receiver<PromiseDelivery>,
-        std::sync::Arc<tempfile::TempDir>,
-    )>,
-    pub from_sheet: bool,
 }
 
 fn snapshot(board: &NSPasteboard, finder: bool, hover: &Hover) -> Option<ClipboardSnapshot> {

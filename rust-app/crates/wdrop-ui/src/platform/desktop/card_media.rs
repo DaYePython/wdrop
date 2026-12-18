@@ -10,6 +10,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::{ops::Range, path::Path, sync::Arc};
 use wdrop_domain::Zone;
 use wdrop_persistence::{DatabaseReader, ItemSummary};
+use wdrop_platform::Platform;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct CardMedia {
@@ -76,6 +77,15 @@ pub(super) fn load_media(database: &Path, item: &ItemSummary, target: MediaTarge
     let mut media = CardMedia::default();
     if item.is_sensitive && matches!(target, MediaTarget::Grid(_) | MediaTarget::List) {
         return media;
+    }
+    if matches!(
+        target,
+        MediaTarget::Sheet | MediaTarget::Grid(Zone::Clipboard) | MediaTarget::List
+    ) && let Some(source) = source_id(item)
+        && let Some((icon, tint)) = Platform::source_application_icon(source)
+    {
+        media.app_icon = Some(icon);
+        media.tint = tint;
     }
     if item.is_file
         || item.is_stack
@@ -145,7 +155,12 @@ fn read_preview(
         } else {
             item.row_id
         };
-        media.thumbnail = file_thumbnail(&tx, database.parent()?, id);
+        let edge = if target == MediaTarget::Preview {
+            4096
+        } else {
+            240
+        };
+        media.thumbnail = file_thumbnail(&tx, database.parent()?, id, edge);
     } else if item.kind == "richText" {
         let data: Vec<u8> = tx
             .query_row(
@@ -198,12 +213,12 @@ fn read_preview(
     Some(())
 }
 
-fn file_thumbnail(db: &Connection, root: &Path, id: i64) -> Option<Arc<RenderImage>> {
+fn file_thumbnail(db: &Connection, root: &Path, id: i64, edge: usize) -> Option<Arc<RenderImage>> {
     let path = DatabaseReader::preview_file_path(db, root, id).ok()?;
     if !path.is_absolute() || !path.is_file() {
         return None;
     }
-    decode(std::fs::read(path).ok()?, 240).map(|(image, _)| image)
+    decode(std::fs::read(path).ok()?, edge).map(|(image, _)| image)
 }
 
 pub(super) fn decode(data: Vec<u8>, edge: usize) -> Option<(Arc<RenderImage>, (usize, usize))> {
@@ -221,9 +236,4 @@ pub(super) fn decode(data: Vec<u8>, edge: usize) -> Option<(Arc<RenderImage>, (u
         buffer.into_raw(),
     )?)]);
     Some((Arc::new(render), (width as usize, height as usize)))
-}
-
-#[cfg(any(test, feature = "native-smoke"))]
-pub(crate) fn sample_webp() -> Vec<u8> {
-    Vec::new()
 }

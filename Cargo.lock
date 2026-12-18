@@ -6911,7 +6911,7 @@ dependencies = [
 name = "wdrop"
 version = "1.4.3"
 dependencies = [
- "wdrop-persistence",
+ "image",
  "wdrop-ui",
 ]
 
@@ -6955,14 +6955,48 @@ dependencies = [
 ]
 
 [[package]]
-name = "wdrop-platform-macos"
+name = "wdrop-platform"
 version = "1.4.3"
 dependencies = [
  "arboard",
  "async-channel 2.5.0",
- "block2",
- "chrono",
  "dirs 6.0.0",
+ "gpui",
+ "open",
+ "serde_json",
+ "sys-locale",
+ "wdrop-domain",
+ "wdrop-platform-api",
+ "wdrop-platform-linux",
+ "wdrop-platform-macos",
+ "wdrop-platform-windows",
+]
+
+[[package]]
+name = "wdrop-platform-api"
+version = "1.4.3"
+dependencies = [
+ "async-channel 2.5.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "wdrop-domain",
+]
+
+[[package]]
+name = "wdrop-platform-linux"
+version = "1.4.3"
+dependencies = [
+ "arboard",
+ "wdrop-domain",
+ "wdrop-platform-api",
+]
+
+[[package]]
+name = "wdrop-platform-macos"
+version = "1.4.3"
+dependencies = [
+ "async-channel 2.5.0",
+ "block2",
  "dispatch2",
  "global-hotkey",
  "gpui",
@@ -6972,32 +7006,40 @@ dependencies = [
  "objc2-foundation",
  "objc2-service-management",
  "objc2-uniform-type-identifiers",
+ "raw-window-handle",
+ "tempfile",
+ "wdrop-domain",
+ "wdrop-platform-api",
+]
+
+[[package]]
+name = "wdrop-platform-windows"
+version = "1.4.3"
+dependencies = [
+ "arboard",
+ "chrono",
+ "gpui",
+ "image",
  "open",
  "raw-window-handle",
- "serde",
- "serde_json",
- "sys-locale",
- "tempfile",
- "thiserror 2.0.21",
  "wdrop-domain",
- "wdrop-persistence",
+ "wdrop-platform-api",
+ "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]
 name = "wdrop-ui"
 version = "1.4.3"
 dependencies = [
- "arboard",
  "async-channel 2.5.0",
  "base64 0.22.1",
  "block2",
  "chrono",
- "dirs 6.0.0",
  "futures-lite 2.7.0",
  "gpui",
  "image",
  "keyring",
- "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
@@ -7005,22 +7047,19 @@ dependencies = [
  "objc2-foundation",
  "objc2-image-io",
  "objc2-uniform-type-identifiers",
- "open",
  "percent-encoding",
  "png 0.18.1",
  "rusqlite",
- "security-framework 3.7.0",
  "serde",
  "serde_json",
  "tempfile",
- "trash",
  "unicode-segmentation",
  "ureq",
  "url",
  "uuid",
  "wdrop-domain",
  "wdrop-persistence",
- "wdrop-platform-macos",
+ "wdrop-platform",
 ]
 
 [[package]]

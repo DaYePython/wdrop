@@ -1,15 +1,21 @@
-use crate::Mac;
+use crate::Platform;
 use gpui::{App, Global};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io::{self, BufRead, BufReader, Write},
+    io::Write,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::ChildStdin,
+};
+#[cfg(target_os = "macos")]
+use std::{
+    io::{self, BufRead, BufReader},
+    process::{Child, Command, Stdio},
     sync::mpsc,
     time::Duration,
 };
+#[cfg(target_os = "macos")]
 use wdrop_persistence::AppPaths;
 
 pub(super) const LAST_COPY: &str = "agentAccess.lastCopiedHelperPath";
@@ -71,6 +77,7 @@ pub(super) struct Setup {
     pub id: String,
     pub state: String,
     pub project: bool,
+    #[cfg(target_os = "macos")]
     #[serde(default)]
     editing: bool,
 }
@@ -84,6 +91,7 @@ pub(super) struct Status {
     pub helper: String,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 enum Event {
@@ -109,6 +117,7 @@ pub(super) struct Bridge {
     pub setups: HashMap<String, Setup>,
     pub notice: Option<&'static str>,
     configuring: Option<String>,
+    #[cfg(target_os = "macos")]
     pending_update: Option<(String, mpsc::Sender<()>)>,
 }
 
@@ -134,13 +143,14 @@ impl Bridge {
             self.configuring = command["id"].as_str().map(str::to_owned);
         }
         // The helper has a separate defaults cache. Close the pipe on a failed policy update.
-        if (command["action"] == "apply" && !Mac::sync_preferences())
+        if (command["action"] == "apply" && !Platform::sync_preferences())
             || writeln!(input, "{command}").is_err()
         {
             *self = Self::default();
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn accept(&mut self, event: Event) {
         match event {
             Event::Update { id } => {
@@ -172,11 +182,11 @@ impl Bridge {
                 self.setups.insert(setup.id.clone(), setup);
             }
             Event::Copied => {
-                Mac::set_preference_string(LAST_COPY, &self.status.helper);
+                Platform::set_preference_string(LAST_COPY, &self.status.helper);
                 self.notice = Some("Copied");
             }
             Event::Saved => {
-                Mac::set_preference_string(LAST_COPY, &self.status.helper);
+                Platform::set_preference_string(LAST_COPY, &self.status.helper);
             }
             Event::Error { message } => {
                 self.preview = None;
@@ -195,6 +205,7 @@ impl Bridge {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn launch(database: &Path) -> io::Result<Child> {
     let exe = std::env::current_exe()?;
     if !exe.ends_with("Contents/MacOS/wdrop")
@@ -214,6 +225,7 @@ fn launch(database: &Path) -> io::Result<Child> {
         .spawn()
 }
 
+#[cfg(target_os = "macos")]
 struct UpdateRequest {
     action: &'static str,
     reply: mpsc::Sender<()>,
@@ -221,6 +233,7 @@ struct UpdateRequest {
 
 // Sparkle calls these serially on a worker. Only GPUI owns the command pipe,
 // so quitting still closes it even though the callbacks live for the process.
+#[cfg(target_os = "macos")]
 fn install_update_handler(cx: &mut App) {
     let (requests, receiver) = async_channel::unbounded::<UpdateRequest>();
     let request = move |action: &'static str| -> Result<(), String> {
@@ -233,7 +246,7 @@ fn install_update_handler(cx: &mut App) {
             .map_err(|error| format!("Agent {action}: {error}"))
     };
     let prepare = request.clone();
-    Mac::set_update_agent_handler(
+    Platform::set_update_agent_handler(
         move || prepare("suspend"),
         move || {
             if let Err(error) = request("resume") {
@@ -260,6 +273,14 @@ fn install_update_handler(cx: &mut App) {
     .detach();
 }
 
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn start(_database: &Path, cx: &mut App) {
+    if !cx.has_global::<Bridge>() {
+        cx.set_global(Bridge::default());
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn start(database: &Path, cx: &mut App) {
     if cx.has_global::<Bridge>() {
         return;
@@ -315,4 +336,13 @@ pub(crate) fn start(database: &Path, cx: &mut App) {
         let _ = cx.update(|cx| cx.set_global(Bridge::default()));
     })
     .detach();
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[gpui::test]
+fn unsupported_agent_backend_initializes_bridge_state(cx: &mut gpui::TestAppContext) {
+    cx.update(|app| {
+        start(Path::new("unused"), app);
+        assert!(app.has_global::<Bridge>());
+    });
 }

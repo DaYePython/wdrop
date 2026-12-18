@@ -7,8 +7,10 @@ rust-version.workspace = true
 default-run = "wdrop"
 
 [dependencies]
-wdrop-persistence = { path = "../crates/wdrop-persistence" }
 wdrop-ui = { path = "../crates/wdrop-ui" }
+
+[build-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [[bin]]
 name = "wdrop"

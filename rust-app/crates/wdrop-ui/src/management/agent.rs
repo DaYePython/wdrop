@@ -7,7 +7,7 @@ use gpui::{AnyElement, App, Context, ElementId, div, prelude::*, px};
 use serde_json::json;
 use std::{collections::HashSet, path::Path};
 use wdrop_domain::PreferenceKey as Pref;
-use wdrop_platform_macos::PlatformCapabilities as Mac;
+use wdrop_platform::Platform;
 
 mod bridge;
 
@@ -59,18 +59,18 @@ impl Agent {
         self.database = database.to_owned();
         self.writable = writable;
         self.enabled = enabled();
-        self.explained = Mac::preference_bool(EXPLAINED, false);
-        self.reads_shelf = Mac::preference_bool(READS_SHELF, true);
-        self.reads_library = Mac::preference_bool(READS_LIBRARY, true);
-        self.reads_clipboard = Mac::preference_bool(READS_CLIPBOARD, false);
-        self.clipboard_hours = Mac::preference_integer(CLIPBOARD_HOURS, 24);
-        self.may_write = Mac::preference_bool(MAY_WRITE, false);
-        self.excluded_apps = Mac::preference_strings(EXCLUDED_APPS);
-        self.excluded_collections = Mac::preference_strings(EXCLUDED_COLLECTIONS)
+        self.explained = Platform::preference_bool(EXPLAINED, false);
+        self.reads_shelf = Platform::preference_bool(READS_SHELF, true);
+        self.reads_library = Platform::preference_bool(READS_LIBRARY, true);
+        self.reads_clipboard = Platform::preference_bool(READS_CLIPBOARD, false);
+        self.clipboard_hours = Platform::preference_integer(CLIPBOARD_HOURS, 24);
+        self.may_write = Platform::preference_bool(MAY_WRITE, false);
+        self.excluded_apps = Platform::preference_strings(EXCLUDED_APPS);
+        self.excluded_collections = Platform::preference_strings(EXCLUDED_COLLECTIONS)
             .into_iter()
             .map(|id| id.to_ascii_uppercase())
             .collect();
-        let connected = writable && cx.has_global::<Bridge>();
+        let connected = helper_backend_supported() && writable && cx.has_global::<Bridge>();
         if connected {
             cx.read_global::<Bridge, _>(|bridge, _| self.sync(bridge));
         } else {
@@ -122,7 +122,7 @@ impl Agent {
     }
 
     fn set_bool(&mut self, key: &'static str, value: bool, cx: &mut Context<ManagementWindow>) {
-        Mac::set_preference_bool(key, value);
+        Platform::set_preference_bool(key, value);
         if key == ENABLED {
             self.enabled = value;
         }
@@ -150,7 +150,7 @@ impl Agent {
         }
         let mut values: Vec<_> = self.excluded_collections.iter().cloned().collect();
         values.sort();
-        Mac::set_preference_strings(EXCLUDED_COLLECTIONS, &values);
+        Platform::set_preference_strings(EXCLUDED_COLLECTIONS, &values);
     }
 }
 
@@ -162,7 +162,21 @@ pub(crate) fn start(database: &Path, cx: &mut App) {
 }
 
 fn enabled() -> bool {
-    Mac::preference_bool(ENABLED, false) && Mac::preference_bool(EXPLAINED, false)
+    helper_backend_supported()
+        && Platform::preference_bool(ENABLED, false)
+        && Platform::preference_bool(EXPLAINED, false)
+}
+
+fn helper_backend_supported() -> bool {
+    wdrop_platform::CAPABILITIES.agent_access.available()
+}
+
+fn unavailable_label(chinese: bool) -> String {
+    if chinese {
+        "当前平台未提供 Agent 接入".into()
+    } else {
+        "Agent access is unavailable on this platform.".into()
+    }
 }
 
 fn menu_status(status: &Status, chinese: bool) -> Option<String> {
@@ -188,7 +202,7 @@ fn publish_status(cx: &App) {
 }
 
 pub(crate) fn disable_agent_access(cx: &mut App) {
-    Mac::set_preference_bool(ENABLED, false);
+    Platform::set_preference_bool(ENABLED, false);
     apply_preferences(cx);
 }
 
@@ -297,7 +311,7 @@ fn status_row(manager: &ManagementWindow, dark: bool) -> AnyElement {
     let label = if !agent.writable {
         manager.t("Read-only (cannot add or edit)")
     } else if !agent.helper_available {
-        manager.t("Unavailable")
+        unavailable_label(manager.chinese)
     } else if !agent.enabled {
         manager.t("Off")
     } else {
@@ -326,7 +340,7 @@ fn preference_switch(
                 if !manager.writable || !manager.agent.helper_available || !manager.agent.enabled {
                     return;
                 }
-                let value = !Mac::preference_bool(key, current);
+                let value = !Platform::preference_bool(key, current);
                 manager.agent.set_bool(key, value, cx);
             })),
         dark,
@@ -371,7 +385,7 @@ fn choice_row(
                             return;
                         }
                         let hours = options[index].0;
-                        Mac::set_preference_integer(CLIPBOARD_HOURS, hours);
+                        Platform::set_preference_integer(CLIPBOARD_HOURS, hours);
                         m.agent.clipboard_hours = hours;
                         m.agent.send(json!({"action":"apply"}), cx);
                         cx.notify();
@@ -395,13 +409,13 @@ fn exclusions(
             }
             let chinese = manager.chinese;
             cx.spawn(async move |weak, cx| {
-                let picked = Mac::choose_apps(chinese).await;
+                let picked = Platform::choose_apps(chinese).await;
                 let _ = weak.update(cx, |manager, cx| {
                     let mut apps: HashSet<_> = manager.agent.excluded_apps.drain(..).collect();
                     apps.extend(picked);
                     manager.agent.excluded_apps = apps.into_iter().collect();
                     manager.agent.excluded_apps.sort();
-                    Mac::set_preference_strings(EXCLUDED_APPS, &manager.agent.excluded_apps);
+                    Platform::set_preference_strings(EXCLUDED_APPS, &manager.agent.excluded_apps);
                     apply_preferences(cx);
                     cx.notify();
                 });
@@ -433,7 +447,7 @@ fn exclusions(
                     return;
                 }
                 manager.agent.excluded_apps.retain(|entry| entry != &app_id);
-                Mac::set_preference_strings(EXCLUDED_APPS, &manager.agent.excluded_apps);
+                Platform::set_preference_strings(EXCLUDED_APPS, &manager.agent.excluded_apps);
                 apply_preferences(cx);
                 cx.notify();
             }));
@@ -483,7 +497,7 @@ fn connection(
     if !available {
         return section(
             &manager.t("Connect via MCP"),
-            vec![value_label(&manager.t("Unavailable"), dark).into_any_element()],
+            vec![value_label(&unavailable_label(manager.chinese), dark).into_any_element()],
             dark,
         );
     }
@@ -594,7 +608,7 @@ fn connection(
         desktop,
         dark,
     ));
-    let previous = Mac::preference_string(bridge::LAST_COPY, "");
+    let previous = Platform::preference_string(bridge::LAST_COPY, "");
     if available && !previous.is_empty() && previous != manager.agent.status.helper {
         rows.push(row(
             &manager.t("Update Configuration"),
@@ -860,7 +874,7 @@ fn disclosure(
     let accept = button("agent-disclosure-enable", manager.t("Enable"), dark).on_click(
         cx.listener(|manager, _, _, cx| {
             manager.agent.disclosure = false;
-            Mac::set_preference_bool(EXPLAINED, true);
+            Platform::set_preference_bool(EXPLAINED, true);
             manager.agent.explained = true;
             manager.agent.set_bool(ENABLED, true, cx);
         }),
@@ -893,7 +907,7 @@ fn zone_scope(scope: Option<&Scope>, zone: &str) -> bool {
 }
 
 fn relative(timestamp: f64, chinese: bool) -> String {
-    Mac::relative_time(timestamp, chrono::Utc::now().timestamp() as f64, chinese)
+    Platform::relative_time(timestamp, chrono::Utc::now().timestamp() as f64, chinese)
 }
 
 fn tool_title(tool: &str) -> &'static str {
@@ -922,18 +936,18 @@ fn activity_label(outcome: &str) -> &'static str {
     }
 }
 
-#[cfg(all(test, feature = "native-smoke"))]
+#[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
 #[gpui::test]
 fn status_menu_requires_consent_and_turns_off_agent_access(cx: &mut gpui::TestAppContext) {
-    Mac::isolate_smoke_preferences();
-    Mac::set_preference_bool(ENABLED, true);
-    Mac::set_preference_bool(EXPLAINED, false);
+    Platform::isolate_smoke_preferences();
+    Platform::set_preference_bool(ENABLED, true);
+    Platform::set_preference_bool(EXPLAINED, false);
     let mut state = Status {
         enabled: true,
         ..Default::default()
     };
     assert_eq!(menu_status(&state, false), None);
-    Mac::set_preference_bool(EXPLAINED, true);
+    Platform::set_preference_bool(EXPLAINED, true);
     assert_eq!(
         menu_status(&state, false).as_deref(),
         Some("Waiting for an Agent")
@@ -950,8 +964,8 @@ fn status_menu_requires_consent_and_turns_off_agent_access(cx: &mut gpui::TestAp
         super::disable_agent_access(app);
     });
     assert_eq!(menu_status(&state, false), None);
-    assert!(!Mac::preference_bool(ENABLED, true));
-    assert!(Mac::preference_bool(EXPLAINED, false));
-    Mac::remove_preference(ENABLED);
-    Mac::remove_preference(EXPLAINED);
+    assert!(!Platform::preference_bool(ENABLED, true));
+    assert!(Platform::preference_bool(EXPLAINED, false));
+    Platform::remove_preference(ENABLED);
+    Platform::remove_preference(EXPLAINED);
 }

@@ -8,51 +8,13 @@ use std::{
 };
 use wdrop_domain::{PreferenceKey, RegisteredPreferenceDefaults, StorageMode};
 use wdrop_persistence::{FileProgress, PersistenceError};
-use wdrop_platform_macos::PromiseDelivery;
+use wdrop_platform::PromiseDelivery;
 
 fn max_item_bytes(policy: &RegisteredPreferenceDefaults) -> usize {
     (policy.clipboard_maximum_item_size_mb.max(1) as usize).saturating_mul(1_048_576)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)]
-enum LargeFileChoice {
-    Copy,
-    Reference,
-    Cancel,
-}
-
-#[cfg(target_os = "macos")]
-fn large_file_choice(chinese: bool, bytes: i64) -> LargeFileChoice {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::NSAlert;
-    use objc2_foundation::NSString;
-    let Some(mtm) = MainThreadMarker::new() else {
-        return LargeFileChoice::Cancel;
-    };
-    let alert = NSAlert::new(mtm);
-    let text = |en, zh| NSString::from_str(if chinese { zh } else { en });
-    alert.setMessageText(&text(
-        "Large files need additional storage",
-        "大文件需要额外存储空间",
-    ));
-    alert.setInformativeText(&text("Copy these files into the Library? Keeping a reference uses no space, but the item won't open if the original is deleted or its disk is disconnected.", "将这些文件复制到资料库？保留引用不会占用空间，但原文件删除或磁盘断开后将无法打开。"));
-    let size = bytes as f64 / 1_048_576.;
-    let action = if chinese { "复制" } else { "Copy" };
-    alert.addButtonWithTitle(&NSString::from_str(&format!("{action} ({size:.1} MB)")));
-    alert.addButtonWithTitle(&text("Keep Reference", "保留引用"));
-    alert.addButtonWithTitle(&text("Cancel", "取消"));
-    match alert.runModal() {
-        1000 => LargeFileChoice::Copy,
-        1001 => LargeFileChoice::Reference,
-        _ => LargeFileChoice::Cancel,
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn large_file_choice(_chinese: bool, _bytes: i64) -> LargeFileChoice {
-    LargeFileChoice::Cancel
-}
+use wdrop_platform::{LargeFileChoice, confirm_cut, large_file_choice};
 
 struct Import {
     copy: ClipboardSnapshot,
@@ -82,44 +44,6 @@ impl Import {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn confirm_cut(chinese: bool) -> bool {
-    if Mac::preference_bool(
-        PreferenceKey::HAS_EXPLAINED_CUT,
-        RegisteredPreferenceDefaults::default().has_explained_cut,
-    ) {
-        return true;
-    }
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::NSAlert;
-    use objc2_foundation::NSString;
-    let Some(mtm) = MainThreadMarker::new() else {
-        return false;
-    };
-    let alert = NSAlert::new(mtm);
-    let text = |en, zh| NSString::from_str(if chinese { zh } else { en });
-    alert.setMessageText(&text(
-        "Cutting moves files into wdrop",
-        "剪切会将文件移入 wdrop",
-    ));
-    alert.setInformativeText(&text(
-        "Files leave their original location. You can put them back at any time. This message appears only once.",
-        "文件将从原位置移走。你可以随时将它们放回原处。此提示只显示一次。",
-    ));
-    alert.addButtonWithTitle(&text("Move", "剪切"));
-    alert.addButtonWithTitle(&text("Cancel", "取消"));
-    let confirmed = alert.runModal() == 1000;
-    if confirmed {
-        Mac::set_preference_bool(PreferenceKey::HAS_EXPLAINED_CUT, true);
-    }
-    confirmed
-}
-
-#[cfg(not(target_os = "macos"))]
-fn confirm_cut(_chinese: bool) -> bool {
-    false
-}
-
 pub(super) fn start(
     status: &mut StatusItem,
     handle: WindowHandle<SheetWindow>,
@@ -134,18 +58,18 @@ pub(super) fn start(
             zone: incoming.zone,
             mode: incoming.mode,
             collection: incoming.collection.map(uuid::Uuid::from_bytes),
-            maximum: max_item_bytes(&Mac::clipboard_preferences()),
+            maximum: max_item_bytes(&Platform::clipboard_preferences()),
         };
         send.try_send((
             request,
             incoming.pending,
             incoming.from_sheet,
-            Mac::sheet_presentation(),
+            Platform::sheet_presentation(),
         ))
         .is_ok()
     });
     let _ = handle.update(cx, |_, window, _| {
-        if let Err(error) = status.attach_drop_receiver(window, database.clone()) {
+        if let Err(error) = status.attach_drop_receiver(window, super::drop_collections(database)) {
             eprintln!("Cannot register Sheet drop targets: {error}");
         }
     });
@@ -158,19 +82,19 @@ pub(super) fn start(
             if let Some(hover) = event {
                 let _ = handle.update(cx, |sheet, window, cx| {
                     if !sheet.shown {
-                        sheet.show(Mac::opening_sheet_tab(), window, cx);
-                        Mac::begin_shake_drop(window, hover);
+                        sheet.show(Platform::opening_sheet_tab(), window, cx);
+                        Platform::begin_shake_drop(window, hover);
                     }
                 });
                 continue;
             }
             // AppKit can send the mouse-up before performDragOperation:.
-            let presentation = Mac::sheet_presentation();
+            let presentation = Platform::sheet_presentation();
             cx.background_executor()
                 .timer(Duration::from_millis(300))
                 .await;
             let accepted = handle
-                .update(cx, |_, window, _| Mac::shake_drop_accepted(window))
+                .update(cx, |_, window, _| Platform::shake_drop_accepted(window))
                 .ok()
                 .flatten();
             let Some(accepted) = accepted else { continue };
@@ -180,12 +104,12 @@ pub(super) fn start(
                     .await;
             }
             let _ = handle.update(cx, |sheet, window, cx| {
-                if presentation != Mac::sheet_presentation() {
+                if presentation != Platform::sheet_presentation() {
                     return;
                 }
-                Mac::end_sheet_drop(window);
+                Platform::end_sheet_drop(window);
                 if !accepted
-                    || Mac::preference_bool(PreferenceKey::SHEET_HIDES_AFTER_SHAKE_DROP, true)
+                    || Platform::preference_bool(PreferenceKey::SHEET_HIDES_AFTER_SHAKE_DROP, true)
                 {
                     sheet.hide(window, cx);
                 }
@@ -261,7 +185,7 @@ fn start_imports(
                     && request.zone == Zone::Library
                     && !request.copy.file_paths.is_empty()
                 {
-                    let threshold = Mac::preference_integer(
+                    let threshold = Platform::preference_integer(
                         PreferenceKey::LARGE_FILE_THRESHOLD_MB,
                         RegisteredPreferenceDefaults::default().large_file_threshold_mb,
                     )
@@ -364,7 +288,7 @@ fn start_imports(
                             let _ = undo.try_send(id);
                         });
                     }
-                    let current = Mac::sheet_presentation();
+                    let current = Platform::sheet_presentation();
                     if (sheet.shown && current == presentation)
                         || (!sheet.shown && from_sheet && current == presentation.wrapping_add(1))
                     {
@@ -377,7 +301,7 @@ fn start_imports(
                             window.focus(&sheet.focus_handle);
                             sheet.refresh(false, cx);
                         } else {
-                            Mac::remember_sheet_tab(scope.zone());
+                            Platform::remember_sheet_tab(scope.zone());
                         }
                     }
                 }
@@ -507,7 +431,7 @@ mod tests {
                 presentation,
             )
         };
-        let current = Mac::sheet_presentation();
+        let current = Platform::sheet_presentation();
         sender.try_send(note("A new note", current)).unwrap();
         cx.run_until_parked();
         handle
@@ -574,7 +498,7 @@ mod tests {
                 import,
                 Some((ready, staging)),
                 true,
-                Mac::sheet_presentation(),
+                Platform::sheet_presentation(),
             ))
             .unwrap();
         cx.run_until_parked();

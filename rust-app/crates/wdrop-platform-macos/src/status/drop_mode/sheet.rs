@@ -6,7 +6,7 @@ use objc2_foundation::NSRect;
 mod targets;
 use targets::Target;
 
-type Collection = ([u8; 16], String, String);
+use wdrop_platform_api::DropCollection as Collection;
 
 struct Session {
     hover: Hover,
@@ -140,17 +140,10 @@ impl StatusItem {
     pub fn attach_drop_receiver(
         &self,
         window: &gpui::Window,
-        database: PathBuf,
+        collections: impl Fn() -> Vec<Collection> + 'static,
     ) -> Result<(), String> {
         let view = PlatformCapabilities::view(window)?;
-        self.install_sheet_drops(&view, move || {
-            wdrop_persistence::DatabaseReader::open(&database)
-                .and_then(|reader| reader.drop_collections())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, name, color)| (id.into_bytes(), name, color))
-                .collect()
-        });
+        self.install_sheet_drops(&view, collections);
         if receiver(&view).is_none() {
             return Err("Sheet drop view is not attached".into());
         }

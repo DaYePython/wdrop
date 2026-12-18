@@ -1,12 +1,13 @@
 use super::*;
 use wdrop_domain::BUILT_IN;
+use wdrop_platform::CAPABILITIES;
 
 pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     let state = &form.m.intelligence;
     let catalog = &state.catalog;
     let mut custom = vec![form.row(if catalog.custom.is_empty() {"No custom categories yet"} else {"Your Categories"},
         Some(&form.t("After changing the list, use Recategorize in Smart Categories to update existing items.")),
-        form.button("add-category","Add Category",catalog.can_add(),|m,cx| edit(m,None,cx)))];
+        form.button("add-category","Add Category",CAPABILITIES.native_dialogs.available() && catalog.can_add(),|m,cx| edit(m,None,cx)))];
     for (i, category) in catalog.custom.iter().enumerate() {
         let key = &category.key;
         custom.push(entry(form, i, key, Some(&category.description), true));
@@ -56,7 +57,7 @@ fn entry(form: &Form, index: usize, key: &str, detail: Option<&str>, custom: boo
     let edit_key = key.to_owned();
     let mut actions = controls().child(form.action(
         icon_button(("edit-category", index), "pencil", form.dark),
-        true,
+        CAPABILITIES.native_dialogs.available(),
         move |m, cx| edit(m, Some(edit_key.clone()), cx),
     ));
     if custom {
@@ -118,14 +119,15 @@ fn edit(m: &ManagementWindow, key: Option<String>, cx: &mut Cx) {
     );
     let chinese = m.chinese;
     cx.spawn(async move |weak, cx| {
-        let Some(name) = Mac::prompt_text(&title, &name, false, chinese).await else {
+        let Some(name) = Platform::prompt_text(&title, &name, false, chinese).await else {
             return;
         };
         let name = name.trim();
         let description = if built_in || name.is_empty() {
             String::new()
         } else {
-            let Some(value) = Mac::prompt_text(&help, &description, false, chinese).await else {
+            let Some(value) = Platform::prompt_text(&help, &description, false, chinese).await
+            else {
                 return;
             };
             value.trim().to_owned()

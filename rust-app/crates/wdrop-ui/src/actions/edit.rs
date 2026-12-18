@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
 use wdrop_domain::{contains_sensitive_content, representation_fingerprint};
 use wdrop_persistence::Representation;
-use wdrop_platform_macos::SheetDialog;
+use wdrop_platform::SheetDialog;
 
 type Key = (i64, Uuid);
 
@@ -187,6 +187,10 @@ impl Change {
 
 impl SheetWindow {
     pub(crate) fn edit_card(&mut self, rename: bool, window: &Window, cx: &mut Context<Self>) {
+        if !CAPABILITIES.native_dialogs.available() {
+            self.show_notice("Unavailable", cx);
+            return;
+        }
         if !self.shown
             || !self.writable
             || self.loading

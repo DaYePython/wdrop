@@ -1,0 +1,12 @@
+[package]
+name = "wdrop-platform-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+wdrop-domain = { path = "../wdrop-domain" }
+async-channel = "2"
+tempfile = "3"
+thiserror.workspace = true

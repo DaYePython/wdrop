@@ -5,6 +5,15 @@ use rusqlite::{Connection, params};
 use tempfile::TempDir;
 use wdrop_persistence::{DatabaseReader, Representation};
 
+#[test]
+fn background_start_requires_a_working_entry_point() {
+    assert!(needs_visible_sheet(true, false, false));
+    assert!(!needs_visible_sheet(true, true, false));
+    assert!(!needs_visible_sheet(true, false, true));
+    assert!(!needs_visible_sheet(true, true, true));
+    assert!(!needs_visible_sheet(false, false, false));
+}
+
 fn disabled() -> RegisteredPreferenceDefaults {
     RegisteredPreferenceDefaults {
         records_clipboard: false,

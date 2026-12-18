@@ -8,32 +8,8 @@ pub struct AppPaths {
 impl AppPaths {
     /// Only the isolated development directory is eligible for automatic writes.
     pub fn standard() -> Result<Self, std::env::VarError> {
-        #[cfg(target_os = "macos")]
-        let base = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|home| home.join("Library").join("Application Support"));
-        #[cfg(windows)]
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("USERPROFILE")
-                    .map(PathBuf::from)
-                    .map(|home| home.join("AppData").join("Local"))
-            });
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .map(|home| home.join(".local").join("share"))
-            });
-        #[cfg(not(any(unix, windows)))]
-        let base = std::env::var_os("HOME").map(PathBuf::from);
         Ok(Self {
-            root: base
-                .ok_or(std::env::VarError::NotPresent)?
-                .join("wdrop-rust-dev"),
+            root: crate::filesystem::data_directory()?.join("wdrop-rust-dev"),
         })
     }
 

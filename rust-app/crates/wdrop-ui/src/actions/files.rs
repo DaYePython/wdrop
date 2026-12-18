@@ -90,7 +90,7 @@ impl SheetWindow {
                             s.show_notice("Copied to the clipboard", cx);
                             return;
                         }
-                    } else if Mac::show_urls(&urls, reveal.unwrap_or(false)) {
+                    } else if Platform::show_urls(&urls, reveal.unwrap_or(false)) {
                         s.hide(w, cx);
                         return;
                     }
@@ -177,7 +177,8 @@ impl SheetWindow {
             .then(|| sheet_view::PromptFocus::capture(window))
             .flatten();
         let explain = action == Move
-            && (!self.native || !Mac::preference_bool(PreferenceKey::HAS_EXPLAINED_CUT, false));
+            && (!self.native
+                || !Platform::preference_bool(PreferenceKey::HAS_EXPLAINED_CUT, false));
         // GPUI's test platform has no open-panel implementation.
         #[cfg(test)]
         if !self.native && matches!(action, Relocate | Export) {
@@ -233,7 +234,7 @@ impl SheetWindow {
                 }
                 if accepted && s.shown && s.writable && !s.mutation_busy {
                     if explain && s.native {
-                        Mac::set_preference_bool(PreferenceKey::HAS_EXPLAINED_CUT, true);
+                        Platform::set_preference_bool(PreferenceKey::HAS_EXPLAINED_CUT, true);
                     }
                     s.apply_storage(item, action, destination, cx);
                 }
@@ -348,40 +349,5 @@ fn copy_to_folder(
         }
         path = directory.join(new_name);
     }
-    copy_item(source, &path).map_err(|_| PersistenceError::ItemUnavailable)
-}
-
-#[cfg(target_os = "macos")]
-fn copy_item(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
-    use objc2_foundation::{NSFileManager, NSURL};
-
-    let source = NSURL::from_file_path(source).ok_or(std::io::ErrorKind::InvalidInput)?;
-    let destination = NSURL::from_file_path(destination).ok_or(std::io::ErrorKind::InvalidInput)?;
-    NSFileManager::defaultManager()
-        .copyItemAtURL_toURL_error(&source, &destination)
-        .map_err(|_| std::io::ErrorKind::Other.into())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn copy_item(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
-    if source.is_dir() {
-        copy_directory(source, destination)
-    } else {
-        std::fs::copy(source, destination).map(|_| ())
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn copy_directory(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(destination)?;
-    for entry in std::fs::read_dir(source)? {
-        let entry = entry?;
-        let target = destination.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_directory(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
+    wdrop_platform::copy_item(source, &path).map_err(|_| PersistenceError::ItemUnavailable)
 }

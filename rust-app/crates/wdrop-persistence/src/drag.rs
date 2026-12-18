@@ -1,6 +1,6 @@
 use crate::{
     DatabaseReader, DatabaseWriter, FileOperationGuard, ItemSummary, LibraryUndo, PersistenceError,
-    Representation, files, writer::timestamp,
+    Representation, files, filesystem::image_extension, writer::timestamp,
 };
 use chrono::Utc;
 use rusqlite::{Connection, params};
@@ -139,7 +139,9 @@ impl DatabaseReader {
                     continue;
                 }
                 if item.kind == "image"
-                    && let Some(image) = formats.iter().find(|f| f.is_image())
+                    && let Some(image) = formats
+                        .iter()
+                        .find(|format| crate::filesystem::is_image(&format.type_id))
                 {
                     let mut name = if item.is_renamed {
                         item.title.clone()
@@ -192,21 +194,6 @@ fn file_url(path: &Path, item_index: usize) -> Result<Representation, Persistenc
         type_id: "public.file-url".into(),
         data: url.as_str().as_bytes().to_vec(),
     })
-}
-
-#[cfg(target_os = "macos")]
-fn image_extension(kind: &str) -> String {
-    objc2_uniform_type_identifiers::UTType::typeWithIdentifier(
-        &objc2_foundation::NSString::from_str(kind),
-    )
-    .and_then(|ty| ty.preferredFilenameExtension())
-    .map(|ext| ext.to_string())
-    .unwrap_or_else(|| "png".into())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn image_extension(kind: &str) -> String {
-    kind.rsplit('.').next().unwrap_or("png").to_owned()
 }
 
 impl DragExport {
