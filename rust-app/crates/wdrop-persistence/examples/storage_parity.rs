@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::create_dir(&folder)?;
         fs::create_dir(folder.join("empty"))?;
         fs::copy(&files[0], folder.join("nested.txt"))?;
+        #[cfg(unix)]
         std::os::unix::fs::symlink("nested.txt", folder.join("link"))?;
         let writer = DatabaseWriter::open(&path)?;
         let formats = [

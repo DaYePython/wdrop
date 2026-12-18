@@ -10,31 +10,12 @@ use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use objc2_uniform_type_identifiers::UTTypeApplicationBundle;
 
 mod onboarding;
-pub use onboarding::{GuideOutcome, GuidedPermission};
+pub use onboarding::GuidedPermission;
 
 #[path = "updates.rs"]
 mod updates;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginItemStatus {
-    Enabled,
-    RequiresApproval,
-    Disabled,
-}
-
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub enum SymbolWeight {
-    Regular,
-    Medium,
-    Semibold,
-    Bold,
-}
-
-impl LoginItemStatus {
-    pub fn is_registered(self) -> bool {
-        matches!(self, Self::Enabled | Self::RequiresApproval)
-    }
-}
+pub use wdrop_platform_api::{LoginItemStatus, SymbolWeight};
 
 trait LoginItemControl {
     fn status(&self) -> LoginItemStatus;

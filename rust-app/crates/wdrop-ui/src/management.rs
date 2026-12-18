@@ -9,7 +9,7 @@ use wdrop_persistence::{
     DatabaseWriter, ItemQuery, ManagementAction, QueryScope, QuerySort, QuerySortField,
     StorageUsage,
 };
-use wdrop_platform_macos::MenuEntry;
+use wdrop_platform::MenuEntry;
 
 mod agent;
 pub(super) use agent::disable_agent_access;
@@ -21,8 +21,12 @@ mod intelligence;
 mod navigation;
 mod onboarding;
 mod preview;
+pub(super) use preview::{
+    PreviewData, close_preview_window, present_preview_window, preview_window_active,
+    preview_window_open,
+};
 mod settings;
-#[cfg(feature = "native-smoke")]
+#[cfg(all(feature = "native-smoke", target_os = "macos"))]
 pub(super) mod smoke;
 
 const PAGE_SIZE: u32 = 1_000;
@@ -227,7 +231,7 @@ impl ManagementWindow {
             generation: 0,
             row_task: None,
             scroll: ScrollHandle::new(),
-            shows_inspector: Mac::preference_bool("management.showsInspector", false),
+            shows_inspector: Platform::preference_bool("management.showsInspector", false),
             intelligence: intelligence::Intelligence::default(),
             agent: agent::Agent::default(),
             storage_usage: None,
@@ -246,7 +250,7 @@ impl ManagementWindow {
             filter_date: chrono::Local::now(),
             collection_colors: HashMap::new(),
             header_colors: HashMap::new(),
-            categories_expanded: Mac::preference_bool("management.categoriesExpanded", true),
+            categories_expanded: Platform::preference_bool("management.categoriesExpanded", true),
             observation: None,
             mutation_busy: false,
             notice: None,
@@ -286,10 +290,9 @@ impl ManagementWindow {
                 manager.shortcut_recording = None;
             } else {
                 manager.shortcuts = Self::shortcut_labels(cx);
-                if manager
-                    .failed_login_change
-                    .is_some_and(|requested| Mac::login_item_status().is_registered() == requested)
-                {
+                if manager.failed_login_change.is_some_and(|requested| {
+                    Platform::login_item_status().is_registered() == requested
+                }) {
                     manager.failed_login_change = None;
                 }
             }
@@ -371,17 +374,45 @@ impl SettingsPage {
 
     pub(super) fn summary(self, chinese: bool) -> String {
         let key = match self {
+            Self::General if !CAPABILITIES.updates.available() => {
+                if chinese {
+                    "启动设置和应用信息。"
+                } else {
+                    "Startup and application information."
+                }
+            }
+            Self::Sheet if !CAPABILITIES.global_shortcuts.available() => {
+                if chinese {
+                    "底部栏的打开方式和外观。"
+                } else {
+                    "How the Sheet opens and looks."
+                }
+            }
+            Self::Privacy if !CAPABILITIES.permission_guide.available() => {
+                if chinese {
+                    "敏感内容和网络访问。"
+                } else {
+                    "Sensitive content and network access."
+                }
+            }
             Self::General => "Startup, the menu bar icon and updates.",
             Self::Sheet => "Shortcuts, how the Sheet opens and when it closes.",
             Self::Clipboard => "What gets recorded and how long it's kept.",
             Self::ShelfAndLibrary => "Cleanup rules for the Shelf and how the Library keeps items.",
-            Self::Storage => "The space wdrop uses on this Mac.",
+            Self::Storage => platform::storage_summary(chinese),
             Self::Privacy => {
                 "Permissions, sensitive content and when wdrop connects to the internet."
             }
             Self::Classification => "Let a decision model sort new items into categories.",
             Self::Categories => "The categories items can be sorted into.",
             Self::Models => "The services behind Smart Categories and Suggest Categories.",
+            Self::AgentAccess if !CAPABILITIES.agent_access.available() => {
+                if chinese {
+                    "当前平台未提供 Agent 接入。"
+                } else {
+                    "Agent access is unavailable on this platform."
+                }
+            }
             Self::AgentAccess => "Let AI agents on this Mac read and organize your items over MCP.",
         };
         localized(key, chinese, false).to_owned()
@@ -413,7 +444,7 @@ impl Layout {
     }
 
     fn load(clipboard: bool) -> Self {
-        match Mac::preference_string(Self::key(clipboard), "").as_str() {
+        match Platform::preference_string(Self::key(clipboard), "").as_str() {
             "grid" => Self::Grid,
             "list" => Self::List,
             _ if clipboard => Self::List,
@@ -747,7 +778,7 @@ pub(super) fn open_or_focus(
         let _ = handle.update(app, |manager, window, cx| {
             manager.open_destination(destination, cx);
             manager.refresh(cx);
-            Mac::present_manager(window);
+            Platform::present_manager(window);
         });
         return;
     }
@@ -760,33 +791,42 @@ pub(super) fn open_or_focus(
         show: false,
         titlebar: Some(gpui::TitlebarOptions {
             title: Some("wdrop-dev".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(12.), px(13.))),
+            appears_transparent: platform::TRANSPARENT_TITLEBAR,
+            traffic_light_position: platform::TRANSPARENT_TITLEBAR.then(|| point(px(12.), px(13.))),
         }),
         ..Default::default()
     };
-    if let Err(error) = app.open_window(options, move |window, cx| {
-        Mac::remember_management_frame(window);
-        Mac::present_manager(window);
+    match app.open_window(options, move |window, cx| {
+        Platform::remember_management_frame(window);
         cx.new(|cx| {
             cx.on_release(|_, cx| {
                 if !onboarding::is_open(cx) {
-                    Mac::dismiss_manager()
+                    Platform::dismiss_manager()
                 }
             })
             .detach();
             ManagementWindow::new(database, writable, chinese, destination, window, cx)
         })
     }) {
-        eprintln!("Could not open the management window: {error}");
+        Ok(handle) => {
+            if let Err(error) = handle.update(app, |_, window, _| Platform::present_manager(window))
+            {
+                eprintln!("Could not present the management window: {error}");
+            }
+        }
+        Err(error) => {
+            eprintln!("Could not open the management window: {error}");
+        }
     }
 }
 
-pub(crate) fn start_services(database: &Path, writable: bool, cx: &mut App) {
+pub(crate) fn start_services(database: &Path, writable: bool, autostart: bool, cx: &mut App) {
     if writable {
         agent::start(database, cx);
         intelligence::service(database.to_owned(), cx);
-        onboarding::start(Mac::accessibility_is_trusted(), cx);
+        if !autostart && CAPABILITIES.permission_guide.available() {
+            onboarding::start(Platform::accessibility_is_trusted(), cx);
+        }
     }
 }
 
@@ -809,7 +849,7 @@ impl SheetWindow {
     }
 
     pub(super) fn more_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use wdrop_platform_macos::StatusAction;
+        use wdrop_platform::StatusAction;
         let mut entries = vec![];
         if self.pending_save_failure() {
             entries.push(MenuEntry::Item(
@@ -818,7 +858,7 @@ impl SheetWindow {
                 false,
             ));
         }
-        if self.writable && Mac::clipboard_preferences().records_clipboard {
+        if self.writable && Platform::clipboard_preferences().records_clipboard {
             if self.manually_paused() {
                 entries.push(MenuEntry::Item(
                     self.t("Resume Recording").into(),
@@ -846,7 +886,7 @@ impl SheetWindow {
             false,
         ));
         cx.spawn_in(window, async move |weak, cx| {
-            if let Some(action) = Mac::popup(entries).await {
+            if let Some(action) = Platform::popup(entries).await {
                 let _ = weak.update_in(cx, |sheet, window, cx| match action {
                     StatusAction::OpenManagement => {
                         sheet.open_manager(Destination::LastViewed, window, cx)

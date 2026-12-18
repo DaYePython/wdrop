@@ -51,16 +51,16 @@
 
 ## 首次引导、设置与状态
 
-**基线**　以原版 Swift 版用户行为为准；推荐方案仅在 Swift 没有对应能力或 Windows 无法提供同等行为时作为次选。**已查到的差异**　Windows 没有 macOS 的辅助功能授权步骤；全局热键由 `RegisterHotKey` 注册，失败时只返回占用错误，不告知占用者；托盘图标可被收进任务栏溢出区；登录启动由 `StartupTask` 或 `Run` 项控制，用户或策略可以禁用；本地 OCR 依赖包身份和语言包。macOS 的菜单栏、系统设置、登录项和辅助功能路径不能直接沿用。[桌面交互](desktop.md) · [系统前提](services.md) · [启动入口](launchers.md) · [分发与更新](distribution.md)
+**基线**　以原版 Swift 版用户行为为准；推荐方案仅在 Swift 没有对应能力或 Windows 无法提供同等行为时作为次选。**已查到的差异**　Windows 没有 macOS 的辅助功能授权和完全磁盘访问授权步骤；全局热键由 `RegisterHotKey` 注册，失败时只返回占用错误，不告知占用者；托盘图标可被收进任务栏溢出区；登录启动由 `StartupTask` 或 `Run` 项控制，用户或策略可以禁用；本地 OCR 依赖包身份和语言包。macOS 的菜单栏、系统设置、登录项和权限路径不能直接沿用。[桌面交互](desktop.md) · [系统前提](services.md) · [启动入口](launchers.md) · [分发与更新](distribution.md)
 
 | 触发条件与 Mac 行为 | Windows 候选结果 | 替代操作或恢复办法 | 验证状态 |
 | --- | --- | --- | --- |
-| 首次启动展示辅助功能授权引导，完成后显示快捷键和两条提示 | 沿用 Swift 的说明页 → 完成页结构。说明页将 macOS 辅助功能授权替换为 Windows 自动粘贴能力与限制：无需额外系统授权；目标允许时回车自动粘贴，管理员窗口、密码框或无法确认目标时只复制并提示按 `Ctrl+V`。完成页保留两条快捷提示和 Open Sheet 快捷键录制；若 Windows 无法实现摇晃投放，第二条提示改用“拖入底部栏暂存”。用户可确认或修改 Open Sheet 快捷键；冲突时可重录或暂不设置，托盘和开始菜单仍可打开。关闭窗口即完成，中途退出则下次启动再显示。说明托盘图标不可见时可从开始菜单打开或在任务栏设置中显示图标 | 从开始菜单打开管理窗口或设置；在设置中重新录制或清除快捷键 | 决策已定 · Windows 实机待测 · 首次启动、中途退出、重装后、中英文、深浅色、大字号、键盘可达性 |
+| 首次启动展示辅助功能和完全磁盘访问授权引导，完成后显示快捷键和两条提示 | 沿用 Swift 的说明页 → 完成页结构。macOS 的辅助功能与完全磁盘访问两步在 Windows 没有对应授权，合并为一步说明：无需额外系统授权；目标允许时回车自动粘贴，管理员窗口、密码框或无法确认目标时只复制并提示按 `Ctrl+V`。完成页沿用 Swift 的两条快捷提示、自动粘贴状态文案和 Open Sheet 快捷键录制；若 Windows 无法实现摇晃投放，第二条提示改用“拖入底部栏暂存”。用户可确认或修改 Open Sheet 快捷键；冲突时可重录或暂不设置，托盘和开始菜单仍可打开。关闭窗口即完成，中途退出则下次启动再显示。说明托盘图标不可见时可从开始菜单打开或在任务栏设置中显示图标 | 从开始菜单打开管理窗口或设置；在设置中重新录制或清除快捷键 | 决策已定 · Windows 实机待测 · 首次启动、中途退出、重装后、中英文、深浅色、大字号、键盘可达性 |
 | 设置页、菜单栏和 Sheet 显示录制、权限、智能分类、Agent 接入和更新状态 | 沿用 Swift 的状态语义和设置页结构，并统一为：关闭、已开启、需要处理、受系统限制、不可用、失败、只读。读取系统或运行时的真实结果（启动项、快捷键注册、OCR 语言、凭据、辅助程序与连接），在打开设置、回到 wdrop 及服务变化时刷新；无法读取的状态（托盘图标是否在溢出区、热键占用者）如实说明。托盘菜单沿用 Swift 的分组：当前快捷键、录制状态与暂停/恢复/重试保存、智能分类（开启时）、Agent 接入（开启时）与关闭入口、可用更新和退出；左键打开底部栏、右键打开菜单。设置页显示各功能的详细状态、原因和恢复动作；管理窗口沿用 Swift 的现有内容区与设置页状态，不新增独立状态条。托盘图标沿用 Swift 在暂停或保存失败时改变状态项外观的做法；Windows 托盘若不支持变灰，使用等效图标变体，并在悬停提示和菜单文字中说明，不新增后台系统通知。Sheet 保留录制暂停/保存失败胶囊和“已复制，请按 Ctrl+V”提示，只读时显示只读标识。Windows 数据位置、修复/重置/卸载对历史与库的影响在必要处补充说明，不改变 Swift 设置页结构 | 从设置页或状态提示进入对应页面重试、修复或打开 Windows 设置 | 决策已定 · Windows 实机待测 · 录制开关、暂停、保存失败、只读库、智能分类、Agent 接入、更新、托盘隐藏、中英文 |
 | 无法执行的操作、缺失的权限或组件 | 只有当前无法执行的操作才禁用，并在控件旁直接显示原因和可用的恢复入口，不藏在提示气泡里；可以稍后生效的设置保持可操作。只读资料库禁用写入并提供打开可写库或恢复说明；登录启动被策略禁用显示原因和“打开启动应用设置”或联系管理员；缺少 OCR 语言包显示“识别不可用：缺少…语言包”并提供“打开语言设置”“重试”，新图片标未识别但保留原件；快捷键冲突不保存冲突组合；Agent 接入缺少辅助程序时禁用开关并提示修复或重新检查，关闭时禁用权限与排除项并提示先启用，客户端配置缺失、路径变化、冲突或执行别名关闭时显示原因与更新配置、复制配置或修复入口，且不覆盖自定义配置；智能分类未配置时跳到模型页，密钥无效显示更新密钥并停止队列；凭据存储不可用显示重试且不落明文；更新检查失败显示“暂时无法检查”并允许重试；剪贴板写入失败只提示手动粘贴并允许从卡片重试；网络不可用保留本地功能并显示重试；后台跳过或敏感内容不逐条弹窗，只在状态中显示原因和下一步 | 按控件旁的原因和恢复入口处理；无法恢复时使用仍可用的本机功能 | 决策已定 · Windows 实机待测 · 只读库、策略限制、缺语言包、缺辅助程序、配置冲突、密钥失效、凭据故障、更新失败、剪贴板占用、离线 |
-| 简体中文和英文界面中的平台用语 | 跟随 Windows 系统用语并保留 wdrop 自身概念（Sheet/底部栏、Shelf/暂存、Library/库、Clipboard History/剪贴板记录、Smart Categories/智能分类、Agent Access/Agent 接入）。menu bar/菜单栏 → system tray/系统托盘；System Settings/系统设置 → Windows Settings/Windows 设置；Login Items/登录项 → Startup apps/启动应用；Accessibility/辅助功能 → Automatic paste/自动粘贴；⌘V/⌘C → Ctrl+V/Ctrl+C；Show in Finder → Show in File Explorer/在文件资源管理器中显示；Quick Look → Preview/预览或用默认应用打开；Shake to drop → Drag into the Sheet to stash/拖入底部栏暂存（若 Windows 不提供摇晃投放）。删除 Touch ID、拖入系统设置授权等 macOS 专属文案。状态不能只靠颜色区分，键盘和读屏可达 | 从对应设置页或 Windows 设置完成操作 | 决策已定 · Windows 实机待测 · 中英文、长文案截断、深浅色、高对比度、读屏、键盘操作 |
+| 简体中文和英文界面中的平台用语 | 跟随 Windows 系统用语并保留 wdrop 自身概念（Sheet/底部栏、Shelf/暂存、Library/库、Clipboard History/剪贴板记录、Smart Categories/智能分类、Agent Access/Agent 接入）。menu bar/菜单栏 → system tray/系统托盘；System Settings/系统设置 → Windows Settings/Windows 设置；Login Items/登录项 → Startup apps/启动应用；Accessibility/辅助功能 → Automatic paste/自动粘贴；⌘V/⌘C → Ctrl+V/Ctrl+C；Show in Finder → Show in File Explorer/在文件资源管理器中显示；Quick Look → Preview/预览或用默认应用打开；Shake to drop → Drag into the Sheet to stash/拖入底部栏暂存（若 Windows 不提供摇晃投放）。删除 Touch ID、拖入系统设置授权、完全磁盘访问等 macOS 专属文案。状态不能只靠颜色区分，键盘和读屏可达 | 对应设置页或 Windows 设置完成操作 | 决策已定 · Windows 实机待测 · 中英文、长文案截断、深浅色、高对比度、读屏、键盘操作 |
 
-依据见 [Swift 首次引导](../../../wdrop/Onboarding/OnboardingWindowController.swift)、[Swift 辅助功能引导](../../../wdrop/Onboarding/AccessibilityGuideController.swift)、[Swift 隐私与权限设置](../../../wdrop/Settings/PrivacySettingsView.swift)、[Swift 状态栏菜单](../../../wdrop/App/StatusItemController.swift)、[Rust 首次引导](../../../rust-app/crates/wdrop-ui/src/management/onboarding.rs)、[Rust 设置页](../../../rust-app/crates/wdrop-ui/src/management_settings.rs)、[Rust 状态栏菜单](../../../rust-app/crates/wdrop-platform-macos/src/status.rs)、[GPUI 桌面核查](desktop.md)、[系统前提](services.md)、[启动入口](launchers.md)、[分发与更新](distribution.md) 和 [首次引导和设置如何说明平台差异？](https://github.com/DaYePython/wdrop/issues/26)。
+依据见 [Swift 首次引导](../../../wdrop/Onboarding/OnboardingWindowController.swift)、[Swift 引导模型](../../../wdrop/Onboarding/OnboardingModel.swift)、[Swift 权限引导](../../../wdrop/Onboarding/PermissionGuideController.swift)、[Swift 隐私与权限设置](../../../wdrop/Settings/PrivacySettingsView.swift)、[Swift 状态栏菜单](../../../wdrop/App/StatusItemController.swift)、[Rust 首次引导](../../../rust-app/crates/wdrop-ui/src/management/onboarding.rs)、[Rust 设置页](../../../rust-app/crates/wdrop-ui/src/management_settings.rs)、[Rust 状态栏菜单](../../../rust-app/crates/wdrop-platform-macos/src/status.rs)、[GPUI 桌面核查](desktop.md)、[系统前提](services.md)、[启动入口](launchers.md)、[分发与更新](distribution.md) 和 [首次引导和设置如何说明平台差异？](https://github.com/DaYePython/wdrop/issues/26)。
 
 ## 剪贴板、隐私与粘贴
 
@@ -87,7 +87,7 @@ Swift 和 Rust 粘贴请求都记录目标进程及剪贴板版本，交出 Shee
 
 ## 文件暂存、内容库与恢复
 
-**已查到的差异**　现有非 Mac 分支无法解析书签，Windows 分支下回收和排他改名均返回 `Unsupported`。Windows 跨卷移动返回成功后，原件仍有可能留在原处。虚拟附件也可能只有内容流。[文件操作](../../../rust-app/crates/wdrop-persistence/src/content.rs) · [恢复逻辑](../../../rust-app/crates/wdrop-persistence/src/lifecycle.rs) · [文件投放核查](files.md)
+**已查到的差异**　现有非 Mac 分支已接入系统回收站和禁止覆盖的改名，并按盘符根判断卷离线；Mac 书签仍无法解析。跨卷移动、原件占用和回收站策略禁用等行为尚待 Windows 真机确认。虚拟附件也可能只有内容流。[文件操作](../../../rust-app/crates/wdrop-persistence/src/content.rs) · [恢复逻辑](../../../rust-app/crates/wdrop-persistence/src/lifecycle.rs) · [文件投放核查](files.md)
 
 | 触发条件与 Mac 行为 | Windows 候选结果 | 替代操作或恢复办法 | 验证状态 |
 | --- | --- | --- | --- |
@@ -130,7 +130,7 @@ Swift 使用 Vision 做本地识别，识别结果只用于搜索。Swift 文档
 
 | 环境 | 证据与缺口 |
 | --- | --- |
-| Windows 11 x64 | 首轮支持 24H2（企业版/教育版）、25H2、26H2。主测 25H2 和 26H2，补测 24H2 企业版与教育版。25H2 和 26H2 的 P0 必须全部通过；24H2 失败项须修复，或明确记录并调整最低支持版本后才可发布。当前只完成源码及平台资料核查，待构建并在真实桌面上运行验收矩阵。 |
+| Windows 11 x64 | 首轮支持 24H2（企业版/教育版）、25H2、26H2。主测 25H2 和 26H2，补测 24H2 企业版与教育版。25H2 和 26H2 的 P0 必须全部通过；24H2 失败项须修复，或明确记录并调整最低支持版本后才可发布。源码已在 Windows 11 x64 本机完成编译和测试，原生交互与安装包仍待在真实桌面运行验收矩阵。 |
 | Windows 10 x64 | 不在首轮支持范围，未验证，不承诺兼容。 |
 | Windows ARM64 | 不在首轮支持范围，未验证；原生 ARM64 与 x64 仿真均未验证。 |
 

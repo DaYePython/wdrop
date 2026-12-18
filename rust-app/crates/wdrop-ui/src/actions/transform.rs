@@ -1,6 +1,5 @@
+use base64::Engine;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
-use objc2::AnyThread;
-use objc2_foundation::{NSCharacterSet, NSData, NSString};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum TextTransform {
@@ -46,13 +45,9 @@ impl TextTransform {
             Self::Upper => Some(text.to_uppercase()),
             Self::Lower => Some(text.to_lowercase()),
             Self::FormatJson | Self::MinifyJson => json(text, self == Self::FormatJson),
-            Self::EncodeBase64 => Some(
-                NSData::with_bytes(text.as_bytes())
-                    .base64EncodedStringWithOptions(
-                        objc2_foundation::NSDataBase64EncodingOptions::empty(),
-                    )
-                    .to_string(),
-            ),
+            Self::EncodeBase64 => {
+                Some(base64::engine::general_purpose::STANDARD.encode(text.as_bytes()))
+            }
             Self::DecodeBase64 => {
                 let mut input = text
                     .split_whitespace()
@@ -65,29 +60,40 @@ impl TextTransform {
                 while !input.len().is_multiple_of(4) {
                     input.push('=');
                 }
-                let data = NSData::initWithBase64EncodedString_options(
-                    NSData::alloc(),
-                    &NSString::from_str(&input),
-                    objc2_foundation::NSDataBase64DecodingOptions::empty(),
-                )?;
-                String::from_utf8(data.to_vec()).ok()
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(input.as_bytes())
+                    .ok()?;
+                String::from_utf8(data).ok()
             }
             Self::EncodeUrl => {
-                let allowed =
-                    NSCharacterSet::characterSetWithCharactersInString(&NSString::from_str(
-                        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~",
-                    ));
-                Some(
-                    NSString::from_str(text)
-                        .stringByAddingPercentEncodingWithAllowedCharacters(&allowed)?
-                        .to_string(),
-                )
+                const SET: percent_encoding::AsciiSet = percent_encoding::NON_ALPHANUMERIC
+                    .remove(b'-')
+                    .remove(b'.')
+                    .remove(b'_')
+                    .remove(b'~');
+                Some(percent_encoding::utf8_percent_encode(text, &SET).to_string())
             }
-            Self::DecodeUrl => Some(
-                NSString::from_str(text)
-                    .stringByRemovingPercentEncoding()?
-                    .to_string(),
-            ),
+            Self::DecodeUrl => {
+                let bytes = text.as_bytes();
+                let mut index = 0;
+                while index < bytes.len() {
+                    if bytes[index] == b'%' {
+                        if index + 2 >= bytes.len()
+                            || !bytes[index + 1].is_ascii_hexdigit()
+                            || !bytes[index + 2].is_ascii_hexdigit()
+                        {
+                            return None;
+                        }
+                        index += 3;
+                    } else {
+                        index += 1;
+                    }
+                }
+                percent_encoding::percent_decode_str(text)
+                    .decode_utf8()
+                    .ok()
+                    .map(|text| text.into_owned())
+            }
             Self::Timestamp => timestamp(text.trim()),
         }
     }

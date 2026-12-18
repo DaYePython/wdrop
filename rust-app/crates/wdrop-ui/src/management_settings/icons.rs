@@ -1,8 +1,6 @@
 use super::controls::accent_fill;
 use crate::{card_media, secondary_text_color, symbol};
 use gpui::{AnyElement, Div, ObjectFit, RenderImage, div, img, prelude::*, px};
-use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSFileManager, NSString};
 use std::sync::Arc;
 
 pub(super) fn tile(name: &'static str, dark: bool) -> Div {
@@ -43,11 +41,7 @@ pub(super) struct IgnoredApp {
     pub dark: bool,
 }
 
-#[derive(Default)]
-struct AppInfo {
-    name: Option<String>,
-    image: Option<Arc<RenderImage>>,
-}
+use crate::platform::{AppInfo, app_info};
 
 impl RenderOnce for IgnoredApp {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
@@ -96,23 +90,5 @@ impl RenderOnce for IgnoredApp {
                     })
                     .child(app.name.clone().unwrap_or(self.bundle_id)),
             )
-    }
-}
-
-fn app_info(id: &str) -> AppInfo {
-    let workspace = NSWorkspace::sharedWorkspace();
-    let Some(path) = workspace
-        .URLForApplicationWithBundleIdentifier(&NSString::from_str(id))
-        .and_then(|url| url.path())
-    else {
-        return AppInfo::default();
-    };
-    let name = NSFileManager::defaultManager()
-        .displayNameAtPath(&path)
-        .to_string();
-    let image = card_media::native_image(&workspace.iconForFile(&path), 52);
-    AppInfo {
-        name: Some(name.strip_suffix(".app").unwrap_or(&name).to_owned()),
-        image,
     }
 }

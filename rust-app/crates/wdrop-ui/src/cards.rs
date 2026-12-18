@@ -1,7 +1,7 @@
 use super::card_media::CardMedia;
 use super::{
-    Mac, card_border_color, card_fill_color, card_header_color, localized, secondary_text_color,
-    sheet_state::CardLayout, tinted_symbol,
+    Platform, card_border_color, card_fill_color, card_header_color, localized,
+    secondary_text_color, sheet_state::CardLayout, tinted_symbol,
 };
 use chrono::{DateTime, NaiveDateTime, Utc};
 use gpui::{
@@ -254,6 +254,7 @@ impl Card<'_> {
             .media
             .filter(|_| self.zone != Zone::Library && !self.masked());
         let icon = source.and_then(|media| media.app_icon.clone());
+        let (icon_size, icon_right, icon_top, icon_padding) = crate::platform::SOURCE_ICON;
         let tint = source.and_then(|media| media.tint).map(|mut color| {
             color.a *= if self.dark { 0.26 } else { 0.13 };
             color
@@ -271,14 +272,14 @@ impl Card<'_> {
             .when(collection.is_some(), |el| el.text_color(rgb(0xffffff)))
             .gap(px(5.))
             .pl(px(11.))
-            .pr(px(if icon.is_some() { 46. } else { 11. }))
+            .pr(px(if icon.is_some() { icon_padding } else { 11. }))
             .when_some(icon, |el, icon| {
                 el.child(
                     img(icon)
                         .absolute()
-                        .right(px(-18.))
-                        .top(px(-4.))
-                        .size(px(60.))
+                        .right(px(icon_right))
+                        .top(px(icon_top))
+                        .size(px(icon_size))
                         .object_fit(ObjectFit::Contain),
                 )
             })
@@ -642,7 +643,7 @@ fn relative_time(created_at: &str, now: DateTime<Utc>, chinese: bool) -> String 
         .map(|date| date.and_utc())
         .or_else(|_| DateTime::parse_from_rfc3339(created_at).map(|date| date.to_utc()))
         .unwrap_or(now);
-    Mac::relative_time(
+    Platform::relative_time(
         created.timestamp_millis() as f64 / 1000.,
         now.timestamp_millis() as f64 / 1000.,
         chinese,

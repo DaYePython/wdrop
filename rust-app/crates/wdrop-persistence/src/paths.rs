@@ -8,12 +8,8 @@ pub struct AppPaths {
 impl AppPaths {
     /// Only the isolated development directory is eligible for automatic writes.
     pub fn standard() -> Result<Self, std::env::VarError> {
-        let home = std::env::var_os("HOME").ok_or(std::env::VarError::NotPresent)?;
         Ok(Self {
-            root: PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("wdrop-rust-dev"),
+            root: crate::filesystem::data_directory()?.join("wdrop-rust-dev"),
         })
     }
 

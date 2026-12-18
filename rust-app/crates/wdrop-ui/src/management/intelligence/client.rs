@@ -1,5 +1,5 @@
 use super::credentials::KeychainCredentialStore;
-use super::{Mac, Pref, catalog::Catalog, db};
+use super::{Platform, Pref, catalog::Catalog, db};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 use url::Url;
@@ -23,7 +23,7 @@ impl Provider {
         } else {
             Pref::CLASSIFICATION_PROVIDER
         };
-        match (general, Mac::preference_string(key, "").as_str()) {
+        match (general, Platform::preference_string(key, "").as_str()) {
             (false, "openAI") => Self::Decisions,
             (false, _) => Self::Jev,
             (true, "openAI") => Self::Chat,
@@ -59,7 +59,7 @@ impl Provider {
         } else {
             Pref::CLASSIFICATION_PROVIDER
         };
-        Mac::set_preference_string(key, self.account().trim_start_matches("generalModel."));
+        Platform::set_preference_string(key, self.account().trim_start_matches("generalModel."));
     }
 
     pub fn default_url(self) -> &'static str {
@@ -102,19 +102,19 @@ impl Provider {
 }
 
 pub(super) fn migrate() {
-    if Mac::preference_bool(MIGRATED, false) {
+    if Platform::preference_bool(MIGRATED, false) {
         return;
     }
     let fields = Provider::selected(false).fields();
-    let (model, url) = Mac::preference_fields(fields);
+    let (model, url) = Platform::preference_fields(fields);
     if model.is_empty() && url.is_empty() {
-        let old_model = Mac::preference_string(Pref::CLASSIFICATION_MODEL, "");
-        let old_url = Mac::preference_string(Pref::CLASSIFICATION_BASE_URL, "");
+        let old_model = Platform::preference_string(Pref::CLASSIFICATION_MODEL, "");
+        let old_url = Platform::preference_string(Pref::CLASSIFICATION_BASE_URL, "");
         if !old_model.is_empty() || !old_url.is_empty() {
-            Mac::set_preference_fields(fields, &old_model, &old_url);
+            Platform::set_preference_fields(fields, &old_model, &old_url);
         }
     }
-    Mac::set_preference_bool(MIGRATED, true);
+    Platform::set_preference_bool(MIGRATED, true);
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -126,7 +126,7 @@ pub(super) struct Settings {
 
 impl Settings {
     pub fn load(provider: Provider) -> Self {
-        let (model, url) = Mac::preference_fields(provider.fields());
+        let (model, url) = Platform::preference_fields(provider.fields());
         Self {
             provider,
             model,
@@ -187,7 +187,7 @@ impl Settings {
             .timeout_global(Some(Duration::from_secs(timeout)))
             .build()
             .into();
-        #[cfg(all(test, feature = "native-smoke"))]
+        #[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
         let agent = queue_tests::TRANSPORT.get().cloned().unwrap_or(agent);
         Ok(Client {
             purpose,
@@ -326,7 +326,8 @@ impl Client {
             return Err(Failure::Cancelled);
         }
         if matches!(self.purpose, Purpose::Content)
-            && (!super::enabled() || Mac::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false))
+            && (!super::enabled()
+                || Platform::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false))
         {
             return Err(Failure::Cancelled);
         }
@@ -602,5 +603,5 @@ mod tests {
 #[cfg(test)]
 mod credential_tests;
 
-#[cfg(all(test, feature = "native-smoke"))]
+#[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
 mod queue_tests;

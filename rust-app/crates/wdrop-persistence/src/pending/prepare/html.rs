@@ -1,7 +1,10 @@
 //! Read only the local HTML tree. A web renderer can fetch images and stylesheets.
+#[cfg(target_os = "macos")]
 use std::ffi::{CStr, c_char, c_int, c_void};
+#[cfg(target_os = "macos")]
 use std::ptr;
 
+#[cfg(target_os = "macos")]
 #[link(name = "xml2")]
 unsafe extern "C" {
     fn htmlReadMemory(
@@ -47,6 +50,7 @@ impl Text {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn plain_text(html: &str) -> Option<String> {
     // HTML_PARSE_RECOVER | NOERROR | NOWARNING | NONET. The HTML parser handles
     // built-in entities, with no DTD loading or external entity substitution.
@@ -78,6 +82,7 @@ pub(super) fn plain_text(html: &str) -> Option<String> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn collect(reader: *mut c_void) -> Option<String> {
     let mut text = Text::default();
     let mut hidden = None;
@@ -147,4 +152,146 @@ fn collect(reader: *mut c_void) -> Option<String> {
         }
     }
     Some(text.body)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn plain_text(html: &str) -> Option<String> {
+    let mut text = Text::default();
+    let mut hidden = 0usize;
+    let mut pre = false;
+    let mut cells = Vec::new();
+    let mut column = 0usize;
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        if hidden == 0 {
+            text.append(&decode_entities(&rest[..start]), pre);
+        }
+        let after = &rest[start..];
+        if after.starts_with("<!--") {
+            let end = after.find("-->")?;
+            rest = &after[end + 3..];
+            continue;
+        }
+        let end = tag_end(after)?;
+        let tag = &after[1..end];
+        let closing = tag.starts_with('/');
+        let self_closing = tag.trim_end().ends_with('/');
+        let name = tag
+            .trim_start_matches('/')
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        match name.as_str() {
+            "head" | "script" | "style" | "template" => {
+                if closing {
+                    hidden = hidden.saturating_sub(1);
+                } else if !self_closing {
+                    hidden += 1;
+                }
+            }
+            _ if hidden > 0 => {}
+            "br" if !closing => {
+                text.pending_break = false;
+                text.body.push('\n');
+            }
+            "td" | "th" if !closing => {
+                cells.push((std::mem::take(&mut text), column));
+            }
+            "td" | "th" => {
+                if let Some((mut row, index)) = cells.pop() {
+                    row.flush_break();
+                    if index > 0 {
+                        row.body.push('\t');
+                    }
+                    row.body.push_str(&text.body);
+                    text = row;
+                    column = index + 1;
+                }
+            }
+            "address" | "article" | "aside" | "blockquote" | "dd" | "div" | "dl" | "dt"
+            | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "h1" | "h2" | "h3"
+            | "h4" | "h5" | "h6" | "header" | "hr" | "li" | "main" | "nav" | "ol" | "p" | "pre"
+            | "section" | "table" | "tr" | "ul" => {
+                if name == "pre" {
+                    pre = !closing;
+                }
+                if name == "tr" {
+                    column = 0;
+                }
+                text.pending_break = !text.body.is_empty();
+            }
+            _ => {}
+        }
+        rest = &after[end + 1..];
+    }
+    if hidden == 0 {
+        text.append(&decode_entities(rest), pre);
+    }
+    Some(text.body)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (index, ch) in tag.char_indices() {
+        match quote {
+            Some(value) if ch == value => quote = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == '>' => return Some(index),
+            None => {}
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+fn decode_entities(text: &str) -> String {
+    let mut output = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '&' {
+            output.push(ch);
+            continue;
+        }
+        let mut entity = String::new();
+        while let Some(&next) = chars.peek() {
+            chars.next();
+            if next == ';' || entity.len() > 12 {
+                break;
+            }
+            entity.push(next);
+        }
+        match entity.as_str() {
+            "amp" => output.push('&'),
+            "lt" => output.push('<'),
+            "gt" => output.push('>'),
+            "quot" => output.push('"'),
+            "apos" => output.push('\''),
+            "nbsp" => output.push(' '),
+            entity if entity.starts_with('#') => {
+                let value = entity[1..]
+                    .strip_prefix('x')
+                    .or_else(|| entity[1..].strip_prefix('X'))
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .or_else(|| entity[1..].parse().ok())
+                    .and_then(char::from_u32);
+                if let Some(value) = value {
+                    output.push(value);
+                } else {
+                    output.push('&');
+                    output.push_str(&entity);
+                    output.push(';');
+                }
+            }
+            _ => {
+                output.push('&');
+                output.push_str(&entity);
+                output.push(';');
+            }
+        }
+    }
+    output
 }

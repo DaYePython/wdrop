@@ -1,22 +1,28 @@
 use super::*;
-use objc2_foundation::{NSBundle, NSString};
-use wdrop_platform_macos::LoginItemStatus;
+use wdrop_platform::LoginItemStatus;
 
 impl Form<'_, '_> {
     pub(super) fn general(&self) -> Vec<AnyElement> {
-        let status = Mac::login_item_status();
+        let status = if CAPABILITIES.login_item.available() {
+            Platform::login_item_status()
+        } else {
+            LoginItemStatus::Unavailable
+        };
+        let available = status != LoginItemStatus::Unavailable;
+        let chinese = self.manager.chinese;
         let enabled = status.is_registered();
         let login = self.action(
             switch("login-item", enabled),
-            self.manager.can_write(),
+            self.manager.can_write() && available,
             move |manager, _, cx| {
-                manager.failed_login_change = Mac::set_login_item_enabled(!enabled)
+                manager.failed_login_change = Platform::set_login_item_enabled(!enabled)
                     .err()
                     .map(|_| !enabled);
                 cx.notify();
             },
         );
-        let mut rows = vec![self.labeled("power", "Open at login", None, login)];
+        let unavailable = (!available).then(|| self.t("Unavailable"));
+        let mut rows = vec![self.labeled("power", "Open at login", unavailable.as_deref(), login)];
         if self
             .manager
             .failed_login_change
@@ -26,38 +32,39 @@ impl Form<'_, '_> {
                 self.t("Couldn't change this setting. Try again."),
             ));
         }
-        let visible = self
-            .manager
-            .preference_bool("general.statusItemVisible", true);
-        rows.push(self.labeled(
-            "menubar.rectangle",
-            "Show icon in menu bar",
-            None,
-            self.action(
-                switch("status-visible", visible),
-                self.manager.can_write(),
-                move |manager, _, cx| {
-                    manager.set_status_visible(!visible, cx);
-                },
-            ),
-        ));
+        if CAPABILITIES.tray.available() {
+            let visible = self
+                .manager
+                .preference_bool("general.statusItemVisible", true);
+            rows.push(self.labeled(
+                "menubar.rectangle",
+                platform::tray_label(chinese),
+                None,
+                self.action(
+                    switch("status-visible", visible),
+                    self.manager.can_write(),
+                    move |manager, _, cx| {
+                        manager.set_status_visible(!visible, cx);
+                    },
+                ),
+            ));
+        }
         let approval = (status == LoginItemStatus::RequiresApproval).then(|| {
+            let (description, link) = platform::login_approval(chinese);
             div()
                 .flex()
                 .flex_col()
                 .items_start()
                 .gap(px(4.))
-                .child(self.t(
-                    "To open wdrop at login, allow it in System Settings → General → Login Items.",
-                ))
+                .child(self.t(description))
                 .child(
                     div()
                         .id("login-items-settings")
                         .text_color(accent(self.dark))
                         .cursor_pointer()
                         .hover(|link| link.underline())
-                        .child(self.t("Open Login Items Settings"))
-                        .on_click(|_, _, _| Mac::open_login_items_settings()),
+                        .child(self.t(link))
+                        .on_click(|_, _, _| Platform::open_login_items_settings()),
                 )
                 .into_any_element()
         });
@@ -65,15 +72,7 @@ impl Form<'_, '_> {
     }
 
     fn about(&self) -> AnyElement {
-        let bundle = NSBundle::mainBundle();
-        let info = |key: &str| {
-            bundle
-                .objectForInfoDictionaryKey(&NSString::from_str(key))?
-                .downcast::<NSString>()
-                .ok()
-                .map(|s| s.to_string())
-                .filter(|s| !s.is_empty())
-        };
+        let info = Platform::app_info;
         let name = info("CFBundleName").unwrap_or_else(|| "wdrop-dev".into());
         let version =
             info("CFBundleShortVersionString").unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
@@ -84,16 +83,6 @@ impl Form<'_, '_> {
                 .replace("%@", &build),
             _ => self.t("Version %@").replace("%@", &version),
         };
-        let updates = Mac::updates();
-        let writable = self.manager.can_write();
-        let check = self.action(
-            button("check-for-updates", self.t("Check for Updates"), self.dark),
-            writable && updates.can_check(),
-            |_, _, cx| {
-                Mac::check_for_updates();
-                cx.notify();
-            },
-        );
         let product = div()
             .flex()
             .items_center()
@@ -118,8 +107,21 @@ impl Form<'_, '_> {
                             .text_color(secondary_text_color(self.dark))
                             .child(version),
                     ),
-            )
-            .child(check);
+            );
+        if !CAPABILITIES.updates.available() {
+            return self.section("About", vec![product.into_any_element()]);
+        }
+        let updates = Platform::updates();
+        let writable = self.manager.can_write();
+        let check = self.action(
+            button("check-for-updates", self.t("Check for Updates"), self.dark),
+            writable && updates.can_check(),
+            |_, _, cx| {
+                Platform::check_for_updates();
+                cx.notify();
+            },
+        );
+        let product = product.child(check);
         let enabled = updates.automatic();
         let automatic = self.labeled(
             "arrow.triangle.2.circlepath",
@@ -129,7 +131,7 @@ impl Form<'_, '_> {
                 switch("auto-updates", enabled),
                 writable && updates.started(),
                 move |_, _, cx| {
-                    let _ = Mac::updates().set_automatic(!enabled);
+                    let _ = Platform::updates().set_automatic(!enabled);
                     cx.notify();
                 },
             ),
@@ -153,7 +155,7 @@ impl Form<'_, '_> {
             } else {
                 "The updater couldn’t start. Check the update configuration."
             })
-        } else if Mac::update_available() {
+        } else if Platform::update_available() {
             self.footer("Update Available")
         } else {
             None
@@ -168,40 +170,43 @@ impl Form<'_, '_> {
     }
 
     pub(super) fn sheet(&self) -> Vec<AnyElement> {
-        let shortcuts = [
-            ("menubar.dock.rectangle", "Open Sheet"),
-            ("tray", "Open Shelf"),
-            ("archivebox", "Open Library"),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (icon, key))| self.labeled(icon, key, None, self.shortcut(index)))
-        .collect();
-        let feedback = self
-            .manager
-            .shortcut_feedback()
-            .map(|message| error_text(self.shortcut_message(message)));
-        vec![
-            group(
+        let mut sections = Vec::new();
+        if CAPABILITIES.global_shortcuts.available() {
+            let shortcuts = [
+                ("menubar.dock.rectangle", "Open Sheet"),
+                ("tray", "Open Shelf"),
+                ("archivebox", "Open Library"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (icon, key))| self.labeled(icon, key, None, self.shortcut(index)))
+            .collect();
+            let feedback = self
+                .manager
+                .shortcut_feedback()
+                .map(|message| error_text(self.shortcut_message(message)));
+            sections.push(group(
                 &self.t("Keyboard Shortcuts"),
                 shortcuts,
                 None,
                 feedback,
                 self.dark,
-            ),
-            self.section(
-                "Behavior & Appearance",
-                vec![
-                    self.labeled("macwindow", "Open to", None, self.open_to()),
-                    self.labeled(
-                        "arrow.up.left.and.arrow.down.right",
-                        "Card size",
-                        None,
-                        self.card_sizes(),
-                    ),
-                ],
-            ),
-            self.section(
+            ));
+        }
+        sections.push(self.section(
+            "Behavior & Appearance",
+            vec![
+                self.labeled("macwindow", "Open to", None, self.open_to()),
+                self.labeled(
+                    "arrow.up.left.and.arrow.down.right",
+                    "Card size",
+                    None,
+                    self.card_sizes(),
+                ),
+            ],
+        ));
+        if CAPABILITIES.drag_drop.available() {
+            sections.push(self.section(
                 "When Closing",
                 vec![
                     self.toggle(
@@ -219,8 +224,9 @@ impl Form<'_, '_> {
                         true,
                     ),
                 ],
-            ),
-        ]
+            ));
+        }
+        sections
     }
 
     fn shortcut_message(&self, message: &str) -> String {
@@ -229,6 +235,7 @@ impl Form<'_, '_> {
             return localized;
         }
         match message {
+            "This shortcut is already in use. Choose another." => "此快捷键已被占用，请换一个。",
             "This shortcut is already assigned to another action" => "此快捷键已分配给其他操作。",
             "This shortcut is already used by an application menu item" => {
                 "此快捷键已被 App 菜单占用。"
@@ -361,7 +368,7 @@ impl Form<'_, '_> {
     }
 
     fn card_sizes(&self) -> Div {
-        let selected = Mac::sheet_card_size();
+        let selected = Platform::sheet_card_size();
         let mut sizes = div().flex().flex_shrink_0().gap(px(4.));
         for (size, key, width) in [
             (SheetCardSize::Small, "small", 20.),

@@ -7,12 +7,7 @@ use objc2_app_kit::{NSEvent, NSMenu, NSMenuItem};
 use objc2_foundation::{NSObject, NSPoint, NSString, ns_string};
 use std::cell::Cell;
 
-pub enum MenuEntry<T> {
-    Item(String, T, bool),
-    Section(String),
-    Submenu(String, Vec<Self>),
-    Separator,
-}
+pub use wdrop_platform_api::MenuEntry;
 
 define_class!(
     #[unsafe(super(NSObject))]

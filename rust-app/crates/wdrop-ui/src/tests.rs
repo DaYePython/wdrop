@@ -485,6 +485,7 @@ fn card_shortcuts_pin_delete_and_undo_only_in_writable_sheet(cx: &mut TestAppCon
     view.read_with(cx, |sheet, _| assert_eq!(sheet.items().len(), 2));
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn escape_closes_quick_look_before_sheet(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -642,6 +643,7 @@ fn hover_and_multi_selection_buttons_follow_their_card_targets(cx: &mut TestAppC
     view.read_with(cx, |s, _| assert_eq!(s.items().len(), 2));
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn invalid_json_transform_keeps_the_sheet_and_source_text(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

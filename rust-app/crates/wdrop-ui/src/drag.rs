@@ -2,7 +2,7 @@ use super::*;
 use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point};
 use wdrop_domain::PreferenceKey;
 use wdrop_persistence::DatabaseWriter;
-use wdrop_platform_macos::{CardDrag, DragResult};
+use wdrop_platform::{CardDrag, DragResult};
 
 #[derive(Default)]
 pub(super) struct CardGesture {
@@ -42,6 +42,9 @@ impl SheetWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !CAPABILITIES.drag_drop.available() {
+            return;
+        }
         let Some((id, start)) = self.drag.pressed else {
             return;
         };
@@ -61,7 +64,7 @@ impl SheetWindow {
         };
         self.drag.pressed = None;
         self.drag.suppress_click = true;
-        self.quick_look = None;
+        self.close_preview(cx);
         let items = if self.selection.ordered.contains(&index) {
             self.selected_cards()
         } else {
@@ -81,7 +84,7 @@ impl SheetWindow {
                 let _ = weak.update(cx, |sheet, cx| sheet.show_notice("Unavailable", cx));
                 return;
             };
-            let Ok(session) = drag.start(&export) else {
+            let Ok(session) = drag.start(&export.formats, export.references_only) else {
                 return;
             };
             let _ = weak.update(cx, |sheet, _| {
@@ -94,12 +97,15 @@ impl SheetWindow {
             let result = session.finish().await;
             let delivered = result != DragResult::Cancelled;
             let command_move = result == DragResult::CommandMove;
-            let remove = Mac::preference_bool(PreferenceKey::SHELF_REMOVES_DRAGGED_ITEMS, true);
+            let remove =
+                Platform::preference_bool(PreferenceKey::SHELF_REMOVES_DRAGGED_ITEMS, true);
             let _ = weak.update_in(cx, |sheet, window, cx| {
                 sheet.drag.active = false;
                 sheet.hovered = None;
                 sheet.mutation_busy = delivered && writable;
-                if delivered && Mac::preference_bool(PreferenceKey::SHEET_HIDES_AFTER_DRAG, true) {
+                if delivered
+                    && Platform::preference_bool(PreferenceKey::SHEET_HIDES_AFTER_DRAG, true)
+                {
                     sheet.hide(window, cx);
                 }
                 cx.notify();

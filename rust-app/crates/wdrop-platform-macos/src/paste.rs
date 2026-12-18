@@ -3,18 +3,13 @@ pub use dialog::SheetDialog;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSApplication, NSPasteboard, NSWorkspace};
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID};
-use wdrop_persistence::Representation;
+use wdrop_domain::Representation;
 
 use crate::clipboard::write_to_pasteboard;
 
 const KEY_V_ANSI: u16 = 9;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PasteOutcome {
-    Pasted,
-    CopyOnly,
-    Cancelled,
-}
+pub use wdrop_platform_api::PasteOutcome;
 
 /// Dropping the UI's pending task cancels this single-use request.
 pub struct PasteRequest {

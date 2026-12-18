@@ -4,7 +4,11 @@ exclude = ["rust-app/probes/sqlite-compat"]
 members = [
     "rust-app/crates/wdrop-domain",
     "rust-app/crates/wdrop-persistence",
+    "rust-app/crates/wdrop-platform-api",
+    "rust-app/crates/wdrop-platform",
     "rust-app/crates/wdrop-platform-macos",
+    "rust-app/crates/wdrop-platform-windows",
+    "rust-app/crates/wdrop-platform-linux",
     "rust-app/crates/wdrop-ui",
     "rust-app/app",
 ]
@@ -23,7 +27,7 @@ sha2 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 unicode-segmentation = "1"
 rusqlite = { version = "0.44", features = ["bundled", "backup", "functions"] }
-gpui = { version = "=0.2.2", default-features = false, features = ["font-kit"] }
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "windows-manifest"] }
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", features = ["NSWindow", "NSView", "NSResponder"] }
 raw-window-handle = "0.6.2"

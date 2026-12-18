@@ -1,4 +1,5 @@
 use super::*;
+use wdrop_platform::CAPABILITIES;
 
 #[derive(Default)]
 pub(super) struct Model {
@@ -93,9 +94,12 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     rows.push(form.row(
         "Server Address",
         Some(&address),
-        form.button(("server", index), "Edit", true, move |m, cx| {
-            edit(m, index, Field::Url, cx)
-        }),
+        form.button(
+            ("server", index),
+            "Edit",
+            CAPABILITIES.native_dialogs.available(),
+            move |m, cx| edit(m, index, Field::Url, cx),
+        ),
     ));
     let saved = model.saved;
     let mut keys = controls().child(form.button(
@@ -105,7 +109,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
         } else {
             "Paste your API key"
         },
-        true,
+        CAPABILITIES.native_dialogs.available(),
         move |m, cx| edit(m, index, Field::Key, cx),
     ));
     if saved {
@@ -139,7 +143,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     let mut model_actions = controls().child(form.button(
         ("edit-model", index),
         "Edit",
-        true,
+        CAPABILITIES.native_dialogs.available(),
         move |m, cx| edit(m, index, Field::Model, cx),
     ));
     if !model.models.is_empty() {
@@ -224,7 +228,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
         None if model.request.is_some() => form.t("Working"),
         None if !is_general
             && saved
-            && Mac::preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false) =>
+            && Platform::preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false) =>
         {
             form.t("API key verified")
         }
@@ -268,7 +272,7 @@ fn edit(m: &ManagementWindow, index: usize, field: Field, cx: &mut Cx) {
     let chinese = m.chinese;
     cx.spawn(async move |weak, cx| {
         let Some(value) =
-            Mac::prompt_text(&title, &initial, matches!(field, Field::Key), chinese).await
+            Platform::prompt_text(&title, &initial, matches!(field, Field::Key), chinese).await
         else {
             return;
         };
@@ -304,7 +308,7 @@ fn commit(m: &mut ManagementWindow, provider: Provider, field: Field, value: &st
     if m.intelligence.models[index].settings.as_ref() == Some(&settings) {
         return;
     }
-    Mac::set_preference_fields(provider.fields(), &settings.model, &settings.url);
+    Platform::set_preference_fields(provider.fields(), &settings.model, &settings.url);
     let list = std::mem::take(&mut m.intelligence.models[index].models);
     changed(m, provider);
     if matches!(field, Field::Model) {
@@ -326,8 +330,8 @@ fn store(m: &mut ManagementWindow, provider: Provider, key: Option<&str>) {
 fn changed(m: &mut ManagementWindow, provider: Provider) {
     m.intelligence.changed();
     if !provider.general() {
-        Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false);
-        Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false);
+        Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false);
+        Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false);
         queue::invalidate();
         if Provider::selected(true) == Provider::Chat {
             m.intelligence.models[1].reusable = !m.intelligence.models[1].saved
@@ -375,8 +379,8 @@ fn request(m: &mut ManagementWindow, index: usize, listing: bool, cx: &mut Cx) {
                 }
                 Ok((_, name)) => {
                     if index == 0 {
-                        Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, true);
-                        Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false);
+                        Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, true);
+                        Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false);
                         m.intelligence.usage = db::usage(&m.database).ok();
                         queue::invalidate();
                     }
@@ -384,8 +388,8 @@ fn request(m: &mut ManagementWindow, index: usize, listing: bool, cx: &mut Cx) {
                 }
                 Err(err) => {
                     if index == 0 && err == Failure::InvalidKey {
-                        Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false);
-                        Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, true);
+                        Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false);
+                        Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, true);
                         queue::invalidate();
                     }
                     model.result = Some(Err(err));
@@ -423,7 +427,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "native-smoke")]
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     #[gpui::test]
     fn model_settings_persist_credentials_only_in_keychain(cx: &mut gpui::TestAppContext) {
         use crate::management::Destination;
@@ -441,10 +445,10 @@ mod tests {
                 ] {
                     let _ = provider.store(None);
                 }
-                Mac::clear_smoke_preferences();
+                Platform::clear_smoke_preferences();
             }
         }
-        Mac::isolate_smoke_preferences();
+        Platform::isolate_smoke_preferences();
         let _cleanup = Cleanup;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wdrop.sqlite");
@@ -476,7 +480,7 @@ mod tests {
                 assert!(provider.key().unwrap().as_ref() == Some(&key));
                 assert!(!Model::load(provider, false).configured());
                 assert_eq!(
-                    Mac::preference_fields(provider.fields()),
+                    Platform::preference_fields(provider.fields()),
                     ("selected-model".into(), "https://fixture.invalid".into())
                 );
                 store(m, provider, None);

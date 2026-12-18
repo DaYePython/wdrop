@@ -38,7 +38,7 @@ fn missing(m: &ManagementWindow) -> Option<(SettingsPage, &'static str, &'static
             "Suggesting categories needs a general model. Click the button to set it up.",
         ))
     } else if !m.intelligence.models[0].configured()
-        || Mac::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false)
+        || Platform::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false)
     {
         Some((
             SettingsPage::Models,
@@ -310,7 +310,9 @@ impl Trial {
     fn test(&mut self, index: usize) -> Result<(), Failure> {
         let overlap = index >= self.sample_count;
         let item = &self.items[index];
-        if !self.scope.current() || Mac::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) {
+        if !self.scope.current()
+            || Platform::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false)
+        {
             return Err(Failure::Cancelled);
         }
         let db = db::open(&self.path, false)?;

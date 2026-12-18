@@ -260,7 +260,7 @@ impl ManagementWindow {
                             .child(category_chevron(self.categories_expanded, accessory_tint))
                             .on_click(cx.listener(|m, _, _, cx| {
                                 m.categories_expanded = !m.categories_expanded;
-                                Mac::set_preference_bool(
+                                Platform::set_preference_bool(
                                     "management.categoriesExpanded",
                                     m.categories_expanded,
                                 );
@@ -537,7 +537,10 @@ impl ManagementWindow {
                     .child(self.title(&self.section))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             );
-        if self.writable && matches!(self.section, Section::Library | Section::Collection(_)) {
+        if CAPABILITIES.native_dialogs.available()
+            && self.writable
+            && matches!(self.section, Section::Library | Section::Collection(_))
+        {
             bar = bar.child(
                 control("New Text", "square.and.pencil", false)
                     .mr(px(8.))
@@ -594,7 +597,10 @@ impl ManagementWindow {
                     .ml(px(6.))
                     .on_click(cx.listener(|m, _, _, cx| {
                         m.shows_inspector = !m.shows_inspector;
-                        Mac::set_preference_bool("management.showsInspector", m.shows_inspector);
+                        Platform::set_preference_bool(
+                            "management.showsInspector",
+                            m.shows_inspector,
+                        );
                         cx.notify();
                     })),
             )
@@ -649,7 +655,7 @@ impl ManagementWindow {
 
     pub(super) fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.layout = layout;
-        Mac::set_preference_string(
+        Platform::set_preference_string(
             Layout::key(self.section == Section::Clipboard),
             match layout {
                 Layout::List => "list",

@@ -27,7 +27,7 @@ impl ManagementWindow {
 
     pub(crate) fn permission_settings(
         &mut self,
-        permission: wdrop_platform_macos::GuidedPermission,
+        permission: wdrop_platform::GuidedPermission,
         cx: &mut Context<Self>,
     ) {
         if self.can_write() && !super::onboarding::open_from_privacy(permission, self.chinese, cx) {
@@ -44,6 +44,7 @@ mod tests {
         size,
     };
     use wdrop_persistence::{DatabaseReader, DatabaseWriter, ItemQuery, QueryScope};
+    use wdrop_platform::CAPABILITIES;
 
     fn click(cx: &mut VisualTestContext, name: &'static str) {
         let bounds = cx
@@ -53,15 +54,15 @@ mod tests {
         cx.run_until_parked();
     }
 
-    #[cfg(feature = "native-smoke")]
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     #[gpui::test]
     fn settings_routes_preserve_defaults_and_return_from_model_setup(cx: &mut TestAppContext) {
-        use super::super::{Mac, Section, SettingsPage, intelligence};
+        use super::super::{Platform, Section, SettingsPage, intelligence};
         use wdrop_domain::PreferenceKey as Pref;
         if !intelligence::in_fixture_process() {
             return;
         }
-        Mac::isolate_smoke_preferences();
+        Platform::isolate_smoke_preferences();
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("wdrop.sqlite");
         DatabaseWriter::open(&database).unwrap();
@@ -112,7 +113,10 @@ mod tests {
             assert_eq!(page(cx).title(true), zh);
         }
         click(cx, "agent-access-enabled");
-        assert!(!Mac::preference_bool(Pref::AGENT_ACCESS_ENABLED, false));
+        assert!(!Platform::preference_bool(
+            Pref::AGENT_ACCESS_ENABLED,
+            false
+        ));
         click(cx, "nav-Settings(Categories)");
         click(cx, "suggest-categories");
         assert_eq!(page(cx), SettingsPage::Models);
@@ -121,10 +125,13 @@ mod tests {
         click(cx, "nav-Settings(Classification)");
         click(cx, "smart-enable");
         assert_eq!(page(cx), SettingsPage::Models);
-        assert!(!Mac::preference_bool(Pref::CLASSIFICATION_ENABLED, false));
+        assert!(!Platform::preference_bool(
+            Pref::CLASSIFICATION_ENABLED,
+            false
+        ));
         click(cx, "ai-back");
         assert_eq!(page(cx), SettingsPage::Classification);
-        Mac::clear_smoke_preferences();
+        Platform::clear_smoke_preferences();
     }
 
     #[gpui::test]
@@ -140,7 +147,10 @@ mod tests {
         });
         cx.simulate_resize(size(px(1040.), px(680.)));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("check-for-updates").is_some());
+        assert_eq!(
+            cx.debug_bounds("check-for-updates").is_some(),
+            CAPABILITIES.updates.available()
+        );
         assert_eq!(
             cx.debug_bounds("settings-form").unwrap().size.width,
             px(600.)
@@ -154,6 +164,13 @@ mod tests {
         .into_iter()
         .enumerate()
         {
+            assert_eq!(
+                cx.debug_bounds(selector).is_some(),
+                CAPABILITIES.global_shortcuts.available()
+            );
+            if !CAPABILITIES.global_shortcuts.available() {
+                continue;
+            }
             click(cx, selector);
             assert!(view.read_with(cx, |manager, _| manager.shortcut_is_recording(index)));
             cx.simulate_keystrokes("escape");
@@ -182,6 +199,10 @@ mod tests {
             title.top()
         );
         assert!(cx.debug_bounds("add-ignored-app").is_some());
+        assert_eq!(
+            cx.debug_bounds("open-full-disk-access").is_some(),
+            CAPABILITIES.permission_guide.available()
+        );
         click(cx, "nav-Settings(Clipboard)");
         assert_eq!(
             cx.debug_bounds("clear-history").unwrap().top(),
@@ -192,7 +213,10 @@ mod tests {
         click(cx, "nav-Settings(ShelfAndLibrary)");
         click(cx, "show-storage");
         click(cx, "cleanup-rules");
-        assert!(cx.debug_bounds("reset-cut").is_some());
+        assert_eq!(
+            cx.debug_bounds("reset-cut").is_some(),
+            CAPABILITIES.native_dialogs.available()
+        );
         click(cx, "show-storage");
         let before = cx.windows().len();
         click(cx, "restore-storage-0");
@@ -346,21 +370,21 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "native-smoke")]
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     #[gpui::test]
     fn sheet_clipboard_shelf_and_privacy_preferences(cx: &mut TestAppContext) {
-        use super::super::Mac;
+        use super::super::Platform;
         use wdrop_domain::{DEFAULT_IGNORED_APPS, PreferenceKey as Pref, SheetCardSize};
 
         struct SmokePreferences;
         impl Drop for SmokePreferences {
             fn drop(&mut self) {
-                Mac::clear_smoke_preferences();
+                Platform::clear_smoke_preferences();
             }
         }
-        Mac::isolate_smoke_preferences();
+        Platform::isolate_smoke_preferences();
         let _preferences = SmokePreferences;
-        Mac::set_preference_bool(Pref::HAS_EXPLAINED_CUT, true);
+        Platform::set_preference_bool(Pref::HAS_EXPLAINED_CUT, true);
         let directory = tempfile::tempdir().unwrap();
         let database = directory.path().join("wdrop.sqlite");
         DatabaseWriter::open(&database).unwrap();
@@ -372,46 +396,49 @@ mod tests {
         click(cx, "nav-Settings(Sheet)");
         click(cx, "lastUsed");
         assert_eq!(
-            Mac::preference_string(Pref::SHEET_DEFAULT_TAB, ""),
+            Platform::preference_string(Pref::SHEET_DEFAULT_TAB, ""),
             "lastUsed"
         );
         click(cx, "large");
-        assert_eq!(Mac::sheet_card_size(), SheetCardSize::Large);
+        assert_eq!(Platform::sheet_card_size(), SheetCardSize::Large);
         click(cx, Pref::SHEET_HIDES_AFTER_DRAG);
-        assert!(!Mac::preference_bool(Pref::SHEET_HIDES_AFTER_DRAG, true));
+        assert!(!Platform::preference_bool(
+            Pref::SHEET_HIDES_AFTER_DRAG,
+            true
+        ));
         click(cx, "nav-Settings(Clipboard)");
         click(cx, Pref::CLIPBOARD_RECORDS_AUTO_GENERATED);
-        assert!(Mac::clipboard_preferences().clipboard_records_auto_generated);
+        assert!(Platform::clipboard_preferences().clipboard_records_auto_generated);
         click(cx, "nav-Settings(ShelfAndLibrary)");
         click(cx, "reset-cut");
-        assert!(!Mac::preference_bool(Pref::HAS_EXPLAINED_CUT, true));
+        assert!(!Platform::preference_bool(Pref::HAS_EXPLAINED_CUT, true));
         click(cx, "nav-Settings(Privacy)");
         assert_eq!(
-            Mac::clipboard_preferences().clipboard_ignored_apps,
+            Platform::clipboard_preferences().clipboard_ignored_apps,
             DEFAULT_IGNORED_APPS
         );
         click(cx, "remove-ignored-com.apple.Passwords");
         assert!(
-            !Mac::clipboard_preferences()
+            !Platform::clipboard_preferences()
                 .clipboard_ignored_apps
                 .iter()
                 .any(|id| id == "com.apple.Passwords")
         );
         click(cx, Pref::FETCHES_LINK_TITLES);
-        let since = Mac::preference_double(Pref::FETCHES_LINK_TITLES_SINCE, 0.);
-        assert!(since > 0. && Mac::clipboard_preferences().fetches_link_titles);
+        let since = Platform::preference_double(Pref::FETCHES_LINK_TITLES_SINCE, 0.);
+        assert!(since > 0. && Platform::clipboard_preferences().fetches_link_titles);
         click(cx, Pref::FETCHES_LINK_TITLES);
-        assert!(!Mac::clipboard_preferences().fetches_link_titles);
+        assert!(!Platform::clipboard_preferences().fetches_link_titles);
         assert_eq!(
-            Mac::preference_double(Pref::FETCHES_LINK_TITLES_SINCE, 0.),
+            Platform::preference_double(Pref::FETCHES_LINK_TITLES_SINCE, 0.),
             since
         );
         click(cx, "nav-Settings(Sheet)");
-        Mac::set_preference_strings(Pref::CLIPBOARD_IGNORED_APPS, &["org.example.App".into()]);
+        Platform::set_preference_strings(Pref::CLIPBOARD_IGNORED_APPS, &["org.example.App".into()]);
         click(cx, "nav-Settings(Privacy)");
         click(cx, "remove-ignored-org.example.App");
         assert!(
-            Mac::clipboard_preferences()
+            Platform::clipboard_preferences()
                 .clipboard_ignored_apps
                 .is_empty()
         );

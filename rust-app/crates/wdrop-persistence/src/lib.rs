@@ -4,6 +4,7 @@ mod drag;
 mod export;
 mod extraction;
 mod files;
+mod filesystem;
 mod library;
 mod lifecycle;
 mod management;
@@ -30,6 +31,6 @@ pub use query::{
     SourceAppFacet,
 };
 pub use reader::{DatabaseInspection, DatabaseReader, ItemSummary, PersistenceError};
-pub use representations::Representation;
 pub use usage::StorageUsage;
+pub use wdrop_domain::Representation;
 pub use writer::DatabaseWriter;

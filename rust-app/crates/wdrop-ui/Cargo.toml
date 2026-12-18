@@ -6,7 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-native-smoke = ["objc2-core-graphics/CGWindow", "objc2-core-graphics/CGGeometry", "wdrop-platform-macos/native-smoke"]
+native-smoke = ["wdrop-platform/native-smoke"]
 
 [[example]]
 name = "native_management"
@@ -28,29 +28,39 @@ required-features = ["native-smoke"]
 tempfile = "3"
 serde.workspace = true
 serde_json = "1"
-security-framework = "3"
 ureq = { version = "3", features = ["json"] }
-libc = "0.2"
 async-channel = "2"
-block2 = "0.6.2"
 futures-lite = "2"
 url = "2"
 gpui.workspace = true
 wdrop-domain = { path = "../wdrop-domain" }
 wdrop-persistence = { path = "../wdrop-persistence" }
-wdrop-platform-macos = { path = "../wdrop-platform-macos" }
+wdrop-platform = { path = "../wdrop-platform" }
 chrono.workspace = true
 unicode-segmentation.workspace = true
 uuid.workspace = true
 rusqlite.workspace = true
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+base64 = "0.22"
+percent-encoding = "2"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+block2 = "0.6.2"
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation = "0.3.2"
 objc2-image-io = "0.3.2"
 objc2-core-foundation = "0.3.2"
 objc2-uniform-type-identifiers = "0.3.2"
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGWindow", "CGGeometry"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service"] }
+gpui = { workspace = true, features = ["x11", "wayland"] }
 
 [build-dependencies]
 serde_json = "1"

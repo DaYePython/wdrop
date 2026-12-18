@@ -31,7 +31,7 @@ use image_source::Animation;
 pub(crate) use image_source::{Bitmap, Poster, large_poster};
 pub(crate) use playback::play;
 
-#[cfg(any(test, feature = "native-smoke"))]
+#[cfg(any(test, all(feature = "native-smoke", target_os = "macos")))]
 pub(crate) fn sample_webp() -> Vec<u8> {
     // Swift v1.4.3 AnimatedImagePreviewTests, lossless two-frame WebP.
     let encoded = concat!(

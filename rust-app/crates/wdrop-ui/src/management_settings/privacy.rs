@@ -1,6 +1,6 @@
 use super::*;
-use objc2_foundation::NSDate;
-use wdrop_platform_macos::GuidedPermission::{self, Accessibility, FullDiskAccess};
+use chrono::Utc;
+use wdrop_platform::GuidedPermission::{self, Accessibility, FullDiskAccess};
 
 impl Form<'_, '_> {
     pub(super) fn privacy(&self) -> Vec<AnyElement> {
@@ -17,13 +17,17 @@ impl Form<'_, '_> {
                 (0, "Never"),
             ],
         );
-        vec![
-            self.permissions(),
+        let mut sections = Vec::new();
+        if CAPABILITIES.permission_guide.available() {
+            sections.push(self.permissions());
+        }
+        sections.extend([
             group(&self.t("Sensitive Content"), vec![sensitive], None,
                 self.footer("Bank card numbers, API keys, tokens and private keys are hidden until you point at or select them, and are never sent for categorization. Right-click an item to change this."), self.dark),
             self.ignored_apps(),
             self.network(),
-        ]
+        ]);
+        sections
     }
 
     fn permissions(&self) -> AnyElement {
@@ -35,7 +39,7 @@ impl Form<'_, '_> {
             )
             .into_any_element()
         };
-        let trusted = Mac::accessibility_is_trusted();
+        let trusted = Platform::accessibility_is_trusted();
         let control = if trusted {
             let green = if self.dark { 0x46cd67 } else { 0x208539 };
             div()
@@ -83,11 +87,11 @@ impl Form<'_, '_> {
     fn ignored_apps(&self) -> AnyElement {
         let add = self.action(
             button("add-ignored-app", self.t("Add App"), self.dark),
-            self.manager.can_write(),
+            self.manager.can_write() && CAPABILITIES.native_dialogs.available(),
             |manager, _, cx| {
                 let chinese = manager.chinese;
                 cx.spawn(async move |weak, cx| {
-                    let picked = Mac::choose_apps(chinese).await;
+                    let picked = Platform::choose_apps(chinese).await;
                     if picked.is_empty() {
                         return;
                     }
@@ -180,9 +184,9 @@ impl Form<'_, '_> {
             move |manager, _, cx| {
                 // Persist the boundary before the boolean setter reconfigures the live service.
                 if !enabled {
-                    Mac::set_preference_double(
+                    Platform::set_preference_double(
                         Pref::FETCHES_LINK_TITLES_SINCE,
-                        NSDate::date().timeIntervalSince1970(),
+                        Utc::now().timestamp() as f64,
                     );
                 }
                 manager.set_preference_bool(Pref::FETCHES_LINK_TITLES, !enabled, cx);

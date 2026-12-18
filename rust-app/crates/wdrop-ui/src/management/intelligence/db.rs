@@ -1,5 +1,5 @@
 use super::{
-    Mac, Pref,
+    Platform, Pref,
     catalog::Catalog,
     client::{Decision, QUESTION},
     enabled, excerpt_length, threshold,
@@ -45,12 +45,12 @@ pub(super) struct Scope {
 
 impl Scope {
     pub fn load() -> Self {
-        let start = Mac::preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 0.);
+        let start = Platform::preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 0.);
         let since = ZONES.map(|(_, key, since)| {
-            let included = Mac::preference_bool(key, key != Pref::CLASSIFICATION_CLIPBOARD);
-            included.then(|| start.max(Mac::preference_double(since, 0.)))
+            let included = Platform::preference_bool(key, key != Pref::CLASSIFICATION_CLIPBOARD);
+            included.then(|| start.max(Platform::preference_double(since, 0.)))
         });
-        let ignored = json!(Mac::clipboard_preferences().clipboard_ignored_apps).to_string();
+        let ignored = json!(Platform::clipboard_preferences().clipboard_ignored_apps).to_string();
         Self {
             since,
             ignored,
@@ -65,7 +65,7 @@ impl Scope {
 }
 
 pub(super) fn epoch() -> i64 {
-    Mac::preference_integer(Pref::CLASSIFICATION_REQUEST_EPOCH, 0)
+    Platform::preference_integer(Pref::CLASSIFICATION_REQUEST_EPOCH, 0)
 }
 
 // A NULL timestamp disables the whole zone, including explicit requests. All entry points

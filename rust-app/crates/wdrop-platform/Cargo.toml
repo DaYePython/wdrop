@@ -1,0 +1,32 @@
+[package]
+name = "wdrop-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+native-smoke = ["wdrop-platform-macos/native-smoke"]
+
+[dependencies]
+wdrop-platform-api = { path = "../wdrop-platform-api" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wdrop-platform-macos = { path = "../wdrop-platform-macos" }
+
+[target.'cfg(windows)'.dependencies]
+wdrop-platform-windows = { path = "../wdrop-platform-windows" }
+gpui.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wdrop-platform-linux = { path = "../wdrop-platform-linux" }
+gpui = { workspace = true, features = ["x11", "wayland"] }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+wdrop-domain = { path = "../wdrop-domain" }
+arboard = "3"
+async-channel = "2"
+dirs = "6"
+open = "5"
+serde_json = "1"
+sys-locale = "0.3"

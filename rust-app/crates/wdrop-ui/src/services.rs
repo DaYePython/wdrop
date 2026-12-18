@@ -7,7 +7,7 @@ use gpui::{AsyncApp, FutureExt, WeakEntity, WindowHandle};
 use std::time::Duration;
 use wdrop_domain::RegisteredPreferenceDefaults;
 use wdrop_persistence::{ClipboardQueue, DatabaseWriter, PendingClipboardCapture};
-use wdrop_platform_macos::{ClipboardMonitor, ClipboardSnapshot, StatusAction, StatusItem};
+use wdrop_platform::{ClipboardMonitor, ClipboardSnapshot, StatusAction, StatusItem};
 
 #[cfg(test)]
 mod tests;
@@ -42,21 +42,55 @@ enum Command {
     },
 }
 
-pub(super) fn start(handle: WindowHandle<SheetWindow>, writable: bool, cx: &mut App) {
+pub(crate) fn drop_collections(
+    database: std::path::PathBuf,
+) -> impl Fn() -> Vec<wdrop_platform::DropCollection> {
+    move || {
+        wdrop_persistence::DatabaseReader::open(&database)
+            .and_then(|reader| reader.drop_collections())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, name, color)| (id.into_bytes(), name, color))
+            .collect()
+    }
+}
+
+fn needs_visible_sheet(autostart: bool, tray: bool, shortcut: bool) -> bool {
+    autostart && !tray && !shortcut
+}
+
+pub(super) fn start(
+    handle: WindowHandle<SheetWindow>,
+    writable: bool,
+    autostart: bool,
+    cx: &mut App,
+) {
     let (sender, actions) = async_channel::unbounded();
-    let prefs = Mac::clipboard_preferences();
-    let chinese = Mac::prefers_simplified_chinese();
+    let prefs = Platform::clipboard_preferences();
+    let chinese = Platform::prefers_simplified_chinese();
     let database = handle
         .read_with(cx, |sheet, _| sheet.database.clone())
         .expect("Sheet window is open during service startup");
     cx.set_global(Runtime(handle));
-    let mut installed = StatusItem::install(chinese, writable, move |action| {
-        let _ = sender.try_send(action);
-    });
-    if writable && let Ok(status) = &mut installed {
+    let mut installed =
+        if CAPABILITIES.tray.available() || CAPABILITIES.global_shortcuts.available() {
+            StatusItem::install(chinese, writable, move |action| {
+                let _ = sender.try_send(action);
+            })
+            .map_err(|error| eprintln!("无法启动托盘或全局快捷键：{error}"))
+            .ok()
+        } else {
+            None
+        };
+    if writable
+        && CAPABILITIES.drag_drop.available()
+        && let Some(status) = &mut installed
+    {
         drop_mode::start(status, handle, database.clone(), chinese, cx);
     }
-    if let Some(changes) = Mac::start_updates(&database, writable, installed.as_ref().ok()) {
+    if CAPABILITIES.updates.available()
+        && let Some(changes) = Platform::start_updates(&database, writable, installed.as_ref())
+    {
         cx.spawn(async move |cx| {
             while changes.recv().await.is_ok() {
                 if cx.update(App::refresh_windows).is_err() {
@@ -66,21 +100,28 @@ pub(super) fn start(handle: WindowHandle<SheetWindow>, writable: bool, cx: &mut 
         })
         .detach();
     }
-    let _ = handle.update(cx, |sheet, _, cx| {
-        match installed {
-            Ok(status) => sheet.status = Some(status),
-            Err(error) => eprintln!("Unable to start menu bar integration: {error}"),
-        }
+    let _ = handle.update(cx, |sheet, window, cx| {
+        sheet.status = installed;
         sheet.writable = writable;
         sheet.apply_preferences(prefs, cx);
+        let tray = sheet.status.as_ref().is_some_and(StatusItem::is_visible);
+        let shortcut = sheet.status.as_ref().is_some_and(|status| {
+            status
+                .shortcut_labels()
+                .iter()
+                .any(|label| !label.is_empty())
+        });
+        if needs_visible_sheet(autostart, tray, shortcut) {
+            sheet.show(Platform::opening_sheet_tab(), window, cx);
+        }
     });
-    management::start_services(&database, writable, cx);
+    management::start_services(&database, writable, autostart, cx);
     cx.spawn(async move |cx| {
         while let Ok(action) = actions.recv().await {
             let result = handle.update(cx, |sheet, window, cx| match action {
                 StatusAction::ToggleSheet if sheet.shown => sheet.hide(window, cx),
                 StatusAction::ToggleSheet | StatusAction::OpenSheet => {
-                    sheet.show(Mac::opening_sheet_tab(), window, cx)
+                    sheet.show(Platform::opening_sheet_tab(), window, cx)
                 }
                 StatusAction::OpenShelf => sheet.toggle_tab(Zone::Shelf, window, cx),
                 StatusAction::OpenLibrary => sheet.toggle_tab(Zone::Library, window, cx),
@@ -141,7 +182,8 @@ impl SheetWindow {
             }
             return;
         }
-        if policy.records_clipboard && self.monitor.is_none() {
+        if CAPABILITIES.clipboard.available() && policy.records_clipboard && self.monitor.is_none()
+        {
             let monitor = match self.pasteboard.clone() {
                 Some(board) => ClipboardMonitor::on_pasteboard(board),
                 None => ClipboardMonitor::new(),
@@ -183,7 +225,7 @@ impl SheetWindow {
         cx.notify();
     }
 
-    #[cfg(feature = "native-smoke")]
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     pub(super) fn start_monitor(
         &mut self,
         monitor: ClipboardMonitor,

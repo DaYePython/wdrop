@@ -15,7 +15,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 use objc2_uniform_type_identifiers::{UTType, UTTypeImage};
 use wdrop_domain::RegisteredPreferenceDefaults;
-use wdrop_persistence::Representation;
+use wdrop_domain::Representation;
 
 const SOURCE_TYPE: &str = "org.nspasteboard.source";
 const OWN_BUNDLE_ID: &str = "com.yepyeel.wdrop.dev";
@@ -26,23 +26,7 @@ const REMOTE: &str = "com.apple.is-remote-clipboard";
 const TEXT_TYPE: &str = "public.utf8-plain-text";
 const FILE_URL_TYPE: &str = "public.file-url";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClipboardSnapshot {
-    /// Original order, including at most one oversized text and image source
-    /// for the clipboard worker. Only fitted representations reach disk.
-    pub formats: Vec<Representation>,
-    pub file_paths: Vec<PathBuf>,
-    pub source_app: Option<String>,
-    pub source_app_name: Option<String>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ClipboardError {
-    #[error("clipboard access requires the main thread")]
-    NotMainThread,
-    #[error("could not create a pasteboard item")]
-    ItemCreation,
-}
+pub use wdrop_platform_api::{ClipboardError, ClipboardSnapshot};
 
 pub struct ClipboardMonitor {
     pasteboard: Retained<NSPasteboard>,

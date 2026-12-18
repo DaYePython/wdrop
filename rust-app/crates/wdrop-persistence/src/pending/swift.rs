@@ -202,6 +202,7 @@ impl SwiftManifest {
             content,
             files,
             file_paths,
+            file_path_encoding: None,
             source_app: item.source_app,
             source_app_name: item.source_app_name,
             formats: self

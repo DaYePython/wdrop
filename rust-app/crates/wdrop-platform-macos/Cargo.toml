@@ -9,22 +9,21 @@ rust-version.workspace = true
 native-smoke = []
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-service-management = "0.3.2"
+wdrop-platform-api = { path = "../wdrop-platform-api" }
 async-channel = "2"
-block2 = "0.6.2"
 tempfile = "3"
-thiserror.workspace = true
+gpui.workspace = true
+raw-window-handle.workspace = true
+wdrop-domain = { path = "../wdrop-domain" }
+global-hotkey = "0.8.0"
+objc2-service-management = "0.3.2"
+block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["objc2-uniform-type-identifiers"] }
 objc2-foundation = "0.3.2"
-gpui.workspace = true
-raw-window-handle.workspace = true
-wdrop-domain = { path = "../wdrop-domain" }
-wdrop-persistence = { path = "../wdrop-persistence" }
 objc2-core-graphics = { version = "0.3.2", features = ["CGEvent", "CGEventSource", "CGEventTypes"] }
 objc2-uniform-type-identifiers = "0.3.2"
-global-hotkey = "0.8.0"
 
 [[example]]
 name = "native_status"

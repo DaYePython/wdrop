@@ -1,7 +1,41 @@
 use super::*;
 use crate::{DatabaseReader, DatabaseWriter};
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use tempfile::tempdir;
+
+#[cfg(windows)]
+#[test]
+fn file_paths_preserve_unpaired_utf16_surrogates() {
+    use std::os::windows::ffi::OsStringExt;
+
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&[
+        b'C' as u16,
+        b':' as u16,
+        b'\\' as u16,
+        0xd800,
+    ]));
+    let encoded = crate::filesystem::pending::encode_file_path(&path);
+    let decoded = crate::filesystem::pending::decode_file_path(&encoded, Some("windows-utf16le"));
+
+    assert_eq!(decoded, path);
+}
+
+#[test]
+fn pending_paths_accept_legacy_and_known_encodings_only() {
+    use crate::filesystem::pending::{decode_file_path, valid_file_paths};
+    let legacy = "旧记录/示例".as_bytes();
+    assert_eq!(
+        decode_file_path(legacy, None),
+        std::path::Path::new("旧记录/示例")
+    );
+    assert!(valid_file_paths(&[legacy.to_vec()], None));
+    assert!(valid_file_paths(&[legacy.to_vec()], Some("unix-bytes")));
+    assert!(valid_file_paths(&[legacy.to_vec()], Some("utf8")));
+    assert!(!valid_file_paths(&[vec![1]], Some("windows-utf16le")));
+    assert!(!valid_file_paths(&[], Some("unknown")));
+}
 
 impl PendingClipboardStore {
     // These fixtures stage a single plain-text format or file references.
@@ -115,18 +149,21 @@ fn committed_formats_are_private_and_retry_preserves_submillisecond_precision() 
     store.persist(&original, 2).unwrap();
     assert_eq!(store.records().unwrap().len(), 1);
     assert_eq!(store.read(&record).unwrap().capture, original);
-    let path = store.pending_path(original.capture_id);
-    for directory in [path.parent().unwrap(), path.as_path()] {
-        assert_eq!(
-            fs::metadata(directory).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-    }
-    for file in fs::read_dir(path).unwrap() {
-        assert_eq!(
-            file.unwrap().metadata().unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+    #[cfg(unix)]
+    {
+        let path = store.pending_path(original.capture_id);
+        for directory in [path.parent().unwrap(), path.as_path()] {
+            assert_eq!(
+                fs::metadata(directory).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        for file in fs::read_dir(path).unwrap() {
+            assert_eq!(
+                file.unwrap().metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
     original.source_app = None;
     assert!(store.persist(&original, 2).is_err());

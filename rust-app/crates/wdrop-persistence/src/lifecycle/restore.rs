@@ -2,7 +2,7 @@ use super::{
     FileLifecycle, FileProgress, ensure_directory, metadata, rename_exclusive, require_volume,
     restore_parent,
 };
-use crate::{DatabaseWriter, PersistenceError, content};
+use crate::{DatabaseWriter, PersistenceError, content, filesystem::inode};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,17 +26,6 @@ struct Output {
     inode: u64,
 }
 
-#[cfg(unix)]
-fn inode(meta: &fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    meta.ino()
-}
-
-#[cfg(not(unix))]
-fn inode(_: &fs::Metadata) -> u64 {
-    0
-}
-
 pub(super) fn recover(
     writer: &DatabaseWriter,
     db: &Connection,
@@ -50,9 +39,9 @@ pub(super) fn recover(
     )?;
     if pending {
         require_volume(&output.path)?;
-        if let Some(meta) = metadata(&output.path)?
+        if metadata(&output.path)?.is_some()
             && output.inode != 0
-            && inode(&meta) == output.inode
+            && inode(&output.path)? == output.inode
         {
             (writer.trash)(&output.path)?;
         }
@@ -131,7 +120,7 @@ fn publish(
     let pending = root.join("blobs/.pending-moves");
     ensure_directory(&pending)?;
     let marker = pending.join(format!("{}.restore", Uuid::new_v4()));
-    let inode = inode(&staged.metadata()?);
+    let inode = inode(staged)?;
     for candidate in super::candidates(original)? {
         let mut temporary = tempfile::Builder::new()
             .prefix(".writing-")

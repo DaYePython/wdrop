@@ -1,6 +1,8 @@
 use crate::{
     DatabaseWriter, LibraryUndo, PersistenceError, Representation, collections, content, files,
-    representations::Entry, writer::timestamp,
+    filesystem::{allocated_bytes, same_storage_volume as same_volume},
+    representations::Entry,
+    writer::timestamp,
 };
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -472,57 +474,6 @@ fn allocated_size(source: &Path, cancelled: &dyn Fn() -> bool) -> Result<i64, Pe
         }
     }
     Ok(bytes)
-}
-
-#[cfg(target_os = "macos")]
-fn same_volume(source: &Path, library: &Path) -> bool {
-    use objc2_foundation::{NSObject, NSURL, NSURLVolumeIdentifierKey};
-    let volume = |path: &Path| {
-        let url = NSURL::from_file_path(path)?;
-        let mut value = None;
-        // SAFETY: Foundation writes an object to the initialized out parameter.
-        unsafe { url.getResourceValue_forKey_error(&mut value, NSURLVolumeIdentifierKey) }.ok()?;
-        value?.downcast::<NSObject>().ok()
-    };
-    matches!((volume(source), volume(library)), (Some(a), Some(b)) if a == b)
-}
-
-#[cfg(target_os = "macos")]
-fn allocated_bytes(path: &Path) -> i64 {
-    use objc2_foundation::{NSNumber, NSURL, NSURLTotalFileAllocatedSizeKey};
-    let Some(url) = NSURL::from_file_path(path) else {
-        return 0;
-    };
-    let mut value = None;
-    // SAFETY: The allocated size key returns an NSNumber, checked before use.
-    unsafe { url.getResourceValue_forKey_error(&mut value, NSURLTotalFileAllocatedSizeKey) }
-        .ok()
-        .and(value)
-        .and_then(|size| size.downcast::<NSNumber>().ok())
-        .map_or(0, |size| size.as_i64())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn same_volume(source: &Path, library: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    matches!((source.metadata(), library.metadata()), (Ok(a), Ok(b)) if a.dev() == b.dev())
-}
-
-#[cfg(not(unix))]
-fn same_volume(_source: &Path, _library: &Path) -> bool {
-    false
-}
-
-#[cfg(not(target_os = "macos"))]
-fn allocated_bytes(path: &Path) -> i64 {
-    let Ok(metadata) = path.symlink_metadata() else {
-        return 0;
-    };
-    #[cfg(unix)]
-    let bytes = std::os::unix::fs::MetadataExt::blocks(&metadata).saturating_mul(512);
-    #[cfg(not(unix))]
-    let bytes = metadata.len();
-    i64::try_from(bytes).unwrap_or(i64::MAX)
 }
 
 fn edit_content(

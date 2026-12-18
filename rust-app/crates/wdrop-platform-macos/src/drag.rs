@@ -10,14 +10,8 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSMouseInRect, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, ns_string,
 };
-use wdrop_persistence::DragExport;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum DragResult {
-    Cancelled,
-    Delivered,
-    CommandMove,
-}
+use wdrop_domain::Representation;
+pub use wdrop_platform_api::DragResult;
 
 struct State {
     panel: Retained<NSWindow>,
@@ -119,7 +113,11 @@ impl CardDrag {
         })
     }
 
-    pub fn start(self, export: &DragExport) -> Result<DragSession, crate::ClipboardError> {
+    pub fn start(
+        self,
+        formats: &[Representation],
+        references_only: bool,
+    ) -> Result<DragSession, crate::ClipboardError> {
         if !self.panel.isVisible()
             || NSEvent::pressedMouseButtons() & 1 == 0
             || self.presentation != PlatformCapabilities::sheet_presentation()
@@ -141,7 +139,7 @@ impl CardDrag {
                 .ok_or(crate::ClipboardError::ItemCreation)?
         };
         let mut items = Vec::new();
-        for writer in pasteboard_items(&export.formats)? {
+        for writer in pasteboard_items(formats)? {
             let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), &writer);
             // SAFETY: NSImage is supported by NSDraggingItem and retained by AppKit.
             unsafe { item.setDraggingFrame_contents(frame, Some(&image)) };
@@ -152,7 +150,7 @@ impl CardDrag {
         let (finished, result) = async_channel::bounded(1);
         let source = Source::alloc(view.mtm()).set_ivars(State {
             panel: self.panel,
-            references_only: export.references_only,
+            references_only,
             finished,
         });
         // SAFETY: NSObject's initializer has no additional preconditions.

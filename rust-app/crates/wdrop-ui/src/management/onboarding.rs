@@ -1,9 +1,9 @@
 use super::*;
 use GuidedPermission::{Accessibility, FullDiskAccess};
 use wdrop_domain::PreferenceKey as Pref;
-use wdrop_platform_macos::{GuideOutcome, GuidedPermission};
+use wdrop_platform::{GuideOutcome, GuidedPermission};
 
-#[cfg(all(test, feature = "native-smoke"))]
+#[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
 #[gpui::test]
 fn onboarding_resumes_until_dismissed_and_skips_permissions_independently(
     cx: &mut gpui::TestAppContext,
@@ -11,10 +11,10 @@ fn onboarding_resumes_until_dismissed_and_skips_permissions_independently(
     if !intelligence::in_fixture_process() {
         return;
     }
-    Mac::isolate_smoke_preferences();
-    let finished = || Mac::preference_bool(Pref::HAS_FINISHED_ONBOARDING, false);
-    Mac::remove_preference(Pref::HAS_FINISHED_ONBOARDING);
-    cx.update(|app| start_services(Path::new("unused"), false, app));
+    Platform::isolate_smoke_preferences();
+    let finished = || Platform::preference_bool(Pref::HAS_FINISHED_ONBOARDING, false);
+    Platform::remove_preference(Pref::HAS_FINISHED_ONBOARDING);
+    cx.update(|app| start_services(Path::new("unused"), false, false, app));
     assert!(cx.windows().is_empty() && !finished());
     cx.update(|app| start(false, app));
     assert_eq!(cx.windows().len(), 1);
@@ -40,13 +40,13 @@ fn onboarding_resumes_until_dismissed_and_skips_permissions_independently(
     cx.update(|app| guide_returned(Some(handle), GuideOutcome::Granted, app));
     visual.run_until_parked();
     assert!(visual.debug_bounds("welcome-shortcut").is_none() && !finished());
-    Mac::set_preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, true);
+    Platform::set_preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, true);
     cx.update(|app| guide_returned(Some(handle), GuideOutcome::Cancelled, app));
     assert_eq!(
         handle.read_with(cx, |w, _| w.step).unwrap(),
         Step::Permission(FullDiskAccess)
     );
-    assert!(!Mac::preference_bool(
+    assert!(!Platform::preference_bool(
         Pref::RESUME_ONBOARDING_AT_TIPS,
         false
     ));
@@ -56,21 +56,21 @@ fn onboarding_resumes_until_dismissed_and_skips_permissions_independently(
     visual.simulate_keystrokes("enter");
     visual.run_until_parked();
     assert!(cx.windows().is_empty() && finished());
-    Mac::remove_preference(Pref::HAS_FINISHED_ONBOARDING);
-    Mac::set_preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, true);
+    Platform::remove_preference(Pref::HAS_FINISHED_ONBOARDING);
+    Platform::set_preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, true);
     cx.update(|app| start(false, app));
     let handle = cx.windows()[0].downcast::<Welcome>().unwrap();
     assert_eq!(handle.read_with(cx, |w, _| w.step).unwrap(), Step::Tips);
     cx.simulate_keystrokes(handle.into(), "enter");
     cx.run_until_parked();
-    assert!(finished() && !Mac::preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, false));
-    Mac::remove_preference(Pref::HAS_FINISHED_ONBOARDING);
+    assert!(finished() && !Platform::preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, false));
+    Platform::remove_preference(Pref::HAS_FINISHED_ONBOARDING);
     cx.update(|app| start(false, app));
     let mut window = gpui::VisualTestContext::from_window(cx.windows()[0], cx);
     assert!(window.simulate_close());
     assert!(finished());
     window.update(|window, _| window.remove_window());
-    Mac::remove_preference(Pref::HAS_FINISHED_ONBOARDING);
+    Platform::remove_preference(Pref::HAS_FINISHED_ONBOARDING);
     cx.update(|app| start(false, app));
     let handle = cx.windows()[0].downcast::<Welcome>().unwrap();
     cx.simulate_keystrokes(handle.into(), "escape escape");
@@ -85,14 +85,14 @@ fn onboarding_resumes_until_dismissed_and_skips_permissions_independently(
     assert!(finished());
     cx.update(|app| start(false, app));
     assert!(cx.windows().is_empty());
-    Mac::remove_preference(Pref::HAS_FINISHED_ONBOARDING);
+    Platform::remove_preference(Pref::HAS_FINISHED_ONBOARDING);
     cx.update(|app| start(true, app));
     let handle = cx.windows()[0].downcast::<Welcome>().unwrap();
     assert_eq!(
         handle.read_with(cx, |w, _| w.step).unwrap(),
         Step::Permission(FullDiskAccess)
     );
-    Mac::set_preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, true);
+    Platform::set_preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, true);
     handle
         .update(cx, |_, window, _| window.remove_window())
         .unwrap();
@@ -102,8 +102,8 @@ fn onboarding_resumes_until_dismissed_and_skips_permissions_independently(
     assert_eq!(handle.read_with(cx, |w, _| w.step).unwrap(), Step::Tips);
     cx.simulate_keystrokes(handle.into(), "enter");
     cx.run_until_parked();
-    assert!(finished() && !Mac::preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, false));
-    Mac::clear_smoke_preferences();
+    assert!(finished() && !Platform::preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, false));
+    Platform::clear_smoke_preferences();
 }
 
 type WelcomeHandle = gpui::WindowHandle<Welcome>;
@@ -114,7 +114,7 @@ enum Step {
     Tips,
 }
 
-#[cfg(feature = "native-smoke")]
+#[cfg(all(feature = "native-smoke", target_os = "macos"))]
 pub(super) fn preview_permission(outcome: GuideOutcome, app: &mut App) {
     let welcome = app
         .windows()
@@ -157,8 +157,8 @@ fn open_guide(
     }
     if welcome.is_some() && permission == FullDiskAccess {
         // System Settings can relaunch the app before the card's callback fires.
-        Mac::set_preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, true);
-        Mac::sync_preferences();
+        Platform::set_preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, true);
+        Platform::sync_preferences();
     }
     if app.has_global::<ActiveGuide>() {
         let active = app.global_mut::<ActiveGuide>();
@@ -185,7 +185,7 @@ fn open_guide(
         .map(|key| localized(key, chinese, false).to_owned());
     let task = app.spawn(async move |cx| {
         let outcome =
-            Mac::permission_guide(permission, labels, cx.background_executor().clone()).await;
+            Platform::permission_guide(permission, labels, cx.background_executor().clone()).await;
         let _ = cx.update(|app| {
             let guide = app.remove_global::<ActiveGuide>();
             guide_returned(guide.welcome, outcome, app);
@@ -203,7 +203,7 @@ fn guide_returned(welcome: Option<WelcomeHandle>, outcome: GuideOutcome, app: &m
     if let Some(handle) = welcome {
         let _ = handle.update(app, |welcome, _window, cx| {
             if outcome == GuideOutcome::Cancelled {
-                Mac::remove_preference(Pref::RESUME_ONBOARDING_AT_TIPS);
+                Platform::remove_preference(Pref::RESUME_ONBOARDING_AT_TIPS);
             } else {
                 if outcome == GuideOutcome::Granted {
                     welcome.granted = true;
@@ -212,7 +212,7 @@ fn guide_returned(welcome: Option<WelcomeHandle>, outcome: GuideOutcome, app: &m
             }
             welcome.error = None;
             #[cfg(not(test))]
-            Mac::present_manager(_window);
+            Platform::present_manager(_window);
             cx.notify();
         });
     }
@@ -229,8 +229,8 @@ struct Welcome {
 }
 
 fn finish() {
-    Mac::set_preference_bool(Pref::HAS_FINISHED_ONBOARDING, true);
-    Mac::remove_preference(Pref::RESUME_ONBOARDING_AT_TIPS);
+    Platform::set_preference_bool(Pref::HAS_FINISHED_ONBOARDING, true);
+    Platform::remove_preference(Pref::RESUME_ONBOARDING_AT_TIPS);
 }
 
 pub(super) fn is_open(app: &App) -> bool {
@@ -240,14 +240,14 @@ pub(super) fn is_open(app: &App) -> bool {
 }
 
 pub(super) fn start(trusted: bool, app: &mut App) {
-    if Mac::preference_bool(Pref::HAS_FINISHED_ONBOARDING, false) {
+    if Platform::preference_bool(Pref::HAS_FINISHED_ONBOARDING, false) {
         return;
     }
-    let resume = Mac::preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, false);
+    let resume = Platform::preference_bool(Pref::RESUME_ONBOARDING_AT_TIPS, false);
     if is_open(app) {
         return;
     }
-    let chinese = Mac::prefers_simplified_chinese();
+    let chinese = Platform::prefers_simplified_chinese();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(440.), px(488.)), app)),
         is_resizable: false,
@@ -267,21 +267,7 @@ pub(super) fn start(trusted: bool, app: &mut App) {
     };
     if let Err(error) = app.open_window(options, move |window, cx| {
         #[cfg(not(test))]
-        {
-            use objc2_app_kit::NSWindowButton;
-            if let Ok(native) = Mac::window(window) {
-                for kind in [
-                    NSWindowButton::MiniaturizeButton,
-                    NSWindowButton::ZoomButton,
-                ] {
-                    if let Some(button) = native.standardWindowButton(kind) {
-                        button.setHidden(true);
-                    }
-                }
-                native.setMovableByWindowBackground(true);
-            }
-            Mac::present_manager(window);
-        }
+        Platform::present_welcome(window);
         window.on_window_should_close(cx, |_, _| {
             finish();
             true
@@ -292,7 +278,7 @@ pub(super) fn start(trusted: bool, app: &mut App) {
             cx.observe_window_activation(window, |this: &mut Welcome, window, cx| {
                 this.recording = false;
                 if window.is_window_active() {
-                    this.granted = Mac::accessibility_is_trusted();
+                    this.granted = Platform::accessibility_is_trusted();
                 }
                 cx.notify();
             })
@@ -304,7 +290,7 @@ pub(super) fn start(trusted: bool, app: &mut App) {
                     .iter()
                     .any(|w| w.downcast::<ManagementWindow>().is_some())
                 {
-                    Mac::dismiss_manager()
+                    Platform::dismiss_manager()
                 }
             })
             .detach();
@@ -350,7 +336,7 @@ impl Welcome {
             window.window_handle().downcast::<Welcome>(),
             cx,
         ) {
-            Mac::hide_welcome(window);
+            Platform::hide_welcome(window);
         } else {
             self.error = Some(self.t("Couldn't change this setting. Try again."));
             cx.notify();

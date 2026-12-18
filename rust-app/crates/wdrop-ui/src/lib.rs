@@ -8,9 +8,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use wdrop_domain::{SearchHighlight, SheetCardSize, Zone};
 use wdrop_persistence::{AppPaths, CollectionSummary, ItemFacets, ItemSummary};
-use wdrop_platform_macos::PlatformCapabilities as Mac;
+use wdrop_platform::{CAPABILITIES, Platform};
 
 mod actions;
+#[cfg_attr(target_os = "macos", path = "platform/macos/card_media/mod.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "platform/desktop/card_media.rs")]
 mod card_media;
 mod cards;
 mod drag;
@@ -18,8 +20,11 @@ mod loading;
 mod management;
 mod management_settings;
 mod menus;
-#[cfg(feature = "native-smoke")]
+#[cfg(all(feature = "native-smoke", target_os = "macos"))]
 pub mod native_smoke;
+mod platform;
+#[cfg_attr(target_os = "macos", path = "platform/macos/preview.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "platform/desktop/preview.rs")]
 mod preview;
 mod services;
 mod sheet_state;
@@ -54,11 +59,14 @@ fn prepare_store(
     Ok((paths, true))
 }
 
-pub fn run() {
-    let explicit_root = std::env::args_os()
-        .nth(1)
-        .or_else(|| std::env::var_os("WDROP_DATA_DIRECTORY"));
-    let (paths, writable) = match prepare_store(explicit_root.map(PathBuf::from)) {
+#[derive(Default)]
+pub struct LaunchOptions {
+    pub data_directory: Option<PathBuf>,
+    pub autostart: bool,
+}
+
+pub fn run(options: LaunchOptions) {
+    let (paths, writable) = match prepare_store(options.data_directory) {
         Ok(store) => store,
         Err(error) => {
             eprintln!("Cannot initialize wdrop storage: {error}");
@@ -81,24 +89,25 @@ pub fn run() {
                 {
                     sheet.open_manager(management::Destination::General, window, cx);
                 } else {
-                    sheet.show(Mac::opening_sheet_tab(), window, cx);
+                    sheet.show(Platform::opening_sheet_tab(), window, cx);
                 }
             });
         }
     });
     app.run(move |cx: &mut App| {
-        Mac::install_application_icon();
+        Platform::install_application_icon();
         TextInput::bind_keys(cx);
         let panel = open_sheet(
             paths,
-            Mac::opening_sheet_tab(),
-            Mac::sheet_card_size(),
-            Mac::prefers_simplified_chinese(),
+            Platform::opening_sheet_tab(),
+            Platform::sheet_card_size(),
+            Platform::prefers_simplified_chinese(),
+            !options.autostart,
             cx,
         );
         match panel {
             Some(handle) => {
-                services::start(handle, writable, cx);
+                services::start(handle, writable, options.autostart, cx);
                 let destination = match std::env::var("WDROP_OPEN_WINDOW").as_deref() {
                     Ok("management") => Some(management::Destination::Manage),
                     Ok("settings") => Some(management::Destination::Settings),
@@ -120,10 +129,11 @@ fn open_sheet(
     tab: Zone,
     card_size: SheetCardSize,
     chinese: bool,
+    initially_shown: bool,
     cx: &mut App,
 ) -> Option<gpui::WindowHandle<SheetWindow>> {
     let Some(screen) =
-        Mac::sheet_display_bounds().or_else(|| cx.primary_display().map(|d| d.bounds()))
+        Platform::sheet_display_bounds().or_else(|| cx.primary_display().map(|d| d.bounds()))
     else {
         eprintln!("No display is available for the Sheet");
         return None;
@@ -146,27 +156,51 @@ fn open_sheet(
         window_background: WindowBackgroundAppearance::Blurred,
         ..Default::default()
     };
-    cx.open_window(options, move |window, cx| {
-        cx.new(|cx| {
-            let mut sheet = SheetWindow::new(paths.database(), tab, card_size, chinese, window, cx);
-            sheet.native = true;
-            sheet.present(window);
-            cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active()
-                    && this.shown
-                    && !this.save_prompt_open
-                    && !this.drag.active
-                    && this.dialog_task.is_none()
-                {
-                    this.hide(window, cx);
-                }
+    let handle = cx
+        .open_window(options, move |window, cx| {
+            cx.new(|cx| {
+                let mut sheet = SheetWindow::build(
+                    paths.database(),
+                    tab,
+                    card_size,
+                    chinese,
+                    initially_shown,
+                    window,
+                    cx,
+                );
+                sheet.native = true;
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active()
+                        && this.shown
+                        && !this.save_prompt_open
+                        && !this.drag.active
+                        && this.dialog_task.is_none()
+                        && !(CAPABILITIES.quick_preview
+                            == wdrop_platform::CapabilitySupport::Fallback
+                            && this.quick_look.is_some()
+                            && management::preview_window_active(cx))
+                    {
+                        this.hide(window, cx);
+                    }
+                    if CAPABILITIES.quick_preview == wdrop_platform::CapabilitySupport::Fallback
+                        && window.is_window_active()
+                        && this.quick_look.is_some()
+                        && !management::preview_window_open(cx)
+                    {
+                        this.quick_look = None;
+                        cx.notify();
+                    }
+                })
+                .detach();
+                sheet
             })
-            .detach();
-            sheet
         })
-    })
-    .map_err(|error| eprintln!("Failed to open Sheet: {error}"))
-    .ok()
+        .map_err(|error| eprintln!("Failed to open Sheet: {error}"))
+        .ok()?;
+    if initially_shown {
+        let _ = handle.update(cx, |sheet, window, _| sheet.present(window));
+    }
+    Some(handle)
 }
 
 struct SheetWindow {
@@ -207,12 +241,12 @@ struct SheetWindow {
     scroll: ScrollHandle,
     loading: bool,
     error: Option<String>,
-    status: Option<wdrop_platform_macos::StatusItem>,
+    status: Option<wdrop_platform::StatusItem>,
     writable: bool,
     mutation_busy: bool,
     undo: Option<actions::CardUndo>,
     dialog_task: Option<Task<()>>,
-    monitor: Option<wdrop_platform_macos::ClipboardMonitor>,
+    monitor: Option<wdrop_platform::ClipboardMonitor>,
     recorder: services::Recorder,
     capture_task: Option<Task<()>>,
     maintenance_task: Option<Task<()>>,
@@ -223,12 +257,13 @@ struct SheetWindow {
     notice_task: Option<Task<()>>,
     export_task: Option<Task<()>>,
     paste_task: Option<Task<()>>,
-    #[cfg(feature = "native-smoke")]
-    paste_fixture: Option<std::rc::Rc<wdrop_platform_macos::PasteFixture>>,
-    pasteboard: Option<objc2::rc::Retained<objc2_app_kit::NSPasteboard>>,
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    paste_fixture: Option<std::rc::Rc<wdrop_platform::PasteFixture>>,
+    pasteboard: Option<wdrop_platform::Pasteboard>,
 }
 
 impl SheetWindow {
+    #[cfg(test)]
     fn new(
         database: PathBuf,
         tab: Zone,
@@ -237,8 +272,22 @@ impl SheetWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(database, tab, size, chinese, true, window, cx)
+    }
+
+    fn build(
+        database: PathBuf,
+        tab: Zone,
+        size: SheetCardSize,
+        chinese: bool,
+        shown: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle);
+        if shown {
+            window.focus(&focus_handle);
+        }
         let search_input = cx.new(|cx| TextInput::new(cx, localized("Search", chinese, false)));
         let search_focus = search_input.read(cx).focus_handle().clone();
         cx.on_focus(&search_focus, window, |_, _, cx| cx.notify())
@@ -267,7 +316,7 @@ impl SheetWindow {
         let mut sheet = Self {
             database,
             native: false,
-            shown: true,
+            shown,
             chinese,
             size,
             layout: size.into(),
@@ -318,12 +367,14 @@ impl SheetWindow {
             notice_task: None,
             export_task: None,
             paste_task: None,
-            #[cfg(feature = "native-smoke")]
+            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
             paste_fixture: None,
             pasteboard: None,
         };
-        sheet.refresh(false, cx);
-        sheet.observe_database(cx);
+        if shown {
+            sheet.refresh(false, cx);
+            sheet.observe_database(cx);
+        }
         sheet
     }
 
@@ -333,7 +384,7 @@ impl SheetWindow {
 
     fn present(&mut self, window: &Window) {
         if self.native
-            && let Err(error) = Mac::show_sheet(window, self.layout.window_height())
+            && let Err(error) = Platform::show_sheet(window, self.layout.window_height())
         {
             self.shown = false;
             eprintln!("Cannot present Sheet: {error}");
@@ -349,7 +400,7 @@ impl SheetWindow {
             self.query.clear();
         }
         if self.native {
-            self.size = Mac::sheet_card_size();
+            self.size = Platform::sheet_card_size();
             self.layout = self.size.into();
         }
         self.paste_task = None;
@@ -367,17 +418,17 @@ impl SheetWindow {
             return;
         }
         if self.native {
-            if let Err(error) = Mac::hide_sheet(window) {
+            if let Err(error) = Platform::hide_sheet(window) {
                 eprintln!("Cannot hide Sheet: {error}");
                 return;
             }
-            Mac::remember_sheet_tab(self.browse.scope.zone());
+            Platform::remember_sheet_tab(self.browse.scope.zone());
         }
         self.shown = false;
         if !self.drag.active {
             self.drag = drag::CardGesture::default();
         }
-        self.quick_look = None;
+        self.close_preview(cx);
         self.undo = None;
         self.dialog_task = None;
         self.export_task = None;
@@ -438,8 +489,8 @@ impl SheetWindow {
         if self.popup.is_some() {
             self.menu_key(key, window, cx);
         } else if key == "escape" {
-            if self.quick_look.take().is_some() {
-                cx.notify();
+            if self.quick_look.is_some() {
+                self.close_preview(cx);
             } else if self.expanded.is_some() {
                 self.collapse(cx);
             } else if focused || !self.query.is_empty() {

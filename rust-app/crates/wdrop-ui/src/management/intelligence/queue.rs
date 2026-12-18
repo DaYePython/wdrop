@@ -27,7 +27,7 @@ fn menu_status(key: &'static str, chinese: bool) -> Option<&'static str> {
     if !enabled() {
         return None;
     }
-    let key = if Mac::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) {
+    let key = if Platform::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) {
         "API key is invalid"
     } else {
         key
@@ -52,7 +52,7 @@ struct Worker {
 
 impl Worker {
     fn tick(&mut self, path: &Path) -> Result<bool, Failure> {
-        if !enabled() || Mac::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) {
+        if !enabled() || Platform::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) {
             self.pending = None;
             return Ok(false);
         }
@@ -169,7 +169,7 @@ pub(super) fn start(path: PathBuf, cx: &mut App) {
             let (status_key, delay) = match result {
                 Ok(false)
                     if enabled()
-                        && Mac::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) =>
+                        && Platform::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) =>
                 {
                     ("API key is invalid", 3)
                 }
@@ -178,8 +178,8 @@ pub(super) fn start(path: PathBuf, cx: &mut App) {
                     ("Working", if progress { 0 } else { 3 })
                 }
                 Err(Failure::InvalidKey) => {
-                    Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false);
-                    Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, true);
+                    Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false);
+                    Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, true);
                     ("API key is invalid", 3)
                 }
                 Err(Failure::RateLimit(delay)) => {
@@ -235,14 +235,14 @@ pub(super) fn start(path: PathBuf, cx: &mut App) {
     .detach();
 }
 
-#[cfg(all(test, feature = "native-smoke"))]
+#[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
 #[gpui::test]
 fn status_menu_follows_classification_queue_and_preferences(cx: &mut gpui::TestAppContext) {
-    Mac::isolate_smoke_preferences();
-    Mac::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
+    Platform::isolate_smoke_preferences();
+    Platform::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
     assert_eq!(menu_status("Working", false), None);
-    Mac::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
-    Mac::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 1.0);
+    Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
+    Platform::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 1.0);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wdrop.sqlite");
     wdrop_persistence::DatabaseWriter::open(&path).unwrap();
@@ -253,9 +253,9 @@ fn status_menu_follows_classification_queue_and_preferences(cx: &mut gpui::TestA
         menu_status("Too many requests, retrying later", false),
         Some("Too many requests, retrying later")
     );
-    Mac::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, true);
+    Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, true);
     assert_eq!(menu_status("Working", true), Some("API Key 无效"));
-    Mac::set_preference_bool(Pref::CLASSIFICATION_ENABLED, false);
+    Platform::set_preference_bool(Pref::CLASSIFICATION_ENABLED, false);
     assert_eq!(menu_status("Working", false), None);
     for key in [
         Pref::CLASSIFICATION_ENABLED,
@@ -263,6 +263,6 @@ fn status_menu_follows_classification_queue_and_preferences(cx: &mut gpui::TestA
         Pref::CLASSIFICATION_ENABLED_SINCE,
         Pref::CLASSIFICATION_KEY_REJECTED,
     ] {
-        Mac::remove_preference(key);
+        Platform::remove_preference(key);
     }
 }

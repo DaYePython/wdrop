@@ -6,7 +6,7 @@ use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSPasteboard, NS
 use objc2_foundation::NSPoint;
 use std::time::Duration;
 use wdrop_domain::PreferenceKey as Pref;
-use wdrop_platform_macos::StatusItem;
+use wdrop_platform::StatusItem;
 
 type Handle = WindowHandle<ManagementWindow>;
 fn click(window: &NSWindow, x: f64, y: f64) {
@@ -53,7 +53,7 @@ async fn shot(window: &NSWindow, folder: &Option<PathBuf>, name: &str) {
         println!(
             "window key={} active={} occlusion={:?}",
             window.isKeyWindow(),
-            Mac::is_application_active(),
+            Platform::is_application_active(),
             window.occlusionState()
         );
         let path = folder.join(format!("{name}.png"));
@@ -76,7 +76,7 @@ pub fn run(
     if let Some(folder) = &folder {
         std::fs::create_dir_all(folder).unwrap();
     }
-    Mac::isolate_smoke_preferences();
+    Platform::isolate_smoke_preferences();
     Application::new().run(move |cx| {
         if !chinese {
             use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSApplication};
@@ -92,6 +92,7 @@ pub fn run(
             Zone::Clipboard,
             SheetCardSize::Medium,
             chinese,
+            true,
             cx,
         )
         .unwrap();
@@ -102,7 +103,7 @@ pub fn run(
                 s.status = Some(StatusItem::install(chinese, true, |_| {}).unwrap());
                 s.writable = true;
                 s.apply_preferences(Default::default(), cx);
-                Mac::window(window).unwrap()
+                Platform::window(window).unwrap()
             })
             .unwrap();
         cx.spawn(async move |cx| {
@@ -120,7 +121,7 @@ pub fn run(
             let window = handle
                 .update(cx, |_, window, _| {
                     window.resize(size(px(1120.), px(720.)));
-                    Mac::window(window).unwrap()
+                    Platform::window(window).unwrap()
                 })
                 .unwrap();
             ready(handle, cx, "Sheet ⌘, opens General", |m| {
@@ -140,7 +141,10 @@ pub fn run(
             handle
                 .update(cx, |m, _, cx| m.set_status_visible(true, cx))
                 .unwrap();
-            assert!(Mac::preference_bool("general.statusItemVisible", false));
+            assert!(Platform::preference_bool(
+                "general.statusItemVisible",
+                false
+            ));
             println!("PASS native status item visibility and persistence");
             click(&window, 62., 56.);
             ready(handle, cx, "click Manage and load grid", |m| {
@@ -310,7 +314,7 @@ pub fn run(
                     m.request_clear_history(None, &m.t("Clear all clipboard history?"), cx);
                 })
                 .unwrap();
-            assert!(!Mac::clipboard_preferences().records_clipboard);
+            assert!(!Platform::clipboard_preferences().records_clipboard);
             shot(&window, &folder, "Confirmation").await;
             key(&window, "\u{1b}", 53, false);
             ready(handle, cx, "Escape cancels history deletion", |m| {
@@ -380,7 +384,7 @@ pub fn run(
                     s.maintenance_task = None;
                 })
                 .unwrap();
-            Mac::clear_smoke_preferences();
+            Platform::clear_smoke_preferences();
             cleanup();
             println!("PASS native management window and all 10 settings routes");
             let _ = cx.update(|app| app.quit());
@@ -403,7 +407,7 @@ pub(crate) async fn visual(directory: &Path, cx: &mut AsyncApp, populate: impl F
     let window = handle
         .update(cx, |_, w, _| {
             w.resize(size(px(1120.), px(720.)));
-            Mac::window(w).unwrap()
+            Platform::window(w).unwrap()
         })
         .unwrap();
     // The Swift baseline captures the Library and settings before seeding collections.
@@ -524,7 +528,7 @@ pub(crate) async fn visual_onboarding(directory: &Path, cx: &mut AsyncApp) {
         .iter()
         .find(|w| w.isVisible() && w.frame().size.width == 440.)
         .expect("visible welcome window");
-    use wdrop_platform_macos::GuideOutcome::*;
+    use wdrop_platform::GuideOutcome::*;
     for (outcome, name) in [
         (Cancelled, "Onboarding"),
         (Granted, "OnboardingDisk"),

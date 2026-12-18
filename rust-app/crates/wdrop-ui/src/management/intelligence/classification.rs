@@ -31,7 +31,7 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     if on {
         let status = if !configured {
             form.t("Not set up: add an API key")
-        } else if Mac::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) {
+        } else if Platform::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) {
             form.t("API key is invalid")
         } else {
             form.t(queue::status(form.cx))
@@ -50,7 +50,7 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     ));
     let mut scope = Vec::new();
     for (index, (title, key, since)) in db::ZONES.into_iter().enumerate() {
-        let included = Mac::preference_bool(key, index != 0);
+        let included = Platform::preference_bool(key, index != 0);
         let note = (index == 0).then(|| form.t("Copied snippets often lack context, so Clipboard is off by default. Items you pin to the library follow the Library setting."));
         scope.push(form.row(
             title,
@@ -59,8 +59,8 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
                 if included {
                     disable(m, key, Some(&title.to_ascii_lowercase()), cx);
                 } else {
-                    Mac::set_preference_double(since, now());
-                    Mac::set_preference_bool(key, true);
+                    Platform::set_preference_double(since, now());
+                    Platform::set_preference_bool(key, true);
                     invalidate(m);
                 }
             }),
@@ -93,7 +93,7 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
                 format!("{percent}%"),
                 chosen,
                 move |m, _| {
-                    Mac::set_preference_double(Pref::CLASSIFICATION_THRESHOLD, value);
+                    Platform::set_preference_double(Pref::CLASSIFICATION_THRESHOLD, value);
                     m.intelligence.changed();
                     queue::invalidate();
                 },
@@ -108,7 +108,10 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
                 length.to_string(),
                 chosen,
                 move |m, _| {
-                    Mac::set_preference_integer(Pref::CLASSIFICATION_EXCERPT_LENGTH, length as i64);
+                    Platform::set_preference_integer(
+                        Pref::CLASSIFICATION_EXCERPT_LENGTH,
+                        length as i64,
+                    );
                     m.intelligence.changed();
                     queue::invalidate();
                 },
@@ -224,7 +227,7 @@ fn cancel(form: &Form) -> Stateful<Div> {
             m.intelligence.prompt,
             Some(Prompt::Plan(Plan { redo: false, .. }))
         ) {
-            Mac::set_preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, true);
+            Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, true);
         }
         m.intelligence.prompt = None;
     })
@@ -245,7 +248,7 @@ fn toggle(m: &mut ManagementWindow, cx: &mut Cx) {
         disable(m, Pref::CLASSIFICATION_ENABLED, None, cx);
     } else if !m.intelligence.models[0].configured() {
         models(m, cx);
-    } else if !Mac::preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, false) {
+    } else if !Platform::preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, false) {
         m.intelligence.prompt = Some(Prompt::Enable);
     } else {
         enable(m, cx);
@@ -257,17 +260,17 @@ fn now() -> f64 {
 }
 
 fn enable(m: &mut ManagementWindow, cx: &mut Cx) {
-    Mac::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
-    Mac::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, now());
-    Mac::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
+    Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
+    Platform::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, now());
+    Platform::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
     invalidate(m);
-    if !Mac::preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, false) {
+    if !Platform::preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, false) {
         prepare(m, false, true, cx);
     }
 }
 
 fn invalidate(m: &mut ManagementWindow) {
-    Mac::set_preference_integer(
+    Platform::set_preference_integer(
         Pref::CLASSIFICATION_REQUEST_EPOCH,
         db::epoch().wrapping_add(1),
     );
@@ -276,7 +279,7 @@ fn invalidate(m: &mut ManagementWindow) {
 }
 
 fn disable(m: &mut ManagementWindow, key: &str, zone: Option<&str>, _cx: &mut Cx) {
-    Mac::set_preference_bool(key, false);
+    Platform::set_preference_bool(key, false);
     invalidate(m);
     if db::open(&m.database, true)
         .and_then(|db| db::cancel(&db, zone))
@@ -307,7 +310,7 @@ fn prepare(m: &mut ManagementWindow, redo: bool, first: bool, cx: &mut Cx) {
             m.intelligence.preparing = false;
             match result {
                 Ok(plan) if first && plan.ids.is_empty() => {
-                    Mac::set_preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, true)
+                    Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, true)
                 }
                 Ok(plan) if plan.scope.current() => {
                     m.intelligence.prompt = Some(Prompt::Plan(plan))
@@ -325,7 +328,7 @@ fn enqueue(m: &mut ManagementWindow, cx: &mut Cx) {
         return;
     };
     if !plan.redo {
-        Mac::set_preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, true);
+        Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, true);
     }
     let revision = m.intelligence.revision;
     let path = m.database.clone();

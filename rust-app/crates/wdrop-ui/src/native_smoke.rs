@@ -15,7 +15,7 @@ use objc2_foundation::{NSArray, NSData, NSNotFound, NSObjectProtocol};
 use objc2_foundation::{NSDictionary, NSPoint, NSString};
 use std::time::Duration;
 use wdrop_persistence::{DatabaseReader, Representation};
-use wdrop_platform_macos::{ClipboardMonitor, PasteOutcome, PasteRequest, StatusItem};
+use wdrop_platform::{ClipboardMonitor, PasteOutcome, PasteRequest, StatusItem};
 
 pub use crate::management::smoke::run as run_management;
 mod interactions;
@@ -799,7 +799,7 @@ async fn test_card_menu(
                 "SensitiveMenu.png"
             })
         });
-        let measured = Mac::select_next_menu_item(title, move |window| {
+        let measured = Platform::select_next_menu_item(title, move |window| {
             if let Some(path) = &screenshot {
                 // AppKit can keep the tracking window out of the Quartz window list.
                 let view = window.contentView().unwrap();
@@ -927,7 +927,7 @@ fn run_checks(
     check_focus: bool,
     cleanup: impl FnOnce() + 'static,
 ) {
-    Mac::isolate_smoke_preferences();
+    Platform::isolate_smoke_preferences();
     Application::new().run(move |cx: &mut App| {
         TextInput::bind_keys(cx);
         let prior = frontmost();
@@ -935,7 +935,8 @@ fn run_checks(
             paths.clone(),
             Zone::Clipboard,
             SheetCardSize::Medium,
-            Mac::prefers_simplified_chinese(),
+            Platform::prefers_simplified_chinese(),
+            true,
             cx,
         )
         .unwrap();
@@ -943,7 +944,7 @@ fn run_checks(
             .update(cx, |sheet, window, _| {
                 sheet.pasteboard = Some(NSPasteboard::pasteboardWithUniqueName());
                 sheet.status = Some(StatusItem::install(sheet.chinese, true, |_| {}).unwrap());
-                Mac::window(window).unwrap()
+                Platform::window(window).unwrap()
             })
             .unwrap();
         cx.spawn(async move |cx| {
@@ -1013,7 +1014,7 @@ fn run_checks(
                     sheet.status = None;
                 })
                 .unwrap();
-            Mac::clear_smoke_preferences();
+            Platform::clear_smoke_preferences();
             cleanup();
             let _ = cx.update(|cx| cx.quit());
         })
@@ -1023,10 +1024,10 @@ fn run_checks(
 
 /// Run the recorder without requiring focus or keyboard access to any other app.
 pub fn run_clipboard_restart(paths: AppPaths, fail_write: bool) {
-    Mac::isolate_smoke_preferences();
+    Platform::isolate_smoke_preferences();
     Application::new().run(move |cx: &mut App| {
         TextInput::bind_keys(cx);
-        let handle = open_sheet(paths.clone(), Zone::Clipboard, SheetCardSize::Medium, false, cx).unwrap();
+        let handle = open_sheet(paths.clone(), Zone::Clipboard, SheetCardSize::Medium, false, true, cx).unwrap();
         let board = NSPasteboard::pasteboardWithUniqueName();
         let monitor = ClipboardMonitor::on_pasteboard(board.clone()).unwrap();
         handle.update(cx, |sheet, _, cx| {

@@ -2,6 +2,7 @@
 mod moves;
 mod references;
 mod restore;
+pub(crate) use crate::filesystem::{open_lock, rename_exclusive, require_volume, sync_directory};
 use crate::{AppPaths, DatabaseWriter, PersistenceError, content};
 use rusqlite::Connection;
 use std::{
@@ -70,14 +71,7 @@ pub struct FileOperationGuard {
 
 impl FileOperationGuard {
     pub fn acquire(root: &Path) -> io::Result<Self> {
-        let mut options = File::options();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        let file = options.open(root.join(".file-operations.lock"))?;
+        let file = open_lock(&root.join(".file-operations.lock"))?;
         file.lock_shared()?;
         Ok(Self {
             _file: Arc::new(file),
@@ -97,18 +91,6 @@ impl DatabaseWriter {
         require_volume(&self.root)?;
         Ok(FileOperationGuard::acquire(&self.root)?)
     }
-}
-
-pub(crate) fn require_volume(path: &Path) -> Result<(), PersistenceError> {
-    if let Ok(relative) = path.strip_prefix("/Volumes")
-        && let Some(Component::Normal(name)) = relative.components().next()
-    {
-        let volume = Path::new("/Volumes").join(name);
-        if !volume.try_exists()? {
-            return Err(PersistenceError::VolumeUnavailable(volume));
-        }
-    }
-    Ok(())
 }
 
 /// Inspect the directory entry itself. A dangling symlink still occupies a name.
@@ -138,6 +120,14 @@ pub(crate) fn ensure_directory(path: &Path) -> io::Result<()> {
     }
 }
 
+pub(crate) fn directory_lock_path(directory: &Path) -> PathBuf {
+    let name = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("directory");
+    directory.with_file_name(format!(".{name}.lock"))
+}
+
 pub(crate) fn prepare_store(
     root: &Path,
     database: &Path,
@@ -150,7 +140,7 @@ pub(crate) fn prepare_store(
     require_volume(root)?;
     fs::create_dir_all(root)?;
     let operation = FileOperationGuard::acquire(root)?;
-    let lock = File::open(root)?;
+    let lock = open_lock(&root.join(".store.lock"))?;
     lock.lock_shared()?;
     let paths = AppPaths {
         root: root.to_owned(),
@@ -223,41 +213,6 @@ fn move_available(source: &Path, path: &Path) -> io::Result<PathBuf> {
     unreachable!()
 }
 
-/// Finder or another process can claim the name between an existence check and rename.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let from = CString::new(source.as_os_str().as_bytes())?;
-    let to = CString::new(destination.as_os_str().as_bytes())?;
-    // SAFETY: both C strings are NUL terminated and live throughout this call.
-    let result = unsafe {
-        #[cfg(target_os = "macos")]
-        {
-            libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL)
-        }
-        #[cfg(target_os = "linux")]
-        {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                from.as_ptr(),
-                libc::AT_FDCWD,
-                to.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        }
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn rename_exclusive(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 /// Summary of completed recovery work. Retrying an already recovered store returns zeroes.
 #[derive(Default, Debug, Eq, PartialEq)]
 pub struct FileMoveRecovery {
@@ -312,7 +267,7 @@ impl DatabaseWriter {
         if !directory(staging)? {
             return Ok(());
         }
-        let lock = File::open(staging)?;
+        let lock = open_lock(&self.root.join(".staging.lock"))?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => return Ok(()),

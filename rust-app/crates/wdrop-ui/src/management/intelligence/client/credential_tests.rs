@@ -75,7 +75,7 @@ fn connection_tests_use_only_the_replacement_key_and_redact_request_diagnostics(
     }
 }
 
-#[cfg(feature = "native-smoke")]
+#[cfg(all(feature = "native-smoke", target_os = "macos"))]
 #[test]
 fn content_requests_require_current_consent_at_dispatch() {
     use std::sync::{
@@ -85,7 +85,7 @@ fn content_requests_require_current_consent_at_dispatch() {
     if !in_fixture_process() {
         return;
     }
-    Mac::isolate_smoke_preferences();
+    Platform::isolate_smoke_preferences();
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("wdrop.sqlite");
     for provider in [Provider::Decisions, Provider::Anthropic] {
@@ -119,17 +119,17 @@ fn content_requests_require_current_consent_at_dispatch() {
                     .map(|_| ())
             }
         };
-        Mac::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
-        Mac::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, false);
-        Mac::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 0.);
+        Platform::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
+        Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, false);
+        Platform::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 0.);
         assert_eq!(send(), Err(Failure::Cancelled));
-        Mac::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
+        Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, true);
         assert_eq!(send(), Err(Failure::Cancelled));
-        Mac::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 1.);
+        Platform::set_preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 1.);
         send().unwrap();
-        Mac::set_preference_bool(Pref::CLASSIFICATION_ENABLED, false);
+        Platform::set_preference_bool(Pref::CLASSIFICATION_ENABLED, false);
         assert_eq!(send(), Err(Failure::Cancelled));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
-    Mac::clear_smoke_preferences();
+    Platform::clear_smoke_preferences();
 }

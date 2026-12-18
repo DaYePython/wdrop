@@ -13,7 +13,7 @@ pub(super) enum CardUndo {
 use chrono::Utc;
 use std::time::Duration;
 use wdrop_persistence::{ClipboardExport, DatabaseWriter};
-use wdrop_platform_macos::{PasteOutcome, PasteRequest};
+use wdrop_platform::{PasteOutcome, PasteRequest};
 
 impl SheetWindow {
     pub(super) fn show_notice(&mut self, message: &'static str, cx: &mut Context<Self>) {
@@ -95,7 +95,7 @@ impl SheetWindow {
         let path = self.database.clone();
         let outbox = self.outbox();
         let pending = PasteRequest::prepare(self.pasteboard.clone());
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         let pending = pending.with_fixture(self.paste_fixture.clone());
         let read = cx.background_spawn(async move {
             let mut export = loading::reader(&path)?.clipboard_export(&items, plain, &outbox)?;
@@ -144,7 +144,7 @@ impl SheetWindow {
                 if sheet.writable {
                     let path = sheet.database.clone();
                     let moves =
-                        paste && Mac::clipboard_preferences().clipboard_moves_pasted_to_front;
+                        paste && Platform::clipboard_preferences().clipboard_moves_pasted_to_front;
                     cx.background_spawn(async move {
                         if let Err(error) = DatabaseWriter::open(&path)
                             .and_then(|db| db.mark_used(&included, moves, now))
@@ -171,7 +171,7 @@ impl SheetWindow {
                         let result = request.finish_sheet(title, message, paste, cancel).await;
                         let _ = weak.update(cx, |sheet, cx| {
                             if !sheet.shown && result == PasteOutcome::CopyOnly {
-                                sheet.show_notice("Copied. Press ⌘V to paste.", cx);
+                                sheet.show_notice(crate::platform::paste_hint(sheet.chinese), cx);
                             }
                         });
                     }));
@@ -222,7 +222,7 @@ impl SheetWindow {
     ) {
         use std::collections::HashSet;
         use wdrop_domain::{PreferenceKey, StorageMode};
-        use wdrop_platform_macos::SheetDialog;
+        use wdrop_platform::SheetDialog;
         if !self.shown || self.loading || !self.writable || self.mutation_busy {
             return;
         }
@@ -258,13 +258,17 @@ impl SheetWindow {
             _ => "Changes saved",
         };
         let permanent = action == ManagementAction::DeletePermanently;
+        if permanent && !CAPABILITIES.native_dialogs.available() {
+            self.show_notice("Unavailable", cx);
+            return;
+        }
         let convert = matches!(
             action,
             ManagementAction::Pin
                 | ManagementAction::AddToCollection(_)
                 | ManagementAction::AddToNewCollection(_)
         ) && items.iter().any(|i| i.storage == StorageMode::Reference)
-            && Mac::preference_bool(PreferenceKey::PIN_CONVERTS_REFERENCES, true);
+            && Platform::preference_bool(PreferenceKey::PIN_CONVERTS_REFERENCES, true);
         let apply = move |ids: Vec<_>, copies: HashSet<_>| {
             move |db: &DatabaseWriter| {
                 let receipt = db.mutate_library_with_copies(&ids, action, &copies)?;
@@ -286,16 +290,20 @@ impl SheetWindow {
                 let title=if one { t("Delete permanently?").to_string() }else { t("Delete %lld items permanently?").replace("%lld",&ids.len().to_string()) };
                 if !SheetDialog::confirm(&title,t(if one {"This item will be removed from wdrop. You can't undo this."}else{"These items will be removed from wdrop. You can't undo this."}),t("Delete"),t("Cancel")).await {ids.clear();}
             } else {
-                let threshold=Mac::preference_integer(PreferenceKey::LARGE_FILE_THRESHOLD_MB,1024).saturating_mul(1_048_576);
+                let threshold=Platform::preference_integer(PreferenceKey::LARGE_FILE_THRESHOLD_MB,1024).saturating_mul(1_048_576);
                 let selected=ids.clone();
                 let prompts=cx.background_spawn(async move {DatabaseWriter::open(&database)?.pin_confirmation_sizes(&selected,threshold)}).await;
                 if let Ok(prompts)=prompts {
                     copies.extend(items.iter().filter(|i|i.storage==StorageMode::Reference).map(|i|i.row_id));
                     for (row,bytes) in prompts {
+                        if !CAPABILITIES.native_dialogs.available() {
+                            copies.remove(&row);
+                            continue;
+                        }
                         let size=cards::file_size(bytes,chinese);
                         let name=items.iter().find(|i|i.row_id==row && !i.is_sensitive).map_or(t("Sensitive content"),|i|&i.title);
                         let title=t("“%@” is %@").replace("%1$@",name).replace("%2$@",&size).replacen("%@",name,1).replace("%@",&size);
-                        match Mac::confirm_file_copy(title,t("Copy it into the library? Keeping a reference uses no space, but the item won't open if the original is deleted or its disk is disconnected.").to_owned(),t("Copy (%@)").replace("%@",&size),t("Keep Reference").to_owned(),t("Cancel").to_owned()).await {
+                        match Platform::confirm_file_copy(title,t("Copy it into the library? Keeping a reference uses no space, but the item won't open if the original is deleted or its disk is disconnected.").to_owned(),t("Copy (%@)").replace("%@",&size),t("Keep Reference").to_owned(),t("Cancel").to_owned()).await {
                             Some(true)=>{},Some(false)=>{copies.remove(&row);},None=>ids.retain(|(id,_)|*id!=row),
                         }
                     }
@@ -311,6 +319,10 @@ impl SheetWindow {
     }
 
     pub(super) fn new_collection(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !CAPABILITIES.native_dialogs.available() {
+            self.show_notice("Unavailable", cx);
+            return;
+        }
         if self.dialog_task.is_some() || self.mutation_busy || !self.writable {
             return;
         }
@@ -318,7 +330,7 @@ impl SheetWindow {
         let chinese = self.chinese;
         self.dialog_task = Some(cx.spawn_in(window, async move |weak, cx| {
             let t = |key| localized(key, chinese, false);
-            let reply = wdrop_platform_macos::SheetDialog::edit(
+            let reply = wdrop_platform::SheetDialog::edit(
                 t("New Collection"),
                 t("Create"),
                 t("Cancel"),

@@ -4,44 +4,44 @@
 //! made during a pause are ignored. Prepare a paste before loading the selection,
 //! write the formats, then finish after the Sheet gives up keyboard focus.
 
-#[cfg(target_os = "macos")]
+#![cfg(target_os = "macos")]
+
 mod clipboard;
-#[cfg(target_os = "macos")]
 mod drag;
-#[cfg(target_os = "macos")]
-pub use drag::{CardDrag, DragResult};
-#[cfg(target_os = "macos")]
-mod paste;
-#[cfg(target_os = "macos")]
-mod status;
-#[cfg(target_os = "macos")]
-pub use clipboard::{
-    ClipboardError, ClipboardMonitor, ClipboardSnapshot, write_clipboard, write_to_pasteboard,
-};
-#[cfg(all(target_os = "macos", feature = "native-smoke"))]
-pub use paste::PasteFixture;
-#[cfg(target_os = "macos")]
-pub use paste::{PasteOutcome, PasteRequest, SheetDialog};
-#[cfg(target_os = "macos")]
-pub use status::{PromiseDelivery, ShortcutRuntime, StatusAction, StatusItem, StatusItemDropHost};
-
-#[cfg(target_os = "macos")]
+mod integration;
 mod macos;
-#[cfg(target_os = "macos")]
 mod management;
-#[cfg(target_os = "macos")]
-pub use management::{GuideOutcome, GuidedPermission, LoginItemStatus, SymbolWeight};
-#[cfg(target_os = "macos")]
 mod menu;
-#[cfg(target_os = "macos")]
-pub use menu::MenuEntry;
-
-#[cfg(target_os = "macos")]
+mod paste;
 mod preferences;
+mod status;
+pub use integration::{PromptFocus, confirm_cut, copy_item, large_file_choice};
 
-#[cfg(target_os = "macos")]
+pub use clipboard::{ClipboardMonitor, write_clipboard, write_to_pasteboard};
+pub use drag::CardDrag;
 pub use macos::{PlatformCapabilities, WindowPlacement};
+pub use management::GuidedPermission;
+#[cfg(feature = "native-smoke")]
+pub use paste::PasteFixture;
+pub use paste::{PasteRequest, SheetDialog};
+pub use status::{ShortcutRuntime, StatusItem, StatusItemDropHost};
+pub use wdrop_platform_api::*;
 
-#[cfg(not(target_os = "macos"))]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PlatformCapabilities;
+pub type Pasteboard = objc2::rc::Retained<objc2_app_kit::NSPasteboard>;
+
+pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
+    use wdrop_platform_api::CapabilitySupport::*;
+    wdrop_platform_api::Capabilities {
+        tray: Native,
+        global_shortcuts: Native,
+        login_item: Native,
+        clipboard: Native,
+        automatic_paste: Native,
+        quick_preview: Native,
+        drag_drop: Native,
+        permission_guide: Native,
+        updates: Native,
+        agent_access: Native,
+        native_dialogs: Native,
+    }
+};

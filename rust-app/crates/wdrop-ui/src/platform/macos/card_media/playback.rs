@@ -211,7 +211,7 @@ impl RenderOnce for PreviewImage {
                 cx,
                 |window, cx: &mut Context<Player>| {
                     #[cfg(not(test))]
-                    let native = crate::Mac::window(window).ok();
+                    let native = crate::Platform::window(window).ok();
                     #[cfg(test)]
                     let native = {
                         let _ = window;

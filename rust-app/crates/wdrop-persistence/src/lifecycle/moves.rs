@@ -79,7 +79,7 @@ impl Journal {
         temporary
             .persist_noclobber(&marker)
             .map_err(|error| error.error)?;
-        fs::File::open(&pending)?.sync_all()?;
+        crate::lifecycle::sync_directory(&pending)?;
         Ok(Self { marker, originals })
     }
 

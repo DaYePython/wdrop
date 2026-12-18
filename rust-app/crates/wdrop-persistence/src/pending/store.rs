@@ -1,18 +1,17 @@
 use super::swift::CapturedContent;
 use super::{
-    AppPaths, ClipboardCutoffs, DateTime, PathBuf, PendingClipboardCapture, PersistenceError,
+    AppPaths, ClipboardCutoffs, DateTime, PendingClipboardCapture, PersistenceError,
     Representation, Utc, Uuid,
+};
+use crate::filesystem::pending::{
+    create_private_dir, decode_file_path, encode_file_path, file_path_encoding, open_private_file,
+    temporary_directory, valid_file_paths, write_file,
 };
 use crate::{content, files::CapturedFile};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::Write,
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    },
-    path::Path,
+    fs::{self, File},
+    path::{Path, PathBuf},
 };
 
 /// The open directory descriptor owns the lock. All mutations and scans use this guard.
@@ -45,6 +44,8 @@ pub(super) struct Manifest {
     pub(super) sensitive: Option<bool>,
     pub(super) formats: Vec<Format>,
     pub(super) file_paths: Vec<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) file_path_encoding: Option<String>,
     #[serde(default)]
     pub(super) files: Vec<CapturedFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,18 +71,11 @@ impl PendingClipboardStore {
             root: root.to_owned(),
         }
         .clipboard_pending();
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&directory)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-            .open(&directory)?;
+        create_private_dir(&directory)?;
+        // Keep the lock outside the pending directory. Tests and recovery may
+        // replace or remove that directory while the store is still alive.
+        let lock = open_private_file(&root.join(".clipboard-pending.lock"))?;
         lock.lock()?;
-        if lock.metadata()?.permissions().mode() & 0o777 != 0o700 {
-            lock.set_permissions(fs::Permissions::from_mode(0o700))?;
-        }
         Ok(Self { directory, lock })
     }
 
@@ -106,11 +100,7 @@ impl PendingClipboardStore {
             }
             return Ok(record);
         }
-        let temp = tempfile::Builder::new()
-            .prefix(".")
-            .suffix(".writing")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(&self.directory)?;
+        let temp = temporary_directory(&self.directory)?;
         let mut formats = Vec::with_capacity(capture.formats.len());
         for (index, format) in capture.formats.iter().enumerate() {
             write_file(&temp.path().join(format!("{index}.data")), &format.data)?;
@@ -143,8 +133,9 @@ impl PendingClipboardStore {
             file_paths: capture
                 .file_paths
                 .iter()
-                .map(|path| path.as_os_str().as_bytes().to_vec())
+                .map(|path| encode_file_path(path))
                 .collect(),
+            file_path_encoding: Some(file_path_encoding().to_owned()),
             source_app: capture.source_app.clone(),
             source_app_name: capture.source_app_name.clone(),
         };
@@ -152,7 +143,7 @@ impl PendingClipboardStore {
             &temp.path().join("manifest.json"),
             &serde_json::to_vec(&manifest)?,
         )?;
-        File::open(temp.path())?.sync_all()?;
+        crate::lifecycle::sync_directory(temp.path())?;
         fs::rename(temp.path(), &path)?;
         self.lock.sync_all()?;
         Ok(Record {
@@ -256,6 +247,7 @@ impl Manifest {
         };
         if manifest.version != 1
             || (!manifest.files.is_empty() && manifest.files.len() != manifest.file_paths.len())
+            || !valid_file_paths(&manifest.file_paths, manifest.file_path_encoding.as_deref())
             || manifest
                 .formats
                 .iter()
@@ -292,7 +284,7 @@ impl Manifest {
             file_paths: self
                 .file_paths
                 .iter()
-                .map(|bytes| PathBuf::from(std::ffi::OsString::from_vec(bytes.clone())))
+                .map(|bytes| decode_file_path(bytes, self.file_path_encoding.as_deref()))
                 .collect(),
             source_app: self.source_app.clone(),
             source_app_name: self.source_app_name.clone(),
@@ -300,17 +292,6 @@ impl Manifest {
         capture.validate()?;
         Ok(capture)
     }
-}
-
-fn write_file(path: &Path, data: &[u8]) -> Result<(), PersistenceError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    Ok(())
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>, PersistenceError> {
@@ -322,7 +303,8 @@ fn read_file(path: &Path) -> Result<Vec<u8>, PersistenceError> {
 
 fn is_partial(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
-        name.as_bytes().starts_with(b".") && name.as_bytes().ends_with(b".writing")
+        let name = name.to_string_lossy();
+        name.starts_with('.') && name.ends_with(".writing")
     })
 }
 

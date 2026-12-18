@@ -1,5 +1,4 @@
 mod drop_mode;
-pub use drop_mode::PromiseDelivery;
 mod shortcuts;
 
 use std::{
@@ -26,20 +25,7 @@ use crate::PlatformCapabilities;
 
 const STATUS_ITEM_VISIBLE: &str = "general.statusItemVisible";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatusAction {
-    ToggleSheet,
-    OpenSheet,
-    OpenShelf,
-    OpenLibrary,
-    OpenManagement,
-    OpenSettings,
-    Pause(Option<Duration>),
-    Resume,
-    RetrySaving,
-    DisableAgentAccess,
-    Quit,
-}
+pub use wdrop_platform_api::StatusAction;
 
 #[derive(Clone, Copy)]
 struct UpdateHandler {
