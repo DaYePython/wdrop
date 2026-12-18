@@ -157,13 +157,15 @@ impl Form<'_, '_> {
         if !self.m.writable || !active {
             return control.opacity(0.45).cursor_default();
         }
-        control.on_click(self.cx.listener(move |m, _, _, cx| {
-            if m.writable {
-                m.intelligence.error = None;
-                click(m, cx);
-                cx.notify();
-            }
-        }))
+        crate::management_settings::controls::focusable(control, self.dark).on_click(
+            self.cx.listener(move |m, _, _, cx| {
+                if m.writable {
+                    m.intelligence.error = None;
+                    click(m, cx);
+                    cx.notify();
+                }
+            }),
+        )
     }
 
     fn choice(

@@ -193,6 +193,40 @@ fn button_frame(id: impl Into<ElementId>, dark: bool) -> Stateful<Div> {
         .text_color(primary_text_color(dark))
 }
 
+pub(crate) type BoundsTracker = std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>;
+
+pub(crate) fn focusable(control: Stateful<Div>, dark: bool) -> Stateful<Div> {
+    control
+        .tab_index(0)
+        .focus(move |el| el.border_1().border_color(accent(dark)))
+}
+
+pub(crate) fn track_bounds(control: Stateful<Div>) -> (Stateful<Div>, BoundsTracker) {
+    let cell: BoundsTracker = Default::default();
+    let recorded = cell.clone();
+    let control = control.relative().child(
+        gpui::canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, _, _| recorded.set(Some(bounds)),
+        )
+        .absolute()
+        .inset_0(),
+    );
+    (control, cell)
+}
+
+pub(crate) fn picker_origin(
+    tracked: &BoundsTracker,
+    event: &gpui::ClickEvent,
+    selected: Option<usize>,
+) -> gpui::Point<gpui::Pixels> {
+    match tracked.get() {
+        Some(bounds) if selected.is_some() => gpui::point(bounds.left() - px(10.), bounds.top()),
+        Some(bounds) => gpui::point(bounds.left(), bounds.bottom() + px(2.)),
+        None => event.position(),
+    }
+}
+
 pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     let id = id.into();
     div()

@@ -7,13 +7,33 @@ fn launch_options(
     args: impl IntoIterator<Item = OsString>,
     default_root: Option<OsString>,
 ) -> LaunchOptions {
+    launch_options_for(args, default_root, cfg!(target_os = "macos"))
+}
+
+fn launch_options_for(
+    args: impl IntoIterator<Item = OsString>,
+    default_root: Option<OsString>,
+    macos: bool,
+) -> LaunchOptions {
     let mut options = LaunchOptions::default();
     let mut positional = false;
-    for argument in args {
-        if !positional && argument == "--" {
+    let mut iter = args.into_iter().peekable();
+    while let Some(argument) = iter.next() {
+        let bytes = argument.as_encoded_bytes();
+        if !positional && bytes == b"--" {
             positional = true;
-        } else if !positional && argument == "--autostart" {
+        } else if !positional && bytes == b"--autostart" {
             options.autostart = true;
+        } else if !positional && bytes.starts_with(b"--") {
+            continue;
+        } else if !positional && macos && bytes.starts_with(b"-") && bytes.len() > 1 {
+            if !bytes.starts_with(b"-psn_")
+                && iter
+                    .peek()
+                    .is_some_and(|next| !next.as_encoded_bytes().starts_with(b"--"))
+            {
+                iter.next();
+            }
         } else if options.data_directory.is_none() {
             options.data_directory = Some(PathBuf::from(argument));
         }
@@ -55,5 +75,37 @@ mod tests {
         let options = launch_options(["--".into(), "--autostart".into()], None);
         assert_eq!(options.data_directory, Some("--autostart".into()));
         assert!(!options.autostart);
+    }
+
+    #[test]
+    fn macos_system_and_user_defaults_flags_do_not_shadow_the_store() {
+        let options = launch_options_for(
+            ["-psn_0_42", "-AppleLanguages", "(zh-Hans)"].map(OsString::from),
+            Some("env-store".into()),
+            true,
+        );
+        assert!(!options.autostart);
+        assert_eq!(options.data_directory, Some("env-store".into()));
+
+        let options = launch_options_for(
+            [
+                "-sheet.cardSize",
+                "small",
+                "--autostart",
+                "/tmp/copied-store",
+            ]
+            .map(OsString::from),
+            Some("env-store".into()),
+            true,
+        );
+        assert!(options.autostart);
+        assert_eq!(options.data_directory, Some("/tmp/copied-store".into()));
+
+        let options = launch_options_for(
+            ["--unknown-flag", "--", "-literal-dir"].map(OsString::from),
+            None,
+            true,
+        );
+        assert_eq!(options.data_directory, Some("-literal-dir".into()));
     }
 }

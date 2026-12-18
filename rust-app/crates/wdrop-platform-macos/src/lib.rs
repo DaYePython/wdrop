@@ -21,6 +21,7 @@ pub use clipboard::{ClipboardMonitor, write_clipboard, write_to_pasteboard};
 pub use drag::CardDrag;
 pub use macos::{PlatformCapabilities, WindowPlacement};
 pub use management::GuidedPermission;
+pub use menu::MenuAnchor;
 #[cfg(feature = "native-smoke")]
 pub use paste::PasteFixture;
 pub use paste::{PasteRequest, SheetDialog};

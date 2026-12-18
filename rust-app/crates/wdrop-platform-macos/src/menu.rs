@@ -8,6 +8,7 @@ use objc2_foundation::{NSObject, NSPoint, NSString, ns_string};
 use std::cell::Cell;
 
 pub use wdrop_platform_api::MenuEntry;
+pub type MenuAnchor = NSPoint;
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -70,7 +71,15 @@ fn build<T>(
 
 impl PlatformCapabilities {
     pub async fn popup<T: Send + 'static>(entries: Vec<MenuEntry<T>>) -> Option<T> {
-        Self::show_menu(entries, None).await
+        Self::show_menu(entries, None, None).await
+    }
+
+    pub async fn popup_picker<T: Send + 'static>(
+        entries: Vec<MenuEntry<T>>,
+        selected: Option<usize>,
+        anchor: Option<MenuAnchor>,
+    ) -> Option<T> {
+        Self::show_menu_at(entries, anchor, selected, false).await
     }
 
     /// Convert GPUI's top-left view coordinates to AppKit screen points before menu tracking starts.
@@ -101,12 +110,22 @@ impl PlatformCapabilities {
         entries: Vec<MenuEntry<T>>,
         anchor: NSPoint,
     ) -> Option<T> {
-        Self::show_menu(entries, Some(anchor)).await
+        Self::show_menu(entries, Some(anchor), None).await
     }
 
     async fn show_menu<T: Send + 'static>(
         entries: Vec<MenuEntry<T>>,
         bottom_left: Option<NSPoint>,
+        selected: Option<usize>,
+    ) -> Option<T> {
+        Self::show_menu_at(entries, bottom_left, selected, true).await
+    }
+
+    async fn show_menu_at<T: Send + 'static>(
+        entries: Vec<MenuEntry<T>>,
+        anchor: Option<NSPoint>,
+        selected: Option<usize>,
+        above: bool,
     ) -> Option<T> {
         panel(move |mtm: MainThreadMarker| {
             let target = Selection::alloc(mtm).set_ivars(Cell::new(None));
@@ -118,11 +137,18 @@ impl PlatformCapabilities {
             smoke::drive_if_requested(&menu);
             // AppKit positions the first row below a five-point top inset.
             const TOP_INSET: f64 = 5.;
-            let top_left = match bottom_left {
-                Some(anchor) => NSPoint::new(anchor.x, anchor.y + menu.size().height - TOP_INSET),
-                None => NSEvent::mouseLocation(),
+            let positioned = selected
+                .filter(|&index| (index as isize) < menu.numberOfItems())
+                .and_then(|index| menu.itemAtIndex(index as isize));
+            let (item, top_left) = match anchor {
+                Some(anchor) if above => (
+                    None,
+                    NSPoint::new(anchor.x, anchor.y + menu.size().height - TOP_INSET),
+                ),
+                Some(anchor) => (positioned.as_deref(), anchor),
+                None => (None, NSEvent::mouseLocation()),
             };
-            menu.popUpMenuPositioningItem_atLocation_inView(None, top_left, None);
+            menu.popUpMenuPositioningItem_atLocation_inView(item, top_left, None);
             target.ivars().get().map(|index| values.swap_remove(index))
         })
         .await

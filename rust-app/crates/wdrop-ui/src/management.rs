@@ -21,10 +21,9 @@ mod intelligence;
 mod navigation;
 mod onboarding;
 mod preview;
-pub(super) use preview::{
-    PreviewData, close_preview_window, present_preview_window, preview_window_active,
-    preview_window_open,
-};
+#[cfg(not(target_os = "macos"))]
+pub(super) use preview::{PreviewData, close_preview_window, present_preview_window};
+pub(super) use preview::{preview_window_active, preview_window_open};
 mod settings;
 #[cfg(all(feature = "native-smoke", target_os = "macos"))]
 pub(super) mod smoke;
@@ -761,6 +760,27 @@ impl Render for ManagementWindow {
                 root.child(self.confirmation_overlay(dark, cx))
             })
     }
+}
+
+pub(crate) fn focus_open_window(app: &mut App) -> bool {
+    if onboarding::focus_if_open(app) {
+        return true;
+    }
+    let Some(handle) = app
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<ManagementWindow>())
+    else {
+        return false;
+    };
+    let _ = handle.update(app, |manager, window, cx| {
+        manager.refresh(cx);
+        #[cfg(not(test))]
+        Platform::present_manager(window);
+        #[cfg(test)]
+        window.activate_window();
+    });
+    true
 }
 
 pub(super) fn open_or_focus(

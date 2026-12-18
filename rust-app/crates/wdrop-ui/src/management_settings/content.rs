@@ -1,5 +1,5 @@
 use super::*;
-use chrono::{DateTime, FixedOffset, Local, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, Local, TimeDelta, TimeZone, Utc};
 
 impl Form<'_, '_> {
     pub(super) fn clipboard(&self) -> Vec<AnyElement> {
@@ -92,16 +92,29 @@ impl Form<'_, '_> {
             .storage_usage()
             .and_then(|usage| usage.areas.iter().find(|(area, _, _)| area == "clipboard"))
             .map(|(_, _, bytes)| self.t("Uses %@.").replace("%@", &self.bytes(*bytes)));
-        let clear = self.action(
-            menu_button("clear-history", self.t("Clear History"), self.dark),
+        let (clear_button, bounds) = controls::track_bounds(menu_button(
+            "clear-history",
+            self.t("Clear History"),
+            self.dark,
+        ));
+        let clear = self.action_at(
+            clear_button,
             self.manager.can_write() && !self.manager.storage_busy(),
-            |manager, window, cx| {
+            move |manager, event, window, cx| {
                 let labels = ["Last Hour", "Today", "All History"].map(|key| manager.t_value(key));
-                manager.show_picker(labels.into(), None, window, cx, |manager, index, cx| {
-                    if let Some((since, key)) = clear_range(index, Utc::now()) {
-                        manager.request_clear_history(since, &manager.t_value(key), cx);
-                    }
-                });
+                let anchor = controls::picker_origin(&bounds, event, None);
+                manager.show_picker(
+                    labels.into(),
+                    None,
+                    anchor,
+                    window,
+                    cx,
+                    |manager, index, cx| {
+                        if let Some((since, key)) = clear_range(index, Utc::now()) {
+                            manager.request_clear_history(since, &manager.t_value(key), cx);
+                        }
+                    },
+                );
             },
         );
         let mut rows = vec![self.labeled("trash", "Clipboard history", size.as_deref(), clear)];
@@ -207,7 +220,7 @@ fn clear_range_at<Tz>(
     timezone: &Tz,
 ) -> Option<(Option<DateTime<Utc>>, &'static str)>
 where
-    Tz: TimeZone<Offset = FixedOffset>,
+    Tz: TimeZone,
 {
     match index {
         0 => Some((
@@ -217,9 +230,13 @@ where
         1 => {
             let local = now.with_timezone(timezone);
             let start = local.date_naive().and_hms_opt(0, 0, 0)?;
-            let since = timezone
-                .from_local_datetime(&start)
-                .earliest()?
+            // Some zones move their clocks forward at midnight (00:00 -> 01:00).
+            let since = (0..=180)
+                .find_map(|minutes| {
+                    timezone
+                        .from_local_datetime(&(start + TimeDelta::minutes(minutes)))
+                        .earliest()
+                })?
                 .with_timezone(&Utc);
             Some((Some(since), "Clear today's clipboard history?"))
         }
@@ -231,19 +248,83 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use chrono::{FixedOffset, MappedLocalTime, NaiveDate, NaiveDateTime, TimeZone};
+
+    /// Test zone that transitions from UTC-5 to UTC-4 at `transition_hour` on 2026-03-08.
+    #[derive(Clone)]
+    struct SpringForwardZone {
+        transition_hour: u32,
+    }
+
+    impl TimeZone for SpringForwardZone {
+        type Offset = FixedOffset;
+
+        fn from_offset(offset: &Self::Offset) -> Self {
+            let _ = offset;
+            Self { transition_hour: 2 }
+        }
+
+        fn offset_from_local_date(&self, local: &NaiveDate) -> MappedLocalTime<Self::Offset> {
+            let _ = local;
+            MappedLocalTime::Single(FixedOffset::west_opt(5 * 3_600).unwrap())
+        }
+
+        fn offset_from_local_datetime(
+            &self,
+            local: &NaiveDateTime,
+        ) -> MappedLocalTime<Self::Offset> {
+            let gap_start = NaiveDate::from_ymd_opt(2026, 3, 8)
+                .unwrap()
+                .and_hms_opt(self.transition_hour, 0, 0)
+                .unwrap();
+            let gap_end = gap_start + TimeDelta::hours(1);
+            if *local < gap_start {
+                MappedLocalTime::Single(FixedOffset::west_opt(5 * 3_600).unwrap())
+            } else if *local < gap_end {
+                MappedLocalTime::None
+            } else {
+                MappedLocalTime::Single(FixedOffset::west_opt(4 * 3_600).unwrap())
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &NaiveDate) -> Self::Offset {
+            let _ = utc;
+            FixedOffset::west_opt(5 * 3_600).unwrap()
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> Self::Offset {
+            let switch_utc = NaiveDate::from_ymd_opt(2026, 3, 8)
+                .unwrap()
+                .and_hms_opt(self.transition_hour + 5, 0, 0)
+                .unwrap();
+            if *utc < switch_utc {
+                FixedOffset::west_opt(5 * 3_600).unwrap()
+            } else {
+                FixedOffset::west_opt(4 * 3_600).unwrap()
+            }
+        }
+    }
 
     #[test]
-    fn history_choices_use_local_midnight_and_unbounded_clear() {
-        let offset = FixedOffset::west_opt(5 * 3_600).unwrap();
+    fn history_choices_respect_daylight_saving_and_midnight_gaps() {
         let now = Utc.with_ymd_and_hms(2026, 3, 8, 16, 0, 0).unwrap();
         let midnight = Utc.with_ymd_and_hms(2026, 3, 8, 5, 0, 0).unwrap();
+
+        // Noon is EDT (UTC-4), while the same day's 00:00 was EST (UTC-5 -> 05:00 UTC).
+        let new_york = SpringForwardZone { transition_hour: 2 };
         assert_eq!(
-            clear_range_at(0, now, &offset).unwrap().0,
+            clear_range_at(0, now, &new_york).unwrap().0,
             Some(now - TimeDelta::seconds(3600))
         );
-        assert_eq!(clear_range_at(1, now, &offset).unwrap().0, Some(midnight));
-        assert_eq!(clear_range_at(2, now, &offset).unwrap().0, None);
-        assert!(clear_range_at(3, now, &offset).is_none());
+        assert_eq!(clear_range_at(1, now, &new_york).unwrap().0, Some(midnight));
+        assert_eq!(clear_range_at(2, now, &new_york).unwrap().0, None);
+        assert!(clear_range_at(3, now, &new_york).is_none());
+
+        // Zones that jump 00:00 -> 01:00 at midnight start the day at 01:00 UTC-4 (05:00 UTC).
+        let midnight_gap = SpringForwardZone { transition_hour: 0 };
+        assert_eq!(
+            clear_range_at(1, now, &midnight_gap).unwrap().0,
+            Some(midnight)
+        );
     }
 }

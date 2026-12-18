@@ -1,12 +1,13 @@
 use dispatch2::{DispatchQueue, MainThreadBound};
-use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
+use objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained};
 use objc2_app_kit::{
     NSApplication, NSEvent, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSDate, NSLocale, NSMouseInRect, NSRect, NSRelativeDateTimeFormatter,
-    NSRelativeDateTimeFormatterStyle, NSRelativeDateTimeFormatterUnitsStyle, NSString, ns_string,
+    NSAppleEventDescriptor, NSAppleEventManager, NSDate, NSLocale, NSMouseInRect, NSRect,
+    NSRelativeDateTimeFormatter, NSRelativeDateTimeFormatterStyle,
+    NSRelativeDateTimeFormatterUnitsStyle, NSString, ns_string,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -143,6 +144,37 @@ impl PlatformCapabilities {
         };
         NSApplication::sharedApplication(main_thread).isActive()
     }
+
+    /// Returns true when macOS launched the app bundle automatically as a Login Item (`SMAppService`).
+    pub fn launched_at_login() -> bool {
+        if MainThreadMarker::new().is_none() {
+            return false;
+        }
+        let manager = NSAppleEventManager::sharedAppleEventManager();
+        let Some(event) = manager.currentAppleEvent() else {
+            return false;
+        };
+        is_login_item_open_event(&event)
+    }
+}
+
+fn is_login_item_open_event(event: &NSAppleEventDescriptor) -> bool {
+    const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
+    const OPEN_APPLICATION: u32 = u32::from_be_bytes(*b"oapp");
+    const PROP_DATA: u32 = u32::from_be_bytes(*b"prdt");
+    const LAUNCHED_AS_LOGIN_ITEM: u32 = u32::from_be_bytes(*b"lgit");
+
+    // SAFETY: Standard NSAppleEventDescriptor selectors available on all macOS releases.
+    unsafe {
+        let class: u32 = msg_send![event, eventClass];
+        let id: u32 = msg_send![event, eventID];
+        if class != CORE_EVENT_CLASS || id != OPEN_APPLICATION {
+            return false;
+        }
+        let prop: Option<Retained<NSAppleEventDescriptor>> =
+            msg_send![event, paramDescriptorForKeyword: PROP_DATA];
+        prop.is_some_and(|descriptor| descriptor.enumCodeValue() == LAUNCHED_AS_LOGIN_ITEM)
+    }
 }
 
 fn relative_formatter(language: &NSString) -> Retained<NSRelativeDateTimeFormatter> {
@@ -254,5 +286,53 @@ mod tests {
             point(px(-1440.), px(330.))
         );
         assert_eq!(display_bounds(primary, left).bottom(), px(1230.));
+    }
+
+    #[test]
+    fn detects_login_item_open_application_apple_events() {
+        let open_event = || -> Retained<NSAppleEventDescriptor> {
+            unsafe {
+                msg_send![
+                    objc2::class!(NSAppleEventDescriptor),
+                    appleEventWithEventClass: u32::from_be_bytes(*b"aevt"),
+                    eventID: u32::from_be_bytes(*b"oapp"),
+                    targetDescriptor: Option::<&NSAppleEventDescriptor>::None,
+                    returnID: -1i16,
+                    transactionID: 0i32
+                ]
+            }
+        };
+        let regular = open_event();
+        assert!(!is_login_item_open_event(&regular));
+
+        let login = open_event();
+        let prop = NSAppleEventDescriptor::descriptorWithEnumCode(u32::from_be_bytes(*b"lgit"));
+        unsafe {
+            let _: () = msg_send![
+                &*login,
+                setParamDescriptor: &*prop,
+                forKeyword: u32::from_be_bytes(*b"prdt")
+            ];
+        }
+        assert!(is_login_item_open_event(&login));
+
+        let reopen: Retained<NSAppleEventDescriptor> = unsafe {
+            msg_send![
+                objc2::class!(NSAppleEventDescriptor),
+                appleEventWithEventClass: u32::from_be_bytes(*b"aevt"),
+                eventID: u32::from_be_bytes(*b"rapp"),
+                targetDescriptor: Option::<&NSAppleEventDescriptor>::None,
+                returnID: -1i16,
+                transactionID: 0i32
+            ]
+        };
+        unsafe {
+            let _: () = msg_send![
+                &*reopen,
+                setParamDescriptor: &*prop,
+                forKeyword: u32::from_be_bytes(*b"prdt")
+            ];
+        }
+        assert!(!is_login_item_open_event(&reopen));
     }
 }

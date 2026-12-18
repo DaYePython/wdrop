@@ -131,6 +131,22 @@ mod tests {
         ));
         click(cx, "ai-back");
         assert_eq!(page(cx), SettingsPage::Classification);
+        click(cx, "nav-Settings(Clipboard)");
+        assert!(Platform::preference_bool(Pref::RECORDS_CLIPBOARD, true));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        assert!(!Platform::preference_bool(Pref::RECORDS_CLIPBOARD, true));
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        assert!(Platform::preference_bool(Pref::RECORDS_CLIPBOARD, true));
+        assert!(cx.update(|_, app| super::super::focus_open_window(app)));
+        assert_eq!(page(cx), SettingsPage::Clipboard);
         Platform::clear_smoke_preferences();
     }
 

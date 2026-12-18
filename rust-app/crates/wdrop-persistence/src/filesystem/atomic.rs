@@ -99,7 +99,7 @@ pub(crate) fn rename_exclusive(_: &Path, _: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn inode(path: &Path) -> io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
-    Ok(fs::metadata(path)?.ino())
+    Ok(fs::symlink_metadata(path)?.ino())
 }
 
 #[cfg(windows)]

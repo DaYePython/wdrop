@@ -1,11 +1,20 @@
 use super::{Failure, Provider};
+#[cfg(not(target_os = "macos"))]
 use keyring::{Entry, Error as KeyringError};
+#[cfg(target_os = "macos")]
+use security_framework::passwords::{
+    delete_generic_password, get_generic_password, set_generic_password,
+};
 use std::sync::OnceLock;
 
+#[cfg(target_os = "macos")]
+const ITEM_NOT_FOUND: i32 = -25300; // errSecItemNotFound
 const DEVELOPMENT_BUNDLE: &str = "com.yepyeel.wdrop.rust.dev";
 
 pub(super) struct KeychainCredentialStore {
     service: String,
+    #[cfg(test)]
+    denial: Option<i32>,
 }
 
 impl KeychainCredentialStore {
@@ -39,33 +48,88 @@ impl KeychainCredentialStore {
             .unwrap_or(DEVELOPMENT_BUNDLE);
         Self {
             service: format!("{bundle}.classification"),
+            #[cfg(test)]
+            denial: None,
         }
     }
 
-    fn entry(&self, provider: Provider) -> Result<Entry, Failure> {
-        Entry::new(&self.service, provider.account()).map_err(|_| Failure::Keychain)
+    #[cfg(target_os = "macos")]
+    fn access<T>(
+        &self,
+        provider: Provider,
+        operation: impl FnOnce(&str, &str) -> security_framework::base::Result<T>,
+    ) -> security_framework::base::Result<T> {
+        #[cfg(test)]
+        if let Some(code) = self.denial {
+            return Err(security_framework::base::Error::from_code(code));
+        }
+        operation(&self.service, provider.account())
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn entry(&self, provider: Provider, failure: Failure) -> Result<Entry, Failure> {
+        #[cfg(test)]
+        if self.denial.is_some() {
+            return Err(failure);
+        }
+        Entry::new(&self.service, provider.account()).map_err(|_| failure)
+    }
+
+    #[cfg(target_os = "macos")]
     pub(super) fn read(&self, provider: Provider) -> Result<Option<String>, Failure> {
-        match self.entry(provider)?.get_password() {
+        match self.access(provider, get_generic_password) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(|key| Some(key).filter(|value| !value.trim().is_empty()))
+                .map_err(|_| Failure::Keychain),
+            Err(err) if err.code() == ITEM_NOT_FOUND => Ok(None),
+            Err(_) => Err(Failure::Keychain),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn read(&self, provider: Provider) -> Result<Option<String>, Failure> {
+        match self.entry(provider, Failure::Keychain)?.get_password() {
             Ok(key) => Ok(Some(key).filter(|value| !value.trim().is_empty())),
             Err(KeyringError::NoEntry) => Ok(None),
             Err(_) => Err(Failure::Keychain),
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn save(&self, provider: Provider, key: &str) -> Result<(), Failure> {
         let key = key.trim();
         if key.is_empty() {
             return Err(Failure::MissingKey);
         }
-        self.entry(provider)?
+        self.access(provider, |service, account| {
+            set_generic_password(service, account, key.as_bytes())
+        })
+        .map_err(|_| Failure::KeychainSave)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn save(&self, provider: Provider, key: &str) -> Result<(), Failure> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(Failure::MissingKey);
+        }
+        self.entry(provider, Failure::KeychainSave)?
             .set_password(key)
             .map_err(|_| Failure::KeychainSave)
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn delete(&self, provider: Provider) -> Result<(), Failure> {
-        match self.entry(provider)?.delete_credential() {
+        match self.access(provider, delete_generic_password) {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == ITEM_NOT_FOUND => Ok(()),
+            Err(_) => Err(Failure::Keychain),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn delete(&self, provider: Provider) -> Result<(), Failure> {
+        match self.entry(provider, Failure::Keychain)?.delete_credential() {
             Ok(()) => Ok(()),
             Err(KeyringError::NoEntry) => Ok(()),
             Err(_) => Err(Failure::Keychain),
@@ -100,15 +164,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_keys_are_rejected_without_touching_the_store() {
+    fn denied_keychain_operations_preserve_the_previous_key() {
         let provider = Provider::Jev;
-        let fixture = Fixture(KeychainCredentialStore::for_bundle(Some(&format!(
+        let mut fixture = Fixture(KeychainCredentialStore::for_bundle(Some(&format!(
             "wdrop.tests.{}",
             uuid::Uuid::new_v4()
         ))));
-        let store = &fixture.0;
+        let store = &mut fixture.0;
         let value = uuid::Uuid::new_v4().to_string();
         store.save(provider, &value).unwrap();
+        for code in [-25293, -25308, -128] {
+            // Authentication failed, interaction unavailable, user canceled.
+            store.denial = Some(code);
+            assert!(matches!(store.read(provider), Err(Failure::Keychain)));
+            let failure = store.save(provider, "replacement").unwrap_err();
+            assert_eq!(failure, Failure::KeychainSave);
+            assert_eq!(failure.message(true), "无法把 API Key 保存到钥匙串。");
+            assert_eq!(
+                failure.message(false),
+                "The API key couldn't be saved to the keychain."
+            );
+            assert_eq!(store.delete(provider), Err(Failure::Keychain));
+            store.denial = None;
+            assert!(store.read(provider).unwrap().as_ref() == Some(&value));
+        }
         assert_eq!(store.save(provider, "   "), Err(Failure::MissingKey));
         assert!(store.read(provider).unwrap().as_ref() == Some(&value));
         store.delete(provider).unwrap();
@@ -127,6 +206,9 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             for (_, account) in ACCOUNTS {
+                #[cfg(target_os = "macos")]
+                let _ = delete_generic_password(&self.0.service, account);
+                #[cfg(not(target_os = "macos"))]
                 if let Ok(entry) = Entry::new(&self.0.service, account) {
                     let _ = entry.delete_credential();
                 }
@@ -157,6 +239,12 @@ mod tests {
                 assert!(store.read(provider).unwrap().as_deref() == Some("initial-fixture"));
                 let replacement = format!("fixture-{index}-{account}");
                 store.save(provider, &replacement).unwrap();
+                #[cfg(target_os = "macos")]
+                assert_eq!(
+                    get_generic_password(&store.service, account).unwrap(),
+                    replacement.as_bytes()
+                );
+                #[cfg(not(target_os = "macos"))]
                 assert_eq!(
                     Entry::new(&store.service, account)
                         .unwrap()

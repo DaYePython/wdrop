@@ -238,6 +238,7 @@ pub(crate) fn preview_window_active(cx: &mut App) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn close_preview_window(cx: &mut App) {
     for handle in cx
         .windows()
@@ -253,6 +254,7 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use std::time::Duration;
+    #[cfg(not(target_os = "macos"))]
     use wdrop_persistence::Representation;
 
     #[gpui::test]

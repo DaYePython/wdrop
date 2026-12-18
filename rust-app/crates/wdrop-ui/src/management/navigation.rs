@@ -63,6 +63,24 @@ impl ManagementWindow {
                     self.set_section(next.clone(), cx);
                 }
             }
+        } else if self.area == Area::Settings
+            && key == "tab"
+            && !mods.platform
+            && !mods.control
+            && !mods.alt
+        {
+            if mods.shift {
+                window.focus_prev();
+            } else {
+                window.focus_next();
+            }
+            cx.notify();
+        } else if self.area == Area::Settings
+            && key == "escape"
+            && !self.sidebar_focus.is_focused(window)
+        {
+            window.focus(&self.sidebar_focus);
+            cx.notify();
         } else if self.area != Area::Manage || self.search_input.read(cx).is_composing() {
             return;
         } else if mods.platform && key == "f" {

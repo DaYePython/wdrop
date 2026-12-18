@@ -37,6 +37,19 @@ impl Platform {
     ) -> impl std::future::Future<Output = Option<T>> {
         backend::popup_above(entries, anchor)
     }
+
+    pub fn popup_picker<T: Send + 'static>(
+        entries: Vec<MenuEntry<T>>,
+        _selected: Option<usize>,
+        anchor: Option<MenuAnchor>,
+    ) -> impl std::future::Future<Output = Option<T>> {
+        async move {
+            match anchor {
+                Some(anchor) => backend::popup_above(entries, anchor).await,
+                None => backend::popup(entries).await,
+            }
+        }
+    }
 }
 
 const SHORTCUT_PREFERENCES: [&str; 3] = [

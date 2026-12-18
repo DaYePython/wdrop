@@ -263,16 +263,28 @@ impl ManagementWindow {
         &mut self,
         labels: Vec<String>,
         selected: Option<usize>,
-        _window: &mut Window,
+        anchor: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
         on_select: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
     ) {
-        let entries = labels
+        let entries: Vec<_> = labels
             .into_iter()
             .enumerate()
             .map(|(i, title)| MenuEntry::Item(title, i, selected == Some(i)))
             .collect();
-        self.menu(entries, cx, on_select);
+        let anchor = Platform::menu_anchor(window, anchor);
+        let section = self.section.clone();
+        cx.spawn(async move |weak, cx| {
+            if let Some(choice) = Platform::popup_picker(entries, selected, anchor).await {
+                let _ = weak.update(cx, |m, cx| {
+                    if m.section == section && m.confirmation.is_none() {
+                        on_select(m, choice, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
     pub(super) fn menu<T: Send + 'static>(
         &mut self,

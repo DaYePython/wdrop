@@ -48,7 +48,7 @@ percent-encoding = "2"
 keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", features = ["apple-native"] }
+security-framework = "3"
 block2 = "0.6.2"
 objc2.workspace = true
 objc2-app-kit.workspace = true

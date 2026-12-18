@@ -191,15 +191,25 @@ impl Form<'_, '_> {
         enabled: bool,
         run: impl Fn(&mut ManagementWindow, &mut Window, &mut Cx) + 'static,
     ) -> Stateful<Div> {
+        self.action_at(control, enabled, move |manager, _, window, cx| {
+            run(manager, window, cx);
+        })
+    }
+
+    fn action_at(
+        &self,
+        control: Stateful<Div>,
+        enabled: bool,
+        run: impl Fn(&mut ManagementWindow, &gpui::ClickEvent, &mut Window, &mut Cx) + 'static,
+    ) -> Stateful<Div> {
         if !enabled {
             return disabled(control);
         }
-        control
-            .tab_index(0)
-            .focus(|el| el.border_color(accent(self.dark)))
-            .on_click(self.cx.listener(move |manager, _, window, cx| {
-                run(manager, window, cx);
-            }))
+        controls::focusable(control, self.dark).on_click(self.cx.listener(
+            move |manager, event, window, cx| {
+                run(manager, event, window, cx);
+            },
+        ))
     }
 
     fn toggle(
@@ -250,13 +260,16 @@ impl Form<'_, '_> {
         let title_value = selected
             .map(|i| labels[i].clone())
             .unwrap_or_else(|| current.to_string());
-        let control = self.action(
-            menu_button(key, title_value, self.dark),
+        let (button, bounds) = controls::track_bounds(menu_button(key, title_value, self.dark));
+        let control = self.action_at(
+            button,
             self.manager.can_write(),
-            move |manager, window, cx| {
+            move |manager, event, window, cx| {
+                let anchor = controls::picker_origin(&bounds, event, selected);
                 manager.show_picker(
                     labels.clone(),
                     selected,
+                    anchor,
                     window,
                     cx,
                     move |manager, index, cx| {

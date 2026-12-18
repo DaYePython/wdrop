@@ -75,6 +75,9 @@ pub fn run(options: LaunchOptions) {
     };
     let app = Application::new();
     app.on_reopen(|cx| {
+        if management::focus_open_window(cx) {
+            return;
+        }
         if let Some(panel) = cx
             .windows()
             .into_iter()
@@ -95,6 +98,12 @@ pub fn run(options: LaunchOptions) {
         }
     });
     app.run(move |cx: &mut App| {
+        let autostart = options.autostart || Platform::launched_at_login();
+        let destination = match std::env::var("WDROP_OPEN_WINDOW").as_deref() {
+            Ok("management") => Some(management::Destination::Manage),
+            Ok("settings") => Some(management::Destination::Settings),
+            _ => None,
+        };
         Platform::install_application_icon();
         TextInput::bind_keys(cx);
         let panel = open_sheet(
@@ -102,17 +111,12 @@ pub fn run(options: LaunchOptions) {
             Platform::opening_sheet_tab(),
             Platform::sheet_card_size(),
             Platform::prefers_simplified_chinese(),
-            !options.autostart,
+            !autostart && destination.is_none(),
             cx,
         );
         match panel {
             Some(handle) => {
-                services::start(handle, writable, options.autostart, cx);
-                let destination = match std::env::var("WDROP_OPEN_WINDOW").as_deref() {
-                    Ok("management") => Some(management::Destination::Manage),
-                    Ok("settings") => Some(management::Destination::Settings),
-                    _ => None,
-                };
+                services::start(handle, writable, autostart, cx);
                 if let Some(destination) = destination {
                     let _ = handle.update(cx, |sheet, window, cx| {
                         sheet.open_manager(destination, window, cx)

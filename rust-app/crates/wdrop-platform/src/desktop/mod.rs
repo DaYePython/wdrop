@@ -66,6 +66,10 @@ impl Platform {
     pub fn bundle_identifier() -> Option<String> {
         None
     }
+
+    pub fn launched_at_login() -> bool {
+        false
+    }
 }
 
 pub fn copy_item(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {

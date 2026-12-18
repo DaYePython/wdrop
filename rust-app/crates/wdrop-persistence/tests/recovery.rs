@@ -232,3 +232,91 @@ fn killed_migration_retries_from_v18_with_a_readable_backup() {
     }
     assert!(!backups.join("wdrop-stale.sqlite.partial").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn pending_restore_recovery_ignores_dangling_and_redirected_symlinks() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = root.join("store/wdrop.sqlite");
+    let source = root.join("Report.txt");
+    fs::write(&source, "moved-payload").unwrap();
+
+    let writer = isolated_writer(&db);
+    writer
+        .import_files(&[source.clone()], Zone::Library, StorageMode::Moved, None)
+        .unwrap();
+    let reader = DatabaseReader::open(&db).unwrap();
+    let id = reader.recent_items("library", 1).unwrap()[0].id.unwrap();
+    drop(writer);
+
+    let pending = root.join("store/blobs/.pending-moves");
+    fs::create_dir_all(&pending).unwrap();
+
+    // Case 1: target path is occupied by a dangling symlink.
+    symlink(root.join("missing-target"), &source).unwrap();
+    fs::write(
+        pending.join("dangling.restore"),
+        serde_json::json!({
+            "item": id,
+            "path": source,
+            "inode": 424242u64,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    drop(isolated_writer(&db));
+    assert!(source.symlink_metadata().is_ok());
+    assert!(!pending.join("dangling.restore").exists());
+    fs::remove_file(&source).unwrap();
+
+    // Case 2: target path is a symlink pointing to another file whose inode matches the marker.
+    let target = root.join("keep-target.txt");
+    fs::write(&target, "important").unwrap();
+    let target_inode = fs::metadata(&target).unwrap().ino();
+    symlink(&target, &source).unwrap();
+    fs::write(
+        pending.join("redirected.restore"),
+        serde_json::json!({
+            "item": id,
+            "path": source,
+            "inode": target_inode,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    drop(isolated_writer(&db));
+    assert!(source.symlink_metadata().is_ok());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "important");
+    assert_eq!(
+        fs::read_dir(root.join("store/fixture-trash"))
+            .unwrap()
+            .count(),
+        0
+    );
+    fs::remove_file(&source).unwrap();
+
+    // Case 3: an actual partially restored file with the recorded inode is trashed once.
+    fs::write(&source, "staged-restore").unwrap();
+    let staged_inode = fs::symlink_metadata(&source).unwrap().ino();
+    fs::write(
+        pending.join("matching.restore"),
+        serde_json::json!({
+            "item": id,
+            "path": source,
+            "inode": staged_inode,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    drop(isolated_writer(&db));
+    assert!(source.symlink_metadata().is_err());
+    assert_eq!(
+        fs::read_dir(root.join("store/fixture-trash"))
+            .unwrap()
+            .count(),
+        1
+    );
+}

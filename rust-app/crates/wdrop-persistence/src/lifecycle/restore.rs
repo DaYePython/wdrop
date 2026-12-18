@@ -1,6 +1,5 @@
 use super::{
-    FileLifecycle, FileProgress, ensure_directory, metadata, rename_exclusive, require_volume,
-    restore_parent,
+    FileLifecycle, FileProgress, ensure_directory, rename_exclusive, require_volume, restore_parent,
 };
 use crate::{DatabaseWriter, PersistenceError, content, filesystem::inode};
 use rusqlite::Connection;
@@ -39,11 +38,13 @@ pub(super) fn recover(
     )?;
     if pending {
         require_volume(&output.path)?;
-        if metadata(&output.path)?.is_some()
-            && output.inode != 0
-            && inode(&output.path)? == output.inode
-        {
-            (writer.trash)(&output.path)?;
+        if output.inode != 0 {
+            match inode(&output.path) {
+                Ok(current) if current == output.inode => (writer.trash)(&output.path)?,
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     fs::remove_file(marker)?;

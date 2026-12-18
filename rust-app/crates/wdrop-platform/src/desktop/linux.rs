@@ -43,6 +43,14 @@ impl Platform {
     ) -> impl std::future::Future<Output = Option<T>> {
         std::future::ready(None)
     }
+
+    pub fn popup_picker<T: Send + 'static>(
+        _entries: Vec<MenuEntry<T>>,
+        _selected: Option<usize>,
+        _anchor: Option<MenuAnchor>,
+    ) -> impl std::future::Future<Output = Option<T>> {
+        std::future::ready(None)
+    }
 }
 
 pub struct StatusItem;

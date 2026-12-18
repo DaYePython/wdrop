@@ -328,21 +328,23 @@ fn preference_switch(
     dark: bool,
     cx: &mut Context<ManagementWindow>,
 ) -> AnyElement {
+    let active = manager.writable && manager.agent.enabled && manager.agent.helper_available;
+    let control = switch(key, current);
+    let control = if active {
+        crate::management_settings::controls::focusable(control, dark)
+    } else {
+        control.opacity(0.45).cursor_default()
+    };
     row(
         &manager.t(title),
         None,
-        switch(key, current)
-            .when(
-                !manager.agent.enabled || !manager.agent.helper_available,
-                |el| el.opacity(0.45).cursor_default(),
-            )
-            .on_click(cx.listener(move |manager, _, _, cx| {
-                if !manager.writable || !manager.agent.helper_available || !manager.agent.enabled {
-                    return;
-                }
-                let value = !Platform::preference_bool(key, current);
-                manager.agent.set_bool(key, value, cx);
-            })),
+        control.on_click(cx.listener(move |manager, _, _, cx| {
+            if !manager.writable || !manager.agent.helper_available || !manager.agent.enabled {
+                return;
+            }
+            let value = !Platform::preference_bool(key, current);
+            manager.agent.set_bool(key, value, cx);
+        })),
         dark,
     )
 }
@@ -362,37 +364,44 @@ fn choice_row(
     ];
     let selected = options.iter().position(|(hours, _)| *hours == value);
     let labels = options.map(|(_, label)| manager.t(label));
-    let control = button("agent-hours", labels[selected.unwrap_or(1)].clone(), dark)
-        .gap(px(6.))
-        .child(crate::tinted_symbol(
-            "chevron.down",
-            crate::primary_text_color(dark),
-            9.,
-        ))
-        .when(
-            !manager.agent.enabled || !manager.agent.helper_available,
-            |el| el.opacity(0.45).cursor_default(),
-        )
-        .on_click(cx.listener(move |m, _, window, cx| {
-            if m.agent.enabled && m.agent.helper_available {
-                m.show_picker(
-                    labels.to_vec(),
-                    selected,
-                    window,
-                    cx,
-                    move |m, index, cx| {
-                        if !m.agent.enabled || !m.agent.helper_available {
-                            return;
-                        }
-                        let hours = options[index].0;
-                        Platform::set_preference_integer(CLIPBOARD_HOURS, hours);
-                        m.agent.clipboard_hours = hours;
-                        m.agent.send(json!({"action":"apply"}), cx);
-                        cx.notify();
-                    },
-                );
-            }
-        }));
+    let active = manager.writable && manager.agent.enabled && manager.agent.helper_available;
+    let (control, bounds) = crate::management_settings::controls::track_bounds(
+        button("agent-hours", labels[selected.unwrap_or(1)].clone(), dark)
+            .gap(px(6.))
+            .child(crate::tinted_symbol(
+                "chevron.down",
+                crate::primary_text_color(dark),
+                9.,
+            )),
+    );
+    let control = if active {
+        crate::management_settings::controls::focusable(control, dark)
+    } else {
+        control.opacity(0.45).cursor_default()
+    };
+    let control = control.on_click(cx.listener(move |m, event, window, cx| {
+        if m.agent.enabled && m.agent.helper_available {
+            let anchor =
+                crate::management_settings::controls::picker_origin(&bounds, event, selected);
+            m.show_picker(
+                labels.to_vec(),
+                selected,
+                anchor,
+                window,
+                cx,
+                move |m, index, cx| {
+                    if !m.agent.enabled || !m.agent.helper_available {
+                        return;
+                    }
+                    let hours = options[index].0;
+                    Platform::set_preference_integer(CLIPBOARD_HOURS, hours);
+                    m.agent.clipboard_hours = hours;
+                    m.agent.send(json!({"action":"apply"}), cx);
+                    cx.notify();
+                },
+            );
+        }
+    }));
     row(&manager.t(title), None, control, dark)
 }
 

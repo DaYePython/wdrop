@@ -239,6 +239,23 @@ pub(super) fn is_open(app: &App) -> bool {
         .any(|w| w.downcast::<Welcome>().is_some())
 }
 
+pub(super) fn focus_if_open(app: &mut App) -> bool {
+    let Some(handle) = app
+        .windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<Welcome>())
+    else {
+        return false;
+    };
+    let _ = handle.update(app, |_, window, _| {
+        #[cfg(not(test))]
+        Platform::present_welcome(window);
+        #[cfg(test)]
+        window.activate_window();
+    });
+    true
+}
+
 pub(super) fn start(trusted: bool, app: &mut App) {
     if Platform::preference_bool(Pref::HAS_FINISHED_ONBOARDING, false) {
         return;
