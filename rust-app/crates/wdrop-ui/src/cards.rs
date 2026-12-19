@@ -224,7 +224,27 @@ impl Card<'_> {
         } else if item.source_app.as_deref() == Some(REMOTE) {
             (self.label("Other Device").into(), false)
         } else if let Some(name) = &item.source_app_name {
+            let resolved = item
+                .source_app
+                .as_deref()
+                .and_then(crate::platform::source_application_name);
+            let raw_name = item
+                .source_app
+                .as_deref()
+                .and_then(|source| source.rsplit(['\\', '/']).next().map(Self::executable_stem));
+            let stored_name = Self::executable_stem(name);
+            if let Some(resolved) = resolved {
+                if raw_name.is_some_and(|raw| raw.eq_ignore_ascii_case(stored_name))
+                    || Self::is_generic_source_name(stored_name)
+                {
+                    return (resolved.into(), false);
+                }
+            }
             (name.as_str().into(), true)
+        } else if let Some(source) = &item.source_app
+            && let Some(name) = crate::platform::source_application_name(source)
+        {
+            (name.into(), false)
         } else if self.zone != Zone::Library {
             (self.label("Unknown App").into(), false)
         } else if item.title.is_empty() {
@@ -237,6 +257,20 @@ impl Card<'_> {
         } else {
             (item.title.as_str().into(), true)
         }
+    }
+
+    fn is_generic_source_name(name: &str) -> bool {
+        matches!(
+            name.trim().to_ascii_lowercase().as_str(),
+            "unknown" | "unknown app" | "未知" | "未知 app" | "application" | "app"
+        )
+    }
+
+    fn executable_stem(name: &str) -> &str {
+        name.len()
+            .checked_sub(4)
+            .filter(|start| name[*start..].eq_ignore_ascii_case(".exe"))
+            .map_or(name, |start| &name[..start])
     }
 
     fn header(&self, collection: Option<Rgba>, expiry: Option<Div>) -> Div {

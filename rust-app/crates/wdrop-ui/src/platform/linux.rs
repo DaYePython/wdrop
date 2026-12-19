@@ -7,6 +7,10 @@ pub(crate) fn login_approval(_: bool) -> (&'static str, &'static str) {
     ("Unavailable", "Unavailable")
 }
 
+pub(crate) fn source_application_name(_source_app: &str) -> Option<String> {
+    None
+}
+
 pub(crate) fn control_symbol(_name: &'static str, points: u8, _weight: SymbolWeight) -> Canvas<()> {
     empty_symbol(f32::from(points))
 }

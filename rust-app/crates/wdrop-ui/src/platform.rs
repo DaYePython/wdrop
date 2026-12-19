@@ -31,8 +31,9 @@ pub(crate) fn paste_hint(chinese: bool) -> &'static str {
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn app_info(id: &str) -> AppInfo {
+    let name = source_application_name(id).or_else(|| Some(id.to_owned()));
     AppInfo {
-        name: Some(id.to_owned()),
+        name,
         image: crate::Platform::source_application_icon(id).map(|(icon, _)| icon),
     }
 }

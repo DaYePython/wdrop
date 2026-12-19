@@ -17,7 +17,7 @@ pub fn agent_authorizer()
 -> std::sync::Arc<dyn wdrop_agent_ipc::PeerAuthorizer<wdrop_agent::PeerIdentity>> {
     std::sync::Arc::new(WindowsAgentAuthorizer::default())
 }
-pub use icons::source_application_icon;
+pub use icons::{source_application_icon, source_application_name};
 pub use login::{login_item_status, open_login_items_settings, set_login_item_enabled};
 pub use menu::{menu_anchor, popup, popup_above};
 pub use tray::Tray;

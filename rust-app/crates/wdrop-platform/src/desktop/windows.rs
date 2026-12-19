@@ -17,6 +17,10 @@ impl Platform {
         backend::source_application_icon(source_app)
     }
 
+    pub fn source_application_name(source_app: &str) -> Option<String> {
+        backend::source_application_name(source_app)
+    }
+
     pub fn present_manager(window: &Window) {
         backend::present_manager(window);
     }
