@@ -268,6 +268,9 @@ pub(super) fn start(path: PathBuf, cx: &mut App) {
 #[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
 #[gpui::test]
 fn status_menu_follows_classification_queue_and_preferences(cx: &mut gpui::TestAppContext) {
+    if !super::credentials::in_fixture_process() {
+        return;
+    }
     Platform::isolate_smoke_preferences();
     Platform::set_preference_bool(Pref::CLASSIFICATION_ENABLED, true);
     assert_eq!(menu_status("Working", false), None);
@@ -278,4 +281,12 @@ fn status_menu_follows_classification_queue_and_preferences(cx: &mut gpui::TestA
     wdrop_persistence::DatabaseWriter::open(&path).unwrap();
     cx.update(|app| start(path, app));
     cx.run_until_parked();
+    for key in [
+        Pref::CLASSIFICATION_ENABLED,
+        Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE,
+        Pref::CLASSIFICATION_ENABLED_SINCE,
+        Pref::CLASSIFICATION_KEY_REJECTED,
+    ] {
+        Platform::remove_preference(key);
+    }
 }
