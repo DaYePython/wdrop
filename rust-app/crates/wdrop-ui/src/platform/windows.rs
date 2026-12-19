@@ -3,6 +3,10 @@ use gpui::{div, prelude::*, px};
 
 pub(crate) const SOURCE_ICON: (f32, f32, f32, f32) = (24., 8., 8., 40.);
 
+pub(crate) fn source_application_name(source_app: &str) -> Option<String> {
+    wdrop_platform::Platform::source_application_name(source_app)
+}
+
 pub(crate) fn login_approval(chinese: bool) -> (&'static str, &'static str) {
     if chinese {
         (
@@ -38,10 +42,26 @@ pub(crate) fn symbol_canvas(name: &'static str, points: f32, _weight: SymbolWeig
 
 fn windows_symbol_glyph(name: &str) -> char {
     let code = match name {
-        "gearshape" | "gearshape.fill" => 0xe713,
-        "menubar.dock.rectangle" => 0xe80f,
+        "gearshape" | "gearshape.fill" | "gearshape.2" => 0xe713,
+        "menubar.rectangle" | "menubar.dock.rectangle" => 0xe90e,
         "doc.on.clipboard" => 0xe77f,
-        "tray.full" | "internaldrive" => 0xe8f1,
+        "tray" => 0xe7b8,
+        "tray.full" => 0xe8f1,
+        "internaldrive" => 0xe8f1,
+        "externaldrive" => 0xe88e,
+        "power" => 0xe7e8,
+        "accessibility" => 0xe776,
+        "minus.circle" => 0xe738,
+        "questionmark.app" => 0xe897,
+        "app.dashed" => 0xecaa,
+        "folder.fill" => 0xe8d5,
+        "folder.badge.plus" => 0xe8f4,
+        "folder.badge.minus" => 0xecc9,
+        "clock.arrow.circlepath" => 0xe81c,
+        "arrow.triangle.2.circlepath" => 0xe895,
+        "arrow.up.to.line" => 0xe898,
+        "arrow.up.left.and.arrow.down.right" => 0xe740,
+        "arrow.up.forward.square" | "macwindow" => 0xe8a7,
         "hand.raised" | "hand.wave.fill" => 0xe7e3,
         "sparkles" => 0xe734,
         "list.bullet.rectangle" | "list.bullet" => 0xe8fd,
@@ -59,6 +79,14 @@ fn windows_symbol_glyph(name: &str) -> char {
         "plus" => 0xe710,
         "trash" | "trash.fill" => 0xe74d,
         "pin" | "pin.fill" => 0xe718,
+        "tag" => 0xe8ec,
+        "iphone" => 0xe8ea,
+        "line.3.horizontal.decrease.circle" | "line.3.horizontal.decrease.circle.fill" => 0xe71c,
+        "slider.horizontal.3" => 0xe71c,
+        "clock" => 0xe823,
+        "timer" => 0xe916,
+        "number" => 0x0023,
+        "pencil" => 0xe70f,
         "eye" => 0xe7b3,
         "eye.slash" => 0xe8f7,
         "lock.fill" => 0xe72e,
@@ -76,15 +104,14 @@ fn windows_symbol_glyph(name: &str) -> char {
         "shippingbox" => 0xe7c1,
         "text.alignleft" | "textformat" => 0xe8d2,
         "paintpalette" => 0xe790,
-        "app" | "app.dashed" => 0xe71d,
+        "app" => 0xe71d,
         "exclamationmark.triangle" | "exclamationmark.triangle.fill" => 0xe7ba,
         "pause.fill" => 0xe769,
         "scissors" => 0xe8c6,
         "folder" | "folder.badge.questionmark" => 0xe8b7,
-        "line.3.horizontal.decrease.circle" | "line.3.horizontal.decrease.circle.fill" => 0xe71c,
         "square.and.pencil" => 0xe70f,
         "cursorarrow.motionlines" => 0xe962,
-        _ => 0xe8a5,
+        _ => 0xecaa,
     };
     char::from_u32(code).unwrap_or('\u{e8a5}')
 }
@@ -100,8 +127,45 @@ mod windows_symbol_tests {
             "chevron.down",
             "photo",
             "folder.badge.questionmark",
+            "tray",
+            "slider.horizontal.3",
+            "folder.badge.minus",
+            "clock",
+            "timer",
+            "number",
+            "externaldrive",
+            "pencil",
         ] {
             assert!(!super::windows_symbol_glyph(name).is_whitespace());
+        }
+    }
+
+    #[test]
+    fn screenshot_settings_and_toolbar_symbols_have_specific_glyphs() {
+        for (name, expected) in [
+            ("power", 0xe7e8),
+            ("menubar.rectangle", 0xe90e),
+            ("gearshape.2", 0xe713),
+            ("arrow.up.to.line", 0xe898),
+            ("arrow.up.left.and.arrow.down.right", 0xe740),
+            ("arrow.up.forward.square", 0xe8a7),
+            ("accessibility", 0xe776),
+            ("minus.circle", 0xe738),
+            ("folder.badge.plus", 0xe8f4),
+            ("folder.badge.minus", 0xecc9),
+            ("questionmark.app", 0xe897),
+            ("folder.fill", 0xe8d5),
+            ("clock.arrow.circlepath", 0xe81c),
+            ("arrow.triangle.2.circlepath", 0xe895),
+            ("app.dashed", 0xecaa),
+            ("number", 0x0023),
+            ("timer", 0xe916),
+        ] {
+            assert_eq!(
+                u32::from(super::windows_symbol_glyph(name)),
+                expected,
+                "{name}"
+            );
         }
     }
 }

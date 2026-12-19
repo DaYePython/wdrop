@@ -22,6 +22,10 @@ impl Platform {
         None
     }
 
+    pub fn source_application_name(_source_app: &str) -> Option<String> {
+        None
+    }
+
     pub fn present_manager(_window: &Window) {}
 
     pub fn popup<T: Send + 'static>(

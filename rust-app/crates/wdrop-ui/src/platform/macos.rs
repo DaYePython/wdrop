@@ -10,6 +10,10 @@ pub(crate) fn paste_hint(_: bool) -> &'static str {
     "Copied. Press ⌘V to paste."
 }
 
+pub(crate) fn source_application_name(_source_app: &str) -> Option<String> {
+    None
+}
+
 pub(crate) fn tray_label(_: bool) -> &'static str {
     "Show icon in menu bar"
 }

@@ -8,6 +8,7 @@ use windows_sys::Win32::{
         ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
     },
     UI::HiDpi::GetDpiForWindow,
+    UI::Shell::{ABE_BOTTOM, ABM_GETTASKBARPOS, APPBARDATA, SHAppBarMessage},
     UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, GetForegroundWindow, MF_CHECKED, MF_DISABLED,
         MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow,
@@ -215,17 +216,28 @@ pub(super) fn sheet_monitor(logical_height: f32, dpi: u32) -> Result<(i32, i32, 
         return Err(last_error());
     }
     let width = info.rcMonitor.right.saturating_sub(info.rcMonitor.left);
-    let height = sheet_height_pixels(
-        logical_height,
-        dpi,
-        info.rcMonitor.bottom - info.rcMonitor.top,
-    );
-    Ok((
-        info.rcMonitor.left,
-        info.rcMonitor.bottom - height,
-        width,
-        height,
-    ))
+    let bottom = work_bottom(&info);
+    let height = sheet_height_pixels(logical_height, dpi, bottom - info.rcWork.top);
+    Ok((info.rcMonitor.left, bottom - height, width, height))
+}
+
+fn work_bottom(info: &MONITORINFO) -> i32 {
+    let mut bottom = info.rcWork.bottom;
+    let mut taskbar = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
+    let taskbar_known = unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut taskbar) } != 0;
+    if taskbar_known
+        && taskbar.uEdge == ABE_BOTTOM
+        && taskbar.rc.left < info.rcMonitor.right
+        && taskbar.rc.right > info.rcMonitor.left
+        && taskbar.rc.top >= info.rcMonitor.top
+        && taskbar.rc.bottom <= info.rcMonitor.bottom
+    {
+        bottom = bottom.min(taskbar.rc.top);
+    }
+    bottom
 }
 
 fn sheet_height_pixels(logical_height: f32, dpi: u32, monitor_height: i32) -> i32 {

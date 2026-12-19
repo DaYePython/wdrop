@@ -8,12 +8,16 @@ use std::{
 use wdrop_domain::RegisteredPreferenceDefaults;
 use wdrop_domain::Representation;
 use windows_sys::Win32::{
-    Foundation::CloseHandle,
+    Foundation::{CloseHandle, HWND},
     System::{
-        DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber},
+        DataExchange::{
+            CloseClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW,
+            GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard,
+        },
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
         Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
     },
-    UI::WindowsAndMessaging::GetWindowThreadProcessId,
+    UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
 };
 
 pub struct ClipboardReader {
@@ -52,18 +56,21 @@ impl ClipboardReader {
 
         let text = self.clipboard.get_text();
         let image = self.clipboard.get_image();
-        if text.is_err() && image.is_err() {
+        let maximum_image_size =
+            (policy.clipboard_maximum_item_size_mb.max(1) as usize).saturating_mul(1_048_576);
+        let raw_images = registered_image_formats(maximum_image_size);
+        if text.is_err() && image.is_err() && raw_images.is_empty() {
             return None;
         }
 
-        let mut formats = Vec::with_capacity(2);
+        let mut formats = Vec::with_capacity(raw_images.len() + 2);
         if let Some(text) = text.ok().filter(|text| !text.is_empty()) {
             formats.push(Representation::plain_text(&text));
         }
+        formats.extend(raw_images);
         if let Some(image) = image.ok()
             && let Some(data) = rgba_to_bmp(image.width, image.height, &image.bytes)
-            && data.len()
-                <= (policy.clipboard_maximum_item_size_mb.max(1) as usize).saturating_mul(1_048_576)
+            && data.len() <= maximum_image_size
         {
             formats.push(Representation {
                 item_index: 0,
@@ -87,18 +94,125 @@ impl ClipboardReader {
     }
 }
 
+struct ClipboardGuard;
+
+impl ClipboardGuard {
+    fn open() -> Option<Self> {
+        (unsafe { OpenClipboard(std::ptr::null_mut()) } != 0).then_some(Self)
+    }
+}
+
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        unsafe {
+            CloseClipboard();
+        }
+    }
+}
+
+fn registered_image_formats(maximum_size: usize) -> Vec<Representation> {
+    let Some(_clipboard) = ClipboardGuard::open() else {
+        return Vec::new();
+    };
+    let mut representations = Vec::new();
+    let mut current_format = 0;
+    loop {
+        let format = unsafe { EnumClipboardFormats(current_format) };
+        if format == 0 {
+            break;
+        }
+        current_format = format;
+        let Some(name) = clipboard_format_name(format) else {
+            continue;
+        };
+        if !is_registered_image_format(&name) {
+            continue;
+        }
+        let handle = unsafe { GetClipboardData(format) };
+        if handle.is_null() {
+            continue;
+        }
+        let size = unsafe { GlobalSize(handle) };
+        if size == 0 || size > maximum_size {
+            continue;
+        }
+        let data = unsafe { GlobalLock(handle) };
+        if data.is_null() {
+            continue;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec() };
+        unsafe {
+            GlobalUnlock(handle);
+        }
+        let Some(representation) = image_representation(&name, bytes) else {
+            continue;
+        };
+        if !representations
+            .iter()
+            .any(|existing: &Representation| existing.type_id == representation.type_id)
+        {
+            representations.push(representation);
+        }
+    }
+    representations
+}
+
+fn clipboard_format_name(format: u32) -> Option<String> {
+    let mut name = [0u16; 256];
+    let length = unsafe { GetClipboardFormatNameW(format, name.as_mut_ptr(), name.len() as i32) };
+    (length > 0).then(|| String::from_utf16_lossy(&name[..length as usize]))
+}
+
+fn is_registered_image_format(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    name.starts_with("image/")
+        || matches!(
+            name.as_str(),
+            "bmp" | "gif" | "jfif" | "jpeg" | "jpg" | "png" | "tif" | "tiff" | "webp"
+        )
+}
+
+fn image_representation(name: &str, data: Vec<u8>) -> Option<Representation> {
+    if !is_registered_image_format(name) {
+        return None;
+    }
+    let type_id = match image::guess_format(&data).ok()? {
+        image::ImageFormat::Bmp => "com.microsoft.bmp",
+        image::ImageFormat::Gif => "com.compuserve.gif",
+        image::ImageFormat::Jpeg => "public.jpeg",
+        image::ImageFormat::Png => "public.png",
+        image::ImageFormat::Tiff => "public.tiff",
+        image::ImageFormat::WebP => "org.webmproject.webp",
+        _ => return None,
+    };
+    Some(Representation {
+        item_index: 0,
+        type_id: type_id.into(),
+        data,
+    })
+}
+
 fn clipboard_sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
 fn clipboard_source() -> Option<(String, String)> {
     let owner = unsafe { GetClipboardOwner() };
-    if owner.is_null() {
+    source_process(owner).or_else(|| {
+        let foreground = unsafe { GetForegroundWindow() };
+        (foreground != owner)
+            .then(|| source_process(foreground))
+            .flatten()
+    })
+}
+
+fn source_process(window: HWND) -> Option<(String, String)> {
+    if window.is_null() {
         return None;
     }
     let mut process_id = 0;
     unsafe {
-        GetWindowThreadProcessId(owner, &mut process_id);
+        GetWindowThreadProcessId(window, &mut process_id);
     }
     if process_id == 0 {
         return None;
@@ -118,6 +232,15 @@ fn clipboard_source() -> Option<(String, String)> {
         return None;
     }
     let path = PathBuf::from(OsString::from_wide(&path[..length as usize]));
+    let is_webview = path.file_name().is_some_and(|name| {
+        name.to_string_lossy()
+            .eq_ignore_ascii_case("msedgewebview2.exe")
+    });
+    let path = if is_webview {
+        super::icons::webview_host_process_path(process_id).unwrap_or(path)
+    } else {
+        path
+    };
     let executable = path.file_name()?.to_string_lossy().into_owned();
     let id = path.to_string_lossy().into_owned();
     let name = application_name(&executable);
@@ -135,22 +258,7 @@ fn is_ignored_app(ignored_apps: &[String], source_app: &str) -> bool {
 }
 
 fn application_name(executable: &str) -> String {
-    match executable.to_ascii_lowercase().as_str() {
-        "chrome.exe" => "Google Chrome".into(),
-        "msedge.exe" => "Microsoft Edge".into(),
-        "firefox.exe" => "Mozilla Firefox".into(),
-        "brave.exe" => "Brave".into(),
-        "opera.exe" => "Opera".into(),
-        "iexplore.exe" => "Internet Explorer".into(),
-        "explorer.exe" => "File Explorer".into(),
-        "winword.exe" => "Microsoft Word".into(),
-        "excel.exe" => "Microsoft Excel".into(),
-        "powerpnt.exe" => "Microsoft PowerPoint".into(),
-        _ => executable
-            .strip_suffix(".exe")
-            .unwrap_or(executable)
-            .to_owned(),
-    }
+    super::icons::application_name(executable)
 }
 
 fn rgba_to_bmp(width: usize, height: usize, rgba: &[u8]) -> Option<Vec<u8>> {
@@ -188,6 +296,7 @@ fn rgba_to_bmp(width: usize, height: usize, rgba: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
 
     #[test]
     fn rgba_images_are_encoded_as_top_down_bmp() {
@@ -205,6 +314,27 @@ mod tests {
         assert_eq!(application_name("msedge.exe"), "Microsoft Edge");
         assert_eq!(application_name("chrome.exe"), "Google Chrome");
         assert_eq!(application_name("other.exe"), "other");
+    }
+
+    #[test]
+    fn registered_jpeg_format_preserves_gif_bytes_as_gif() {
+        let mut data = Vec::new();
+        let frames =
+            [(Rgba([255, 0, 0, 255]), 100), (Rgba([0, 0, 255, 255]), 200)].map(|(color, delay)| {
+                Frame::from_parts(
+                    RgbaImage::from_pixel(16, 8, color),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(delay, 1),
+                )
+            });
+        GifEncoder::new(&mut data).encode_frames(frames).unwrap();
+
+        let representation = image_representation("image/jpeg", data.clone()).unwrap();
+
+        assert_eq!(representation.type_id, "com.compuserve.gif");
+        assert_eq!(representation.data, data);
+        assert!(image_representation("HTML Format", data).is_none());
     }
 
     #[test]
