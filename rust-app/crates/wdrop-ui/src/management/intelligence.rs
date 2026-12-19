@@ -4,7 +4,9 @@ use super::{
 };
 use gpui::{AnyElement, App, Context, Div, ElementId, Stateful, div, prelude::*, px};
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 use wdrop_domain::PreferenceKey as Pref;
+use wdrop_intelligence::{clamp_excerpt_length, clamp_threshold, is_classification_enabled};
 use wdrop_platform::Platform;
 
 mod catalog;
@@ -17,9 +19,12 @@ pub(super) use credentials::in_fixture_process;
 mod db;
 mod models;
 mod queue;
+mod recognition;
+pub(crate) use recognition::{recognition_unavailable, retry_recognition};
 mod suggestions;
 
 use catalog::Catalog;
+pub(crate) use catalog::CatalogExt;
 use classification::Prompt;
 use client::{Failure, Provider, Settings};
 use suggestions::Suggestions;
@@ -43,6 +48,11 @@ pub(crate) struct Intelligence {
 }
 
 impl Intelligence {
+    pub(super) fn leave_categories(&mut self) {
+        self.suggestions = Suggestions::default();
+        self.pending_delete = None;
+    }
+
     pub(super) fn apply(&mut self, database: &Path, writable: bool, cx: &mut Cx) {
         if writable {
             client::migrate();
@@ -50,7 +60,7 @@ impl Intelligence {
         *self = Self {
             revision: self.revision + 1,
             models: [false, true]
-                .map(|general| models::Model::load(Provider::selected(general), writable)),
+                .map(|general| models::Model::load(client::selected_provider(general), writable)),
             catalog: Catalog::load(),
             usage: db::usage(database).ok(),
             ..Self::default()
@@ -76,44 +86,90 @@ pub(crate) fn selectable_categories() -> Vec<String> {
     Catalog::load().selectable()
 }
 
-pub(super) fn add_category_matches(query: &mut wdrop_persistence::ItemQuery) {
+pub(crate) fn add_category_matches(query: &mut wdrop_persistence::ItemQuery) {
     if query.query.trim().is_empty() {
         return;
     }
-    let catalog = Catalog::load();
-    for term in query.query.split_whitespace() {
-        let needle = term.to_lowercase();
-        for (key, name) in catalog
-            .renamed
-            .iter()
-            .chain(catalog.custom.iter().map(|c| (&c.key, &c.name)))
-        {
-            if name.to_lowercase().contains(&needle) {
-                let keys = query.category_keys.entry(term.into()).or_default();
-                if !keys.contains(key) {
-                    keys.push(key.clone());
-                }
-            }
-        }
+    query.category_keys = Catalog::load().category_keys_for_query(&query.query);
+}
+
+pub(crate) fn is_enabled() -> bool {
+    enabled()
+}
+
+pub(crate) struct SelectionPlan {
+    ids: Vec<Uuid>,
+    epoch: i64,
+    pub has_manual: bool,
+    pub has_others: bool,
+}
+
+impl SelectionPlan {
+    pub fn prepare(
+        database: &Path,
+        ids: &[Uuid],
+        epoch: i64,
+    ) -> Result<Self, wdrop_persistence::PersistenceError> {
+        let scope = db::Scope::load();
+        let store = db::open(database, false)?;
+        let candidates = store.selection_candidates(ids, &scope.0)?;
+        Ok(Self {
+            epoch,
+            has_manual: candidates.iter().any(|(_, manual)| *manual),
+            has_others: candidates.iter().any(|(_, manual)| !*manual),
+            ids: candidates.into_iter().map(|(id, _)| id).collect(),
+        })
     }
+
+    pub fn current(&self) -> bool {
+        enabled() && self.epoch == db::epoch()
+    }
+}
+
+pub(crate) use db::epoch as classification_epoch;
+
+pub(crate) fn recategorize_selection(
+    database: &Path,
+    plan: &SelectionPlan,
+    include_manual: bool,
+) -> Result<usize, wdrop_persistence::PersistenceError> {
+    let scope = db::Scope::load();
+    let mut store = db::open(database, true)?;
+    let queued = store.enqueue_selection_if_current(&plan.ids, &scope.0, include_manual, || {
+        plan.current() && scope.current()
+    })?;
+    if queued > 0 {
+        queue::wake();
+    }
+    Ok(queued)
 }
 
 pub(crate) fn service(database: PathBuf, cx: &mut App) {
     client::migrate();
+    recognition::start(database.clone(), cx);
     queue::start(database, cx);
 }
 
 fn enabled() -> bool {
-    Platform::preference_bool(Pref::CLASSIFICATION_ENABLED, false)
-        && Platform::preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, false)
-        && Platform::preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 0.) > 0.
+    is_classification_enabled(
+        Platform::preference_bool(Pref::CLASSIFICATION_ENABLED, false),
+        Platform::preference_bool(Pref::CLASSIFICATION_HAS_SHOWN_DISCLOSURE, false),
+        Platform::preference_double(Pref::CLASSIFICATION_ENABLED_SINCE, 0.),
+    )
 }
 
 fn threshold() -> f64 {
-    Platform::preference_double(Pref::CLASSIFICATION_THRESHOLD, 0.6).clamp(0., 1.)
+    clamp_threshold(Platform::preference_double(
+        Pref::CLASSIFICATION_THRESHOLD,
+        0.6,
+    ))
 }
+
 fn excerpt_length() -> usize {
-    Platform::preference_integer(Pref::CLASSIFICATION_EXCERPT_LENGTH, 4000).clamp(0, 4000) as usize
+    clamp_excerpt_length(Platform::preference_integer(
+        Pref::CLASSIFICATION_EXCERPT_LENGTH,
+        4000,
+    ))
 }
 
 fn redirect(

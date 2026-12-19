@@ -9,7 +9,7 @@ use gpui::{
     hsla, http_client::Url, img, point, prelude::*, px, rgb, rgba,
 };
 use std::borrow::Cow;
-use wdrop_domain::{SearchHighlight, SheetCardSize, StorageMode, Zone, category_title};
+use wdrop_domain::{SearchHighlight, SheetCardSize, StorageMode, Zone};
 use wdrop_persistence::ItemSummary;
 
 const RADIUS: f32 = 14.;
@@ -43,13 +43,15 @@ impl Card<'_> {
             .category
             .as_deref()
             .filter(|_| !self.masked())
-            .map(|key| category_title(key, self.chinese));
+            .map(|key| crate::management::category_name(key, self.chinese));
         self.frame(
             self.header(collection, None),
             self.body(self.hovered),
             self.footer(
-                category,
-                category.map(|_| tinted_symbol("tag", secondary_text_color(self.dark), 10.)),
+                category.as_deref(),
+                category
+                    .as_ref()
+                    .map(|_| tinted_symbol("tag", secondary_text_color(self.dark), 10.)),
             ),
         )
     }
@@ -686,6 +688,7 @@ mod tests {
         ItemSummary {
             row_id: 9,
             id: None,
+            zone: wdrop_domain::Zone::Clipboard,
             title: "First line".into(),
             search_text: "First line\nSecond line".into(),
             text_character_count: 22,
@@ -696,6 +699,8 @@ mod tests {
             is_stack: false,
             is_file: false,
             byte_size: None,
+            is_preview_only: false,
+            display_size: 22,
             storage: StorageMode::Copy,
             is_sensitive: false,
             is_renamed: false,

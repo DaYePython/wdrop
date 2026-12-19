@@ -1,3 +1,5 @@
+mod agent;
+mod classification;
 mod collections;
 mod content;
 mod drag;
@@ -13,14 +15,20 @@ mod paths;
 mod pending;
 mod query;
 mod reader;
+mod recognition;
 mod representations;
 mod retention;
 mod usage;
 mod writer;
 
+pub use classification::{ClassificationCandidate, ClassificationStore};
 pub use collections::CollectionSummary;
 pub use drag::{DragExport, DragFinish};
 pub use export::ClipboardExport;
+pub use extraction::{
+    DEFAULT_EXCERPT_LIMIT, LocalTextRecognizer, PendingExtractionItem, PendingLinkItem,
+    PendingOcrImage, UnavailableTextRecognizer, extract_local_file_text,
+};
 pub use library::LibraryUndo;
 pub use lifecycle::{FileLifecycle, FileMoveRecovery, FileOperationGuard, FileProgress};
 pub use management::{ManagementAction, ManagementAction as LibraryMutation};

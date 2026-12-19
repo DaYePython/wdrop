@@ -36,6 +36,24 @@ pub enum PersistenceError {
     InvalidColor(String),
     #[error("invalid pending Clipboard capture: {0}")]
     InvalidPendingCapture(String),
+    #[error("agent access is currently unavailable")]
+    AgentUnavailable,
+    #[error("agent access is disabled or not approved")]
+    AgentAccessDenied,
+    #[error("the approved agent scope does not allow this zone")]
+    AgentZoneNotAllowed,
+    #[error("the approved agent scope does not allow this operation")]
+    AgentWriteDenied,
+    #[error("the item is not visible to this agent")]
+    AgentNotFound,
+    #[error("the file is unavailable to this agent")]
+    AgentFileUnavailable,
+    #[error("the operation needs the user to decide in the app")]
+    AgentNeedsUser,
+    #[error("the agent request is too large")]
+    AgentTooLarge,
+    #[error("the agent request is invalid")]
+    AgentInvalidArgument,
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -52,10 +70,11 @@ pub struct DatabaseInspection {
     pub fts5_available: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ItemSummary {
     pub row_id: i64,
     pub id: Option<uuid::Uuid>,
+    pub zone: wdrop_domain::Zone,
     pub title: String,
     pub search_text: String,
     pub text_character_count: usize,
@@ -69,9 +88,35 @@ pub struct ItemSummary {
     pub storage: StorageMode,
     pub is_sensitive: bool,
     pub is_renamed: bool,
+    pub is_preview_only: bool,
+    pub display_size: i64,
     pub created_at: String,
     pub is_text_truncated: bool,
 }
+
+impl PartialEq for ItemSummary {
+    fn eq(&self, other: &Self) -> bool {
+        self.row_id == other.row_id
+            && self.id == other.id
+            && self.title == other.title
+            && self.search_text == other.search_text
+            && self.text_character_count == other.text_character_count
+            && self.source_app_name == other.source_app_name
+            && self.source_app == other.source_app
+            && self.kind == other.kind
+            && self.category == other.category
+            && self.is_stack == other.is_stack
+            && self.is_file == other.is_file
+            && self.byte_size == other.byte_size
+            && self.storage == other.storage
+            && self.is_sensitive == other.is_sensitive
+            && self.is_renamed == other.is_renamed
+            && self.created_at == other.created_at
+            && self.is_text_truncated == other.is_text_truncated
+    }
+}
+
+impl Eq for ItemSummary {}
 
 pub struct DatabaseReader {
     pub(super) connection: Connection,
@@ -83,11 +128,12 @@ pub(super) struct QuerySchema {
     item_columns: BTreeSet<String>,
     fts_columns: Vec<String>,
     has_item_rep_size: bool,
+    has_representation: bool,
     has_collection_tables: bool,
 }
 
 impl QuerySchema {
-    fn inspect(connection: &Connection) -> Result<Self, rusqlite::Error> {
+    pub(super) fn inspect(connection: &Connection) -> Result<Self, rusqlite::Error> {
         fn columns(connection: &Connection, table: &str) -> Result<Vec<String>, rusqlite::Error> {
             let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
             statement
@@ -107,6 +153,7 @@ impl QuerySchema {
             item_columns: columns(connection, "item")?.into_iter().collect(),
             fts_columns: columns(connection, "item_fts")?,
             has_item_rep_size: has_table(connection, "itemRepSize")?,
+            has_representation: has_table(connection, "representation")?,
             has_collection_tables: has_table(connection, "collectionItem")?
                 && has_table(connection, "itemCollection")?,
         })
@@ -118,6 +165,10 @@ impl QuerySchema {
 
     pub(super) fn has_item_rep_size(&self) -> bool {
         self.has_item_rep_size
+    }
+
+    pub(super) fn has_representation(&self) -> bool {
+        self.has_representation
     }
 
     pub(super) fn has_collection_tables(&self) -> bool {
@@ -146,19 +197,7 @@ impl DatabaseReader {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         connection.pragma_update(None, "query_only", true)?;
-        connection.create_scalar_function(
-            "wdrop_grapheme_count",
-            1,
-            FunctionFlags::SQLITE_DETERMINISTIC,
-            |context| {
-                let ValueRef::Text(bytes) = context.get_raw(0) else {
-                    return Ok(0_i64);
-                };
-                let text = std::str::from_utf8(bytes)
-                    .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
-                Ok(text.graphemes(true).count() as i64)
-            },
-        )?;
+        register_query_functions(&connection)?;
         let query_schema = QuerySchema::inspect(&connection)?;
         Ok(Self {
             connection,
@@ -282,6 +321,59 @@ impl DatabaseReader {
             .optional()?
             .ok_or(PersistenceError::ItemUnavailable)
     }
+}
+
+pub(crate) fn register_query_functions(connection: &Connection) -> rusqlite::Result<()> {
+    connection.create_scalar_function(
+        "wdrop_grapheme_count",
+        1,
+        FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let ValueRef::Text(bytes) = context.get_raw(0) else {
+                return Ok(0_i64);
+            };
+            let text = std::str::from_utf8(bytes)
+                .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+            Ok(text.graphemes(true).count() as i64)
+        },
+    )?;
+    connection.create_scalar_function(
+        "wdrop_classification_excerpt",
+        3,
+        FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let text = context.get_raw(0).as_str()?;
+            let file = context.get::<bool>(1)?;
+            let limit = context.get::<u32>(2)? as usize;
+            let excerpt = wdrop_domain::item_excerpt(text, file);
+            Ok(excerpt.map(|body| body.graphemes(true).take(limit).collect::<String>()))
+        },
+    )?;
+    connection.create_scalar_function(
+        "wdrop_app_excluded",
+        2,
+        FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let ValueRef::Text(source_bytes) = context.get_raw(0) else {
+                return Ok(0_i64);
+            };
+            let ValueRef::Text(list_bytes) = context.get_raw(1) else {
+                return Ok(0_i64);
+            };
+            let Ok(source) = std::str::from_utf8(source_bytes) else {
+                return Ok(0_i64);
+            };
+            let Ok(list_json) = std::str::from_utf8(list_bytes) else {
+                return Ok(0_i64);
+            };
+            let Ok(rules) = serde_json::from_str::<Vec<String>>(list_json) else {
+                return Ok(0_i64);
+            };
+            let matched =
+                wdrop_domain::is_source_app_ignored(source, rules.iter().map(String::as_str));
+            Ok(i64::from(matched))
+        },
+    )
 }
 
 #[cfg(test)]

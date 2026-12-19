@@ -21,6 +21,34 @@ impl Form<'_, '_> {
         if CAPABILITIES.permission_guide.available() {
             sections.push(self.permissions());
         }
+        if crate::management::recognition_unavailable(self.cx) {
+            let (title, message, retry) = if self.manager.chinese {
+                (
+                    "图片文字识别",
+                    "本地识别不可用。安装识别引擎和语言包后可重试。",
+                    "重试",
+                )
+            } else {
+                (
+                    "Image text recognition",
+                    "Local recognition is unavailable. Install an OCR engine and language pack, then try again.",
+                    "Retry",
+                )
+            };
+            let action = self.action(
+                button("retry-local-ocr", retry.to_owned(), self.dark),
+                self.manager.can_write(),
+                |_, _, cx| {
+                    crate::management::retry_recognition(cx);
+                    cx.notify();
+                },
+            );
+            sections.push(section(
+                title,
+                vec![row(title, Some(message), action, self.dark)],
+                self.dark,
+            ));
+        }
         sections.extend([
             group(&self.t("Sensitive Content"), vec![sensitive], None,
                 self.footer("Bank card numbers, API keys, tokens and private keys are hidden until you point at or select them, and are never sent for categorization. Right-click an item to change this."), self.dark),
@@ -87,8 +115,41 @@ impl Form<'_, '_> {
     fn ignored_apps(&self) -> AnyElement {
         let add = self.action(
             button("add-ignored-app", self.t("Add App"), self.dark),
-            self.manager.can_write() && CAPABILITIES.native_dialogs.available(),
+            self.manager.can_write(),
             |manager, _, cx| {
+                if !CAPABILITIES.native_dialogs.available() {
+                    let title = manager.t("Add App");
+                    let hint = if manager.chinese {
+                        "输入程序文件名或路径（例如 1Password.exe 或 KeePass.exe）".to_owned()
+                    } else {
+                        "Enter executable name or path (e.g. 1Password.exe or KeePass.exe)"
+                            .to_owned()
+                    };
+                    manager.open_text_prompt(
+                        title,
+                        hint,
+                        String::new(),
+                        false,
+                        None,
+                        Box::new(|manager, raw, _, cx| {
+                            let val = raw.trim().to_owned();
+                            if val.is_empty() {
+                                return;
+                            }
+                            let mut apps = manager.preference_strings(Pref::CLIPBOARD_IGNORED_APPS);
+                            if !apps.iter().any(|a| a.eq_ignore_ascii_case(&val)) {
+                                apps.push(val);
+                                manager.set_preference_strings(
+                                    Pref::CLIPBOARD_IGNORED_APPS,
+                                    &apps,
+                                    cx,
+                                );
+                            }
+                        }),
+                        cx,
+                    );
+                    return;
+                }
                 let chinese = manager.chinese;
                 cx.spawn(async move |weak, cx| {
                     let picked = Platform::choose_apps(chinese).await;

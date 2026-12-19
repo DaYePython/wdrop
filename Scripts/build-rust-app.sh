@@ -8,13 +8,26 @@ mkdir -p "$output_root"
 output_root="$(cd "$output_root" && pwd)"
 
 cd "$repo_root"
+target_dir="${CARGO_TARGET_DIR:-$repo_root/target}"
+target_dir="${target_dir}${CARGO_BUILD_TARGET:+/$CARGO_BUILD_TARGET}/release"
+if [[ "$(uname -s)" != Darwin ]]; then
+    binary=wdrop
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) binary=wdrop.exe ;;
+    esac
+    cargo build --locked --release -p wdrop
+    bash Scripts/build-rust-agent.sh "$output_root"
+    install -m 755 "$target_dir/$binary" "$output_root/$binary"
+    echo "已构建 $output_root/$binary"
+    exit 0
+fi
 MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked --release -p wdrop
 
 stage="$(mktemp -d "$output_root/.wdrop.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/wdrop-dev.app"
-mkdir -p "$app/Contents/MacOS"
-cp "${CARGO_TARGET_DIR:-$repo_root/target}/release/wdrop" "$app/Contents/MacOS/wdrop"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$target_dir/wdrop" "$app/Contents/MacOS/wdrop"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -102,9 +115,7 @@ xcrun actool wdrop/AppIcon.icon --compile "$app/Contents/Resources" \
     --development-region en --target-device mac --minimum-deployment-target 14.0 \
     --platform macosx --bundle-identifier com.yepyeel.wdrop.rust.dev --output-format human-readable-text
 identity="${WDROP_SIGN_IDENTITY:--}"
-for helper in wdrop-agent wdrop-mcp; do
-    codesign --force --identifier "$helper" --sign "$identity" "$app/Contents/MacOS/$helper"
-done
+codesign --force --identifier "wdrop-mcp" --sign "$identity" "$app/Contents/MacOS/wdrop-mcp"
 codesign --force --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"
 destination="$output_root/wdrop-dev.app"

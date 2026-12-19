@@ -32,7 +32,27 @@ impl ManagementWindow {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let focused = self.search_input.read(cx).focus_handle().is_focused(window);
-        if self.confirmation.is_some() {
+        if self.text_prompt.is_some() {
+            match key {
+                "escape" => {
+                    self.resolve_text_prompt(false, cx);
+                    window.focus(&self.focus);
+                }
+                "enter" | "return" => {
+                    let composing = self.text_prompt.as_ref().is_some_and(|p| {
+                        p.primary_input.read(cx).is_composing()
+                            || p.secondary
+                                .as_ref()
+                                .is_some_and(|(_, _, s)| s.read(cx).is_composing())
+                    });
+                    if !composing {
+                        self.resolve_text_prompt(true, cx);
+                        window.focus(&self.focus);
+                    }
+                }
+                _ => return,
+            }
+        } else if self.confirmation.is_some() {
             if key == "escape" {
                 self.resolve_confirmation(false, cx);
             }

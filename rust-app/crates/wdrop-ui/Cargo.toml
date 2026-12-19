@@ -35,6 +35,10 @@ url = "2"
 gpui.workspace = true
 wdrop-domain = { path = "../wdrop-domain" }
 wdrop-persistence = { path = "../wdrop-persistence" }
+wdrop-agent = { path = "../wdrop-agent" }
+wdrop-agent-ipc = { path = "../wdrop-agent-ipc" }
+wdrop-agent-protocol = { path = "../wdrop-agent-protocol" }
+wdrop-intelligence = { path = "../wdrop-intelligence" }
 wdrop-platform = { path = "../wdrop-platform" }
 chrono.workspace = true
 unicode-segmentation.workspace = true
@@ -44,11 +48,7 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 base64 = "0.22"
 percent-encoding = "2"
 
-[target.'cfg(windows)'.dependencies]
-keyring = { version = "3", features = ["windows-native"] }
-
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3"
 block2 = "0.6.2"
 objc2.workspace = true
 objc2-app-kit.workspace = true
@@ -59,7 +59,6 @@ objc2-uniform-type-identifiers = "0.3.2"
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGWindow", "CGGeometry"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", features = ["sync-secret-service"] }
 gpui = { workspace = true, features = ["x11", "wayland"] }
 
 [build-dependencies]

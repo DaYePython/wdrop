@@ -28,6 +28,7 @@ pub struct Capabilities {
     pub updates: CapabilitySupport,
     pub agent_access: CapabilitySupport,
     pub native_dialogs: CapabilitySupport,
+    pub text_recognition: CapabilitySupport,
 }
 
 pub type DropCollection = ([u8; 16], String, String);

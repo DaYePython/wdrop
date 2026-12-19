@@ -4,19 +4,24 @@
 
 ## 工作区与依赖方向
 
-下表列出 9 个成员的职责和项目内直接依赖。应用通过 Cargo 的目标依赖表选择当前系统的后端。
+下表列出 14 个成员的职责和项目内直接依赖。应用通过 Cargo 的目标依赖表选择当前系统的后端。
 
 | 成员 | 职责 | 项目内依赖 |
 | --- | --- | --- |
 | `wdrop` | [程序入口](app/src/main.rs) 解析启动参数和环境变量，传递 `LaunchOptions` | `wdrop-ui` |
-| `wdrop-ui` | GPUI 底部栏、管理窗口、设置、录制和后台服务 | `wdrop-domain`、`wdrop-persistence`、`wdrop-platform` |
+| `wdrop-ui` | GPUI 窗口、设置、录制、审批和后台任务调度 | `wdrop-domain`、`wdrop-persistence`、`wdrop-platform`、`wdrop-agent`、`wdrop-agent-ipc`、`wdrop-agent-protocol`、`wdrop-intelligence` |
+| `wdrop-agent-protocol` | MCP 协议协商、工具定义和消息编解码 | 无 |
+| `wdrop-agent-ipc` | Windows 命名管道和 Unix 域套接字 | `wdrop-agent-protocol` |
+| `wdrop-agent` | 客户端审批、权限、工具执行、配置和安装包 | `wdrop-agent-protocol`、`wdrop-domain`、`wdrop-persistence` |
+| `wdrop-mcp` | MCP 标准输入输出和本地桥接 | `wdrop-agent-ipc`、`wdrop-agent-protocol` |
+| `wdrop-intelligence` | 模型、系统凭据、分类队列、建议、用量与链接元数据 | `wdrop-domain`、`wdrop-persistence` |
 | `wdrop-domain` | 业务模型、偏好默认值、`Representation` 和 `ClipboardSnapshot` | 无 |
 | `wdrop-persistence` | SQLite、文件生命周期、暂存和恢复 | `wdrop-domain` |
 | `wdrop-platform-api` | 平台能力、事件、操作结果和错误类型 | `wdrop-domain` |
 | `wdrop-platform` | 选择后端并向 UI 导出 `Platform`、`CAPABILITIES` 和共享类型 | `wdrop-platform-api`、当前后端，Windows 和 Linux 还依赖 `wdrop-domain` |
-| `wdrop-platform-macos` | AppKit 窗口、菜单栏、快捷键、拖放、权限引导和更新 | `wdrop-domain`、`wdrop-platform-api` |
-| `wdrop-platform-windows` | Win32 窗口、托盘、快捷键、菜单、图标、剪贴板和登录启动 | `wdrop-domain`、`wdrop-platform-api` |
-| `wdrop-platform-linux` | 文本剪贴板读取和能力声明，可脱离 GPUI 单独编译 | `wdrop-domain`、`wdrop-platform-api` |
+| `wdrop-platform-macos` | AppKit 窗口、菜单栏、快捷键、拖放、权限引导、更新、进程身份与 Vision 识别 | `wdrop-domain`、`wdrop-platform-api`、`wdrop-agent`、`wdrop-agent-ipc` |
+| `wdrop-platform-windows` | Win32 窗口、托盘、快捷键、菜单、图标、剪贴板、登录启动、进程身份与系统 OCR | `wdrop-domain`、`wdrop-platform-api`、`wdrop-agent`、`wdrop-agent-ipc` |
+| `wdrop-platform-linux` | 文本剪贴板、进程身份与本机 Tesseract 识别，可脱离 GPUI 单独编译 | `wdrop-domain`、`wdrop-platform-api`、`wdrop-agent`、`wdrop-agent-ipc` |
 
 ## 代码放在哪里
 
@@ -34,11 +39,22 @@
 
 ## 启动与数据保护
 
+- 可写模式由主进程托管 Agent，用户确认开启后才绑定本地端点，关闭时释放监听并清除临时会话。外部客户端使用同目录的 `wdrop-mcp`。执行 `Scripts/build-rust-app.sh` 同时构建两个程序，执行 `Scripts/test-rust-bundle.sh` 验证打包结果和 MCP 启动。
+- 正文提取、图片识别、链接抓取与分类队列独立运行。图片识别文字仅写入 `recognizedText` 供本地搜索。引擎不可用时保留待处理图片，安装本地引擎及语言包后可在隐私设置中重试。
+- MCP 客户端检查在打开 Agent 设置页后于后台执行，配置修改串行处理。保存 Claude Desktop 安装包时由用户选择 `.mcpb` 文件，不自动覆盖下载目录中的文件。
+- AI 类目试算遇到连接、限流或服务错误时，可在当前页面继续未完成的请求。已处理结果仅保存在内存中，继续前重新核对授权范围和条目状态。取消、离开页面或更改分类配置会使进度失效。
+
 - 默认启动使用可写数据目录并显示底部栏。显式指定数据目录时以只读模式打开，命令行路径优先于 `WDROP_DATA_DIRECTORY`。`--` 后的参数按路径解析。
 - `--autostart` 跳过首次使用引导，在可写模式下按偏好录制并运行后台服务。托盘不可见且没有成功注册的全局快捷键时显示底部栏，确保用户能打开应用。
 - [Windows 登录启动](crates/wdrop-platform-windows/src/login.rs) 仅管理当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `wdrop-rust-dev` 值。启动命令使用带引号的可执行文件绝对路径和 `--autostart`。注册表测试使用临时子键。
 
 ## 验证改动
+
+在「设置 → 模型」中，决策模型和通用模型均可单独选择 OpenAI Responses。两者的地址、模型名和系统凭据分开保存，不会沿用 Chat Completions 或 Decisions 的密钥。Responses 使用非流式请求并设置 `store: false`。自动分类仅接受当前类目列表中的键和 0 到 1 的置信度，不套用 Jev 的费率。
+
+远程服务器必须用 HTTPS。Responses 和 Chat Completions 允许本机回环 IP 加端口的 HTTP 地址，禁用代理和重定向。本机网关只填根地址时自动使用 `/v1`，也可填写带自定义路径的 API 基地址，不要附加具体请求端点。网关仍可能向远程服务转发数据。
+
+真实联调使用 `cargo run --locked -p wdrop-ui --example model_probe -- <API基地址> <模型名>`，通过标准输入传入一行 API 密钥，不要将其放入参数或仓库。探针仅使用临时库和合成条目，验证模型列表、两种接口、MCP 消息编解码、首次审批、分类队列、双语类目搜索、建议试算与采纳、重新分类、撤权和审计。审批由探针在进程内自动确认；独立进程与标准输入输出链路由 `wdrop-mcp` 集成测试覆盖。此操作会产生真实 API 用量，不随常规测试运行。
 
 在仓库根目录或 `rust-app/` 执行。可先用 `cargo test --locked -p 包名` 验证受影响的包，再按改动范围构建应用和检查工作区。
 

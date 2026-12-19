@@ -1,13 +1,22 @@
 #![cfg(windows)]
 
+mod agent;
 mod clipboard;
 mod icons;
 mod login;
 mod menu;
+mod recognition;
+pub use recognition::TextRecognizer;
 mod tray;
 mod window;
 
+pub use agent::WindowsAgentAuthorizer;
 pub use clipboard::ClipboardReader;
+
+pub fn agent_authorizer()
+-> std::sync::Arc<dyn wdrop_agent_ipc::PeerAuthorizer<wdrop_agent::PeerIdentity>> {
+    std::sync::Arc::new(WindowsAgentAuthorizer::default())
+}
 pub use icons::source_application_icon;
 pub use login::{login_item_status, open_login_items_settings, set_login_item_enabled};
 pub use menu::{menu_anchor, popup, popup_above};
@@ -27,8 +36,9 @@ pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
         drag_drop: Unsupported,
         permission_guide: Unsupported,
         updates: Unsupported,
-        agent_access: Unsupported,
+        agent_access: Native,
         native_dialogs: Unsupported,
+        text_recognition: Native,
     }
 };
 

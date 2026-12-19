@@ -8,19 +8,27 @@ rust-version.workspace = true
 [target.'cfg(windows)'.dependencies]
 wdrop-platform-api = { path = "../wdrop-platform-api" }
 wdrop-domain = { path = "../wdrop-domain" }
+wdrop-agent = { path = "../wdrop-agent" }
+wdrop-agent-ipc = { path = "../wdrop-agent-ipc" }
 gpui.workspace = true
 raw-window-handle.workspace = true
 chrono.workspace = true
 arboard = "3"
 open = "5"
+sysinfo = "0.33"
 winreg = "0.56"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+windows = { version = "0.62.2", features = ["Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Globalization"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_LibraryLoader",
     "Win32_System_DataExchange",
     "Win32_System_Threading",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_Graphics_Gdi",

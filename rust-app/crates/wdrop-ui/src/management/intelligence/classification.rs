@@ -1,5 +1,6 @@
 use super::*;
 use db::{Plan, Scope};
+use wdrop_intelligence::{format_estimated_cost, tracks_usage};
 
 pub(super) enum Prompt {
     Enable,
@@ -9,14 +10,23 @@ pub(super) enum Prompt {
 
 pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     let state = &form.m.intelligence;
-    let provider = Provider::selected(false);
+    let provider = client::selected_provider(false);
     let on = enabled();
     let configured = state.models[0].configured();
-    let mut main = vec![form.row("Categorize new items automatically", Some(&form.t("wdrop sends the name, type, size, source app and the beginning of the text of new items in the classification scope to the decision model to pick a category. Images and original files aren't sent.")),
-        form.action(switch("smart-enable",on),true,toggle),)];
+    let mut main = vec![form.row(
+        "Categorize new items automatically",
+        Some(&form.t("wdrop sends the name, type, size, source app and the beginning of the text of new items in the classification scope to the decision model to pick a category. Images and original files aren't sent.")),
+        form.action(switch("smart-enable", on), true, toggle),
+    )];
     if let Some(Prompt::Enable) = state.prompt {
-        let detail = form.t("wdrop will send the name, type, size, source app and up to %lld characters of text of new items in the classification scope to %@ over HTTPS to pick a category. By default, clipboard items are sent only after you pin them to the library. Images, original files and sensitive clipboard content are never sent. You can turn this off at any time.")
-            .replace("%lld",&excerpt_length().to_string()).replace("%@",provider.name());
+        let mut detail = form
+            .t("wdrop will send the name, type, size, source app and up to %lld characters of text of new items in the classification scope to %@ over HTTPS to pick a category. By default, clipboard items are sent only after you pin them to the library. Images, original files and sensitive clipboard content are never sent. You can turn this off at any time.")
+            .replace("%lld", &excerpt_length().to_string())
+            .replace("%@", provider.name());
+        if state.models[0].uses_local_http() {
+            detail = detail.replace("HTTPS", "HTTP");
+            detail.push_str(models::local_gateway_notice(form.m.chinese));
+        }
         main.push(form.row(
             "Turn On Smart Categories?",
             Some(&detail),
@@ -29,7 +39,9 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
         ));
     }
     if on {
-        let status = if !configured {
+        let status = if state.models[0].needs_model() {
+            form.t("Choose a model first.")
+        } else if !configured {
             form.t("Not set up: add an API key")
         } else if Platform::preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false) {
             form.t("API key is invalid")
@@ -51,7 +63,9 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     let mut scope = Vec::new();
     for (index, (title, key, since)) in db::ZONES.into_iter().enumerate() {
         let included = Platform::preference_bool(key, index != 0);
-        let note = (index == 0).then(|| form.t("Copied snippets often lack context, so Clipboard is off by default. Items you pin to the library follow the Library setting."));
+        let note = (index == 0).then(|| {
+            form.t("Copied snippets often lack context, so Clipboard is off by default. Items you pin to the library follow the Library setting.")
+        });
         scope.push(form.row(
             title,
             note.as_deref(),
@@ -146,8 +160,10 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     };
     let mut history = vec![form.row("Existing Items", feedback, existing)];
     if let Some(Prompt::Plan(plan)) = &state.prompt {
-        let detail = form.t("%lld items · approximately %lld input tokens. Only enabled areas are included; manual categories are kept. Actual usage may differ.")
-            .replacen("%lld",&plan.ids.len().to_string(),1).replacen("%lld",&plan.estimate.to_string(),1);
+        let detail = form
+            .t("%lld items · approximately %lld input tokens. Only enabled areas are included; manual categories are kept. Actual usage may differ.")
+            .replacen("%lld", &plan.ids.len().to_string(), 1)
+            .replacen("%lld", &plan.estimate.to_string(), 1);
         let (title, label) = if plan.redo {
             ("Recategorize Items?", "Recategorize")
         } else {
@@ -170,31 +186,39 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
         form.section("", advanced),
         form.section("", history),
     ];
-    if provider == Provider::Jev {
+    if tracks_usage(provider) {
         let mut rows = vec![];
         if let Some((requests, tokens, missing)) = state.usage {
-            let cost = tokens as f64 * 0.042 / 1_000_000.;
-            let price = form.t("Counted from the usage %@ reports, at %@ per million input tokens. Your bill from the service is final.")
-                .replace("%1$@",provider.name()).replace("%2$@","$0.042").replacen("%@",provider.name(),1).replacen("%@","$0.042",1);
+            let cost_text = format_estimated_cost(tokens);
+            let rate = format_estimated_cost(1_000_000);
+            let price = form
+                .t("Counted from the usage %@ reports, at %@ per million input tokens. Your bill from the service is final.")
+                .replace("%1$@", provider.name())
+                .replace("%2$@", &rate)
+                .replacen("%@", provider.name(), 1)
+                .replacen("%@", &rate, 1);
             let omitted = (missing > 0).then(|| {
                 form.t("%lld requests didn't report usage and aren't included.")
                     .replace("%lld", &missing.to_string())
             });
             rows.push(form.row("Requests", None, requests.to_string()));
             rows.push(form.row("Input Tokens", omitted.as_deref(), tokens.to_string()));
-            rows.push(form.row("Estimated Cost", Some(&price), format!("${cost:.7}")));
+            rows.push(form.row("Estimated Cost", Some(&price), cost_text));
         } else {
             rows.push(form.row("Unavailable", None, div()));
         }
         sections.push(form.section("Usage This Month", rows));
     }
-    let mut clear = vec![form.row("Automatic categories",Some(&form.t("Categories you set yourself are kept. Cleared items aren't categorized again automatically.")),
-        form.button("clear-all-auto","Clear All",true,|m,_| {
-            match db::count(&m.database,None) {
+    let mut clear = vec![form.row(
+        "Automatic categories",
+        Some(&form.t("Categories you set yourself are kept. Cleared items aren't categorized again automatically.")),
+        form.button("clear-all-auto", "Clear All", true, |m, _| {
+            match db::count(&m.database, None) {
                 Ok(n) => m.intelligence.prompt = Some(Prompt::Clear(n)),
                 Err(_) => m.intelligence.error = Some(Failure::Storage.message(m.chinese)),
             }
-        }))];
+        }),
+    )];
     if let Some(Prompt::Clear(n)) = state.prompt {
         let title = form
             .t("Clear %lld automatic categories?")

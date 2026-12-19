@@ -34,6 +34,7 @@ enum Command {
     Rename,
     Edit,
     NewCollection,
+    Recategorize,
     Change(ManagementAction),
 }
 
@@ -220,15 +221,29 @@ impl ManagementWindow {
     }
 
     pub(super) fn new_text(&mut self, cx: &mut Context<Self>) {
-        if !CAPABILITIES.native_dialogs.available() {
-            self.show_notice(self.t("Unavailable"), cx);
-            return;
-        }
         let collection = match self.section {
             Section::Collection(id) => Some(id),
             _ => None,
         };
         let title = self.t("New Text");
+        if !CAPABILITIES.native_dialogs.available() {
+            self.open_text_prompt(
+                title.clone(),
+                String::new(),
+                String::new(),
+                false,
+                None,
+                Box::new(move |m, text, _, cx| {
+                    if !text.trim().is_empty() {
+                        m.write(cx, move |db| {
+                            db.add_text(text.trim(), collection).map(|_| None)
+                        });
+                    }
+                }),
+                cx,
+            );
+            return;
+        }
         let chinese = self.chinese;
         cx.spawn(async move |weak, cx| {
             if let Some(text) = Platform::edit_text(title, String::new(), chinese).await
@@ -246,10 +261,6 @@ impl ManagementWindow {
         self.prompt_collection(id, Vec::new(), cx);
     }
     fn prompt_collection(&mut self, id: Option<Uuid>, ids: Ids, cx: &mut Context<Self>) {
-        if !CAPABILITIES.native_dialogs.available() {
-            self.show_notice(self.t("Unavailable"), cx);
-            return;
-        }
         let title = self.t(if id.is_some() {
             "Edit Collection"
         } else {
@@ -263,6 +274,35 @@ impl ManagementWindow {
             .and_then(|id| self.collection_colors.get(&id))
             .cloned()
             .unwrap_or_else(|| "blue".into());
+        if !CAPABILITIES.native_dialogs.available() {
+            let hint = self.t("Name");
+            self.open_text_prompt(
+                title,
+                hint,
+                initial,
+                false,
+                None,
+                Box::new(move |m, name, _, cx| {
+                    if name.trim().is_empty() {
+                        return;
+                    }
+                    if !ids.is_empty() {
+                        m.manage(ids, ManagementAction::AddToNewCollection(name), cx);
+                        return;
+                    }
+                    m.write(cx, move |db| {
+                        if let Some(id) = id {
+                            db.update_collection(id, name.trim(), &color)?;
+                            return Ok(None);
+                        }
+                        let id = db.create_collection(name.trim())?;
+                        Ok(Some(Section::Collection(id)))
+                    });
+                }),
+                cx,
+            );
+            return;
+        }
         let chinese = self.chinese;
         cx.spawn(async move |weak, cx| {
             if let Some(name) = Platform::prompt_text(&title, &initial, false, chinese).await
@@ -301,14 +341,11 @@ impl ManagementWindow {
                 )
             })
             .collect();
-        let mut menu = Vec::new();
-        if CAPABILITIES.native_dialogs.available() {
-            menu.push(Item(
-                self.t("Edit Collection"),
-                CollectionCommand::Edit,
-                false,
-            ));
-        }
+        let mut menu = vec![Item(
+            self.t("Edit Collection"),
+            CollectionCommand::Edit,
+            false,
+        )];
         menu.extend([
             Submenu(self.t("kind.single.color"), colors),
             Separator,
@@ -342,14 +379,11 @@ impl ManagementWindow {
     }
 
     fn collections_menu(&self) -> Vec<MenuEntry<Command>> {
-        let mut entries = Vec::new();
-        if CAPABILITIES.native_dialogs.available() {
-            entries.push(MenuEntry::Item(
-                self.t("New Collection"),
-                Command::NewCollection,
-                false,
-            ));
-        }
+        let mut entries = vec![MenuEntry::Item(
+            self.t("New Collection"),
+            Command::NewCollection,
+            false,
+        )];
         entries.extend(
             self.collections
                 .iter()
@@ -450,15 +484,19 @@ impl ManagementWindow {
                     ));
                 }
                 menu.push(Submenu(self.t("Category"), self.categories_menu(&items)));
+                if intelligence::is_enabled()
+                    && items.iter().any(|i| !i.is_sensitive && i.kind != "image")
+                {
+                    menu.push(entry("Recategorize", Command::Recategorize));
+                }
                 if single {
-                    if CAPABILITIES.native_dialogs.available() {
-                        if matches!(first.kind.as_str(), "text" | "color" | "link")
-                            && !first.is_file
-                        {
-                            menu.push(entry("Edit", Command::Edit));
-                        }
-                        menu.push(entry("Rename", Command::Rename));
+                    if CAPABILITIES.native_dialogs.available()
+                        && matches!(first.kind.as_str(), "text" | "color" | "link")
+                        && !first.is_file
+                    {
+                        menu.push(entry("Edit", Command::Edit));
                     }
+                    menu.push(entry("Rename", Command::Rename));
                     if self.section == Section::Clipboard {
                         menu.push(entry(
                             if first.is_sensitive {
@@ -507,10 +545,28 @@ impl ManagementWindow {
             Command::Change(action) => self.manage(ids, action, cx),
             Command::Delete => self.delete_items(ids, cx),
             Command::NewCollection => self.prompt_collection(None, ids, cx),
+            Command::Recategorize => self.recategorize_items(&items, cx),
             Command::Rename => {
                 let title = self.t("Rename");
-                let chinese = self.chinese;
                 let old = first.title.clone();
+                if !CAPABILITIES.native_dialogs.available() {
+                    let hint = self.t("Name");
+                    self.open_text_prompt(
+                        title,
+                        hint,
+                        old,
+                        false,
+                        None,
+                        Box::new(move |m, value, _, cx| {
+                            if !value.trim().is_empty() {
+                                m.manage(ids, ManagementAction::Rename(value), cx);
+                            }
+                        }),
+                        cx,
+                    );
+                    return;
+                }
+                let chinese = self.chinese;
                 cx.spawn(async move |weak, cx| {
                     if let Some(value) = Platform::prompt_text(&title, &old, false, chinese).await
                         && !value.trim().is_empty()
@@ -524,6 +580,62 @@ impl ManagementWindow {
             }
             Command::Edit => self.edit_item(first.clone(), ids, cx),
         }
+    }
+
+    fn recategorize_items(&mut self, items: &[ItemSummary], cx: &mut Context<Self>) {
+        let uuids: Vec<Uuid> = items.iter().filter_map(|i| i.id).collect();
+        if uuids.is_empty() {
+            return;
+        }
+        let db = self.database.clone();
+        let epoch = intelligence::classification_epoch();
+        cx.spawn(async move |weak, cx| {
+            let result = cx.background_spawn(async move {
+                SelectionPlan::prepare(&db, &uuids, epoch)
+            }).await;
+            let _ = weak.update(cx, |manager, cx| {
+                let plan = match result {
+                    Ok(plan) if manager.writable && plan.current() => plan,
+                    Ok(_) => return,
+                    Err(error) => return manager.show_notice(error.to_string(), cx),
+                };
+                if plan.has_manual {
+                    manager.confirmation = Some(Confirmation {
+                        title: manager.t("Replace Manual Categories?"),
+                        message: manager.t("These items include categories you set yourself. New results will replace them."),
+                        confirm_title: manager.t("Recategorize"),
+                        action: ConfirmationAction::ReplaceManualCategories(plan),
+                    });
+                    cx.notify();
+                } else {
+                    manager.enqueue_recategorize(plan, false, cx);
+                }
+            });
+        }).detach();
+    }
+
+    pub(super) fn enqueue_recategorize(
+        &mut self,
+        plan: SelectionPlan,
+        include_manual: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let db = self.database.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    intelligence::recategorize_selection(&db, &plan, include_manual)
+                })
+                .await;
+            let _ = weak.update(cx, |m, cx| match res {
+                Ok(n) => {
+                    m.show_notice(m.t("Queued %lld items").replace("%lld", &n.to_string()), cx);
+                    m.refresh(cx);
+                }
+                Err(err) => m.show_notice(err.to_string(), cx),
+            });
+        })
+        .detach();
     }
 
     pub(super) fn copy_items(

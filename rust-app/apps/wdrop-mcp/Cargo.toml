@@ -1,0 +1,22 @@
+[package]
+name = "wdrop-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "wdrop-mcp"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+uuid.workspace = true
+wdrop-agent-ipc = { path = "../../crates/wdrop-agent-ipc" }
+wdrop-agent-protocol = { path = "../../crates/wdrop-agent-protocol" }
+
+[dev-dependencies]
+tempfile = "3"
+wdrop-agent = { path = "../../crates/wdrop-agent" }
+wdrop-domain = { path = "../../crates/wdrop-domain" }
+wdrop-persistence = { path = "../../crates/wdrop-persistence" }

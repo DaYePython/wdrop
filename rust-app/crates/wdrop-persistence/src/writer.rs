@@ -89,6 +89,17 @@ impl<'a> Capture<'a> {
 }
 
 impl DatabaseWriter {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn database_path(&self) -> PathBuf {
+        self.connection
+            .path()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.root.join("wdrop.sqlite"))
+    }
+
     pub fn open(database: &Path) -> Result<Self, PersistenceError> {
         Self::open_with_trash(database, crate::content::trash)
     }
@@ -105,6 +116,7 @@ impl DatabaseWriter {
         connection.pragma_update(None, "temp_store", "MEMORY")?;
         crate::migrations::migrate(&mut connection, database)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
+        crate::reader::register_query_functions(&connection)?;
         let writer = Self {
             connection,
             root: root.to_owned(),

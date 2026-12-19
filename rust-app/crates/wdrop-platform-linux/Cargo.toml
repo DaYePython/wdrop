@@ -8,4 +8,8 @@ rust-version.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 wdrop-platform-api = { path = "../wdrop-platform-api" }
 wdrop-domain = { path = "../wdrop-domain" }
+wdrop-agent = { path = "../wdrop-agent" }
+wdrop-agent-ipc = { path = "../wdrop-agent-ipc" }
+libc = "0.2"
+sysinfo = "0.33"
 arboard = { version = "3", default-features = false }

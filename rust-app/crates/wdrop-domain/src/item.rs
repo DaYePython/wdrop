@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Zone {
     Clipboard,
@@ -20,7 +20,7 @@ impl Zone {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StorageMode {
     Reference,
@@ -28,7 +28,7 @@ pub enum StorageMode {
     Moved,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ItemKind {
     Image,
@@ -114,6 +114,15 @@ pub struct Item {
     pub expires_at: Option<f64>,
     pub deleted_at: Option<f64>,
     pub sync_version: i64,
+}
+
+pub fn item_excerpt(search_text: &str, is_file: bool) -> Option<&str> {
+    let text = if is_file {
+        search_text.trim_start_matches('\n').split_once('\n')?.1
+    } else {
+        search_text
+    };
+    (!text.is_empty()).then_some(text)
 }
 
 impl Item {

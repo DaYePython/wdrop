@@ -55,6 +55,13 @@ impl PlatformCapabilities {
         }
     }
 
+    pub fn has_preference_fields(key: &str) -> bool {
+        SheetPreferences::open(DEVELOPMENT_SUITE)
+            .0
+            .and_then(|defaults| defaults.dictionaryForKey(&NSString::from_str(key)))
+            .is_some()
+    }
+
     pub fn preference_fields(key: &str) -> (String, String) {
         SheetPreferences::open(DEVELOPMENT_SUITE).fields(key)
     }

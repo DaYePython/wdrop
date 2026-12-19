@@ -18,6 +18,11 @@ mod commands;
 pub(super) use commands::folder_color;
 mod controls;
 mod intelligence;
+pub(crate) use intelligence::{
+    SelectionPlan, add_category_matches, category_name, classification_epoch,
+    is_enabled as classification_enabled, recategorize_selection, recognition_unavailable,
+    retry_recognition, selectable_categories,
+};
 mod navigation;
 mod onboarding;
 mod preview;
@@ -96,6 +101,18 @@ enum ConfirmationAction {
     EmptyRecentlyDeleted,
     DeleteItems(Vec<(i64, uuid::Uuid)>),
     DeleteCollection(uuid::Uuid),
+    ReplaceManualCategories(SelectionPlan),
+}
+
+type PromptCallback =
+    Box<dyn FnOnce(&mut ManagementWindow, String, Option<String>, &mut Context<ManagementWindow>)>;
+
+struct TextPromptModal {
+    title: String,
+    subtitle: String,
+    primary_input: Entity<TextInput>,
+    secondary: Option<(String, String, Entity<TextInput>)>,
+    on_submit: PromptCallback,
 }
 
 struct Confirmation {
@@ -156,6 +173,7 @@ pub(super) struct ManagementWindow {
     storage_task: Option<Task<()>>,
     storage_busy: bool,
     confirmation: Option<Confirmation>,
+    text_prompt: Option<TextPromptModal>,
     shortcut_recording: Option<usize>,
     shortcuts: [String; 3],
     pub(super) failed_login_change: Option<bool>,
@@ -238,6 +256,7 @@ impl ManagementWindow {
             storage_task: None,
             storage_busy: false,
             confirmation: None,
+            text_prompt: None,
             shortcut_recording: None,
             shortcuts: Self::shortcut_labels(cx),
             failed_login_change: None,
@@ -412,6 +431,13 @@ impl SettingsPage {
                     "Agent access is unavailable on this platform."
                 }
             }
+            Self::AgentAccess if !cfg!(target_os = "macos") => {
+                if chinese {
+                    "允许此设备上的 AI Agent 通过 MCP 读取和整理你的条目。"
+                } else {
+                    "Let AI agents on this computer read and organize your items over MCP."
+                }
+            }
             Self::AgentAccess => "Let AI agents on this Mac read and organize your items over MCP.",
         };
         localized(key, chinese, false).to_owned()
@@ -473,13 +499,16 @@ impl ManagementWindow {
     }
 
     fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        if self.section == section || self.confirmation.is_some() {
+        if self.section == section || self.confirmation.is_some() || self.text_prompt.is_some() {
             return;
         }
         self.shortcut_recording = None;
         self.shortcut_feedback = None;
         self.notice = None;
         let previous_area = self.area;
+        if matches!(self.section, Section::Settings(SettingsPage::Categories)) {
+            self.intelligence.leave_categories();
+        }
         self.section = section.clone();
         if let Section::Settings(page) = section {
             self.area = Area::Settings;
@@ -527,7 +556,7 @@ impl ManagementWindow {
         self.set_section(Section::Settings(page), cx);
     }
 
-    fn t(&self, key: &str) -> String {
+    pub(crate) fn t(&self, key: &str) -> String {
         localized(key, self.chinese, false).to_owned()
     }
 
@@ -758,6 +787,9 @@ impl Render for ManagementWindow {
             })
             .when(self.confirmation.is_some(), |root| {
                 root.child(self.confirmation_overlay(dark, cx))
+            })
+            .when(self.text_prompt.is_some(), |root| {
+                root.child(self.text_prompt_overlay(dark, cx))
             })
     }
 }

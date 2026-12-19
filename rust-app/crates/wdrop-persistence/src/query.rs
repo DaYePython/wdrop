@@ -5,7 +5,7 @@ use serde::de::{DeserializeOwned, value::StrDeserializer};
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
-use wdrop_domain::{ItemKind, StorageMode, Zone};
+use wdrop_domain::{AgentSearchConstraints, AgentVisibility, ItemKind, StorageMode, Zone};
 
 mod facets;
 pub use facets::{ItemFacets, SourceAppFacet};
@@ -54,6 +54,8 @@ pub struct ItemQuery {
     pub offset: u32,
     /// Terms mapped to localized category names by the UI layer.
     pub category_keys: BTreeMap<String, Vec<String>>,
+    /// Extra visibility and cursor constraints used by the local Agent.
+    pub agent: Option<AgentSearchConstraints>,
 }
 
 impl ItemQuery {
@@ -66,6 +68,7 @@ impl ItemQuery {
             limit,
             offset: 0,
             category_keys: BTreeMap::new(),
+            agent: None,
         }
     }
 }
@@ -143,7 +146,7 @@ pub(super) fn query_items(
     query: &ItemQuery,
 ) -> Result<ItemQueryPage, PersistenceError> {
     let mut built = build_query(query, schema)?;
-    built.apply_filters(&query.filter, schema);
+    built.apply_filters(query, schema);
     let where_sql = built.where_sql();
     let count_sql = format!("SELECT COUNT(*) {} WHERE {}", built.from, where_sql);
     let total_count: i64 = connection.query_row(
@@ -154,8 +157,22 @@ pub(super) fn query_items(
     let total_count = count_value(total_count)?;
 
     let order = built.order_sql(query, schema);
-    let select_sql = format!(
-        "WITH page AS MATERIALIZED (
+    let select_sql =
+        if query.agent.is_some() && query.sort.is_none() && built.full_text_pattern.is_some() {
+            format!(
+                "WITH ranked AS MATERIALIZED (
+                SELECT item.rowID AS _rowID, item.createdAt AS _createdAt, {order} AS _score
+                {from} WHERE {where_sql}
+                ORDER BY _score, _createdAt DESC, _rowID DESC LIMIT ? OFFSET ?
+            )
+            SELECT {columns} FROM ranked JOIN item ON item.rowID = ranked._rowID
+            ORDER BY ranked._score, ranked._createdAt DESC, ranked._rowID DESC",
+                from = built.from,
+                columns = summary_columns(schema),
+            )
+        } else {
+            format!(
+                "WITH page AS MATERIALIZED (
             SELECT item.rowID AS _rowID, ROW_NUMBER() OVER (ORDER BY {order}) AS _ordinal
             {from}
             WHERE {where_sql}
@@ -165,12 +182,17 @@ pub(super) fn query_items(
         SELECT {columns}
         FROM page JOIN item ON item.rowID = page._rowID
         ORDER BY page._ordinal",
-        from = built.from,
-        columns = summary_columns(schema),
-    );
+                from = built.from,
+                columns = summary_columns(schema),
+            )
+        };
+    let effective_offset = query
+        .agent
+        .as_ref()
+        .map_or(query.offset, |agent| agent.offset.max(query.offset));
     let mut arguments = built.arguments;
     arguments.push(Value::Integer(i64::from(query.limit)));
-    arguments.push(Value::Integer(i64::from(query.offset)));
+    arguments.push(Value::Integer(i64::from(effective_offset)));
     let mut statement = connection.prepare(&select_sql)?;
     let rows = statement.query_map(params_from_iter(arguments.iter()), read_summary)?;
     Ok(ItemQueryPage {
@@ -232,12 +254,20 @@ fn summary_columns(schema: &QuerySchema) -> String {
     } else {
         "0"
     };
+    let preview_only = if schema.has_item_column("isPreviewOnly") {
+        "item.isPreviewOnly"
+    } else {
+        "0"
+    };
     format!(
-        "item.rowID, {id} AS itemUUID, item.title, substr(item.searchText, 1, 1001) AS searchPreview,
+        "item.rowID, {id} AS itemUUID, item.zone, item.title, substr(item.searchText, 1, 1001) AS searchPreview,
          item.sourceAppName, item.sourceApp, item.kind, item.isSensitive,
-         {renamed} AS isRenamed, CAST(item.createdAt AS TEXT) AS createdAt,
+         {renamed} AS isRenamed, {preview_only} AS isPreviewOnly,
+         {display_size} AS displaySize,
+         CAST(item.createdAt AS TEXT) AS createdAt,
          wdrop_grapheme_count(item.searchText) AS textCharacterCount,
          item.category, {stack} AS isStack, {file} AS isFile, item.byteSize, item.storage",
+        display_size = size_expression(schema),
         stack = stack_expression(schema),
         file = file_expression(schema),
     )
@@ -282,6 +312,7 @@ fn read_summary(row: &Row<'_>) -> rusqlite::Result<ItemSummary> {
         id: row
             .get::<_, Option<[u8; 16]>>("itemUUID")?
             .map(Uuid::from_bytes),
+        zone: stored_enum(row, row.as_ref().column_index("zone")?)?,
         title: row.get("title")?,
         search_text,
         text_character_count,
@@ -295,6 +326,8 @@ fn read_summary(row: &Row<'_>) -> rusqlite::Result<ItemSummary> {
         storage: stored_enum(row, row.as_ref().column_index("storage")?)?,
         is_sensitive: row.get("isSensitive")?,
         is_renamed: row.get("isRenamed")?,
+        is_preview_only: row.get("isPreviewOnly")?,
+        display_size: row.get("displaySize")?,
         created_at: row.get("createdAt")?,
         is_text_truncated,
     })
@@ -380,6 +413,32 @@ fn build_query(query: &ItemQuery, schema: &QuerySchema) -> Result<BuiltQuery, Pe
         conditions.push("item.parentRowID IS NULL".to_owned());
     }
 
+    if let Some(agent) = &query.agent {
+        let (visibility, visibility_arguments) =
+            agent_visibility_condition("item", &agent.visibility);
+        conditions.push(visibility);
+        arguments.extend(visibility_arguments);
+        if let Some(source) = &agent.source_app {
+            conditions.push(
+                "(item.sourceApp = ? COLLATE NOCASE OR item.sourceAppName = ? COLLATE NOCASE)"
+                    .to_owned(),
+            );
+            arguments.push(Value::Text(source.clone()));
+            arguments.push(Value::Text(source.clone()));
+        }
+        if let Some(until) = agent.until {
+            conditions.push("item.createdAt <= ?".to_owned());
+            arguments.push(Value::Text(timestamp(until)));
+        }
+        if let Some((date, row_id)) = agent.before {
+            conditions
+                .push("(item.createdAt < ? OR (item.createdAt = ? AND item.rowID < ?))".to_owned());
+            arguments.push(Value::Text(timestamp(date)));
+            arguments.push(Value::Text(timestamp(date)));
+            arguments.push(Value::Integer(row_id));
+        }
+    }
+
     for term in short_terms {
         conditions.push(short_term_condition(schema));
         let pattern = Value::Text(format!("%{}%", escape_like(term)));
@@ -440,7 +499,8 @@ fn build_query(query: &ItemQuery, schema: &QuerySchema) -> Result<BuiltQuery, Pe
 }
 
 impl BuiltQuery {
-    fn apply_filters(&mut self, filter: &ItemFilter, schema: &QuerySchema) {
+    fn apply_filters(&mut self, query: &ItemQuery, schema: &QuerySchema) {
+        let filter = &query.filter;
         let conditions = &mut self.conditions;
         let arguments = &mut self.arguments;
         let mut member_conditions = Vec::new();
@@ -452,17 +512,23 @@ impl BuiltQuery {
         if let Some(category) = &filter.category {
             member_conditions.push("category = ?".to_owned());
             member_arguments.push(Value::Text(category.clone()));
+        } else if let Some(agent) = &query.agent
+            && !agent.category_keys.is_empty()
+        {
+            let slots = placeholders(agent.category_keys.len());
+            member_conditions.push(format!("category IN ({slots})"));
+            member_arguments.extend(agent.category_keys.iter().cloned().map(Value::Text));
         }
         if !member_conditions.is_empty() {
             let base = member_conditions.join(" AND ");
             let parent_match = base
                 .replace("kind = ?", "item.kind = ?")
-                .replace("category = ?", "item.category = ?");
+                .replace("category ", "item.category ");
             if schema.has_item_column("parentRowID") {
                 let stack_test = stack_expression(schema);
                 let child_match = base
                     .replace("kind = ?", "child.kind = ?")
-                    .replace("category = ?", "child.category = ?");
+                    .replace("category ", "child.category ");
                 conditions.push(format!(
                     "((NOT ({stack_test}) AND {parent_match}) OR EXISTS (
                     SELECT 1 FROM item child WHERE child.parentRowID = item.rowID
@@ -488,6 +554,111 @@ impl BuiltQuery {
     }
 }
 
+pub(super) fn agent_visibility_condition(
+    alias: &str,
+    visibility: &AgentVisibility,
+) -> (String, Vec<Value>) {
+    let (row, arguments) = agent_row_condition(alias, visibility);
+    let (member, member_arguments) = agent_row_condition("protectedMember", visibility);
+    (
+        format!(
+            "{row} AND ({alias}.isStack = 0 OR NOT EXISTS (
+                SELECT 1 FROM item protectedMember
+                WHERE protectedMember.parentRowID = {alias}.rowID AND NOT ({member})
+            ))"
+        ),
+        arguments.into_iter().chain(member_arguments).collect(),
+    )
+}
+
+pub(super) fn agent_visibility_condition_including_parent(
+    alias: &str,
+    visibility: &AgentVisibility,
+) -> (String, Vec<Value>) {
+    let (row, arguments) = agent_visibility_condition(alias, visibility);
+    let (parent, parent_arguments) = agent_visibility_condition("parent", visibility);
+    (
+        format!(
+            "{row} AND ({alias}.parentRowID IS NULL OR EXISTS (
+                SELECT 1 FROM item parent
+                WHERE parent.rowID = {alias}.parentRowID AND {parent}
+            ))"
+        ),
+        arguments.into_iter().chain(parent_arguments).collect(),
+    )
+}
+
+pub(super) fn agent_row_condition(
+    alias: &str,
+    visibility: &AgentVisibility,
+) -> (String, Vec<Value>) {
+    let mut clauses = vec![
+        format!("{alias}.deletedAt IS NULL"),
+        format!("{alias}.isSensitive = 0"),
+    ];
+    let mut arguments = Vec::new();
+    if let Some(zones) = &visibility.zones {
+        if zones.is_empty() {
+            return ("0".to_owned(), arguments);
+        }
+        let marks = placeholders(zones.len());
+        clauses.push(format!("{alias}.zone IN ({marks})"));
+        arguments.extend(
+            zones
+                .iter()
+                .map(|zone| Value::Text(zone.as_db_value().to_owned())),
+        );
+    }
+    if let Some(since) = visibility.clipboard_since {
+        clauses.push(format!(
+            "({alias}.zone != 'clipboard' OR COALESCE({alias}.addedAt, {alias}.createdAt) >= ?)"
+        ));
+        arguments.push(Value::Text(timestamp(since)));
+    }
+    if !visibility.excluded_apps.is_empty() {
+        let excluded_json =
+            serde_json::to_string(&visibility.excluded_apps.iter().collect::<Vec<_>>())
+                .unwrap_or_else(|_| "[]".to_owned());
+        clauses.push(format!("NOT wdrop_app_excluded({alias}.sourceApp, ?)"));
+        arguments.push(Value::Text(excluded_json.clone()));
+        let has_legacy = visibility
+            .excluded_apps
+            .iter()
+            .any(|app| app.to_ascii_lowercase().starts_with("agent."));
+        if has_legacy {
+            clauses.push(format!(
+                "NOT wdrop_app_excluded({alias}.legacyAgentSource, ?)"
+            ));
+            arguments.push(Value::Text(excluded_json));
+        }
+    }
+    if !visibility.excluded_collections.is_empty() {
+        let marks = placeholders(visibility.excluded_collections.len());
+        clauses.push(format!(
+            "NOT EXISTS (
+                SELECT 1 FROM collectionItem
+                JOIN itemCollection ON itemCollection.rowID = collectionItem.collectionRowID
+                WHERE collectionItem.itemRowID = {alias}.rowID
+                  AND itemCollection.id IN ({marks})
+            )"
+        ));
+        arguments.extend(
+            visibility
+                .excluded_collections
+                .iter()
+                .map(|id| Value::Blob(id.as_bytes().to_vec())),
+        );
+    }
+    (clauses.join(" AND "), arguments)
+}
+
+fn timestamp(seconds: f64) -> String {
+    chrono::DateTime::<Utc>::from_timestamp_millis((seconds * 1000.0).round() as i64)
+        .unwrap_or_default()
+        .format("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string()
+}
+
 fn short_search_column_count(schema: &QuerySchema) -> usize {
     3 + usize::from(schema.has_item_column("recognizedText"))
 }
@@ -511,9 +682,11 @@ fn size_expression(schema: &QuerySchema) -> String {
     if schema.has_item_rep_size() {
         "COALESCE(item.byteSize, (SELECT totalBytes FROM itemRepSize WHERE itemRowID = item.rowID), 0)"
             .to_owned()
-    } else {
+    } else if schema.has_representation() {
         "COALESCE(item.byteSize, (SELECT SUM(length(data)) FROM representation WHERE itemRowID = item.rowID), 0)"
             .to_owned()
+    } else {
+        "COALESCE(item.byteSize, 0)".to_owned()
     }
 }
 

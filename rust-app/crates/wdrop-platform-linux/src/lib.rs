@@ -1,6 +1,10 @@
 #![cfg(target_os = "linux")]
 
 use arboard::Clipboard;
+mod agent;
+mod recognition;
+pub use agent::{UnixAgentAuthorizer, agent_authorizer};
+pub use recognition::TextRecognizer;
 use wdrop_domain::RegisteredPreferenceDefaults;
 use wdrop_platform_api::{ClipboardError, ClipboardSnapshot, LoginItemStatus, Representation};
 
@@ -16,8 +20,9 @@ pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
         drag_drop: Unsupported,
         permission_guide: Unsupported,
         updates: Unsupported,
-        agent_access: Unsupported,
+        agent_access: Fallback,
         native_dialogs: Unsupported,
+        text_recognition: Fallback,
     }
 };
 

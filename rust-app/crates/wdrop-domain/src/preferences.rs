@@ -68,6 +68,56 @@ pub const DEFAULT_IGNORED_APPS: [&str; 5] = [
     "com.apple.keychainaccess",
 ];
 
+/// Cross-platform source-app matching supporting macOS bundle identifiers,
+/// Windows/Linux full executable paths, executable basenames, and known
+/// cross-platform password manager bundle aliases.
+pub fn is_app_ignored(source_app: &str, rule: &str) -> bool {
+    let source = source_app.trim();
+    let rule = rule.trim();
+    if source.is_empty() || rule.is_empty() {
+        return false;
+    }
+    if source.eq_ignore_ascii_case(rule) {
+        return true;
+    }
+    let source_base = app_basename(source);
+    let rule_base = app_basename(rule);
+    if !source_base.is_empty()
+        && (source_base.eq_ignore_ascii_case(rule) || source_base.eq_ignore_ascii_case(rule_base))
+    {
+        return true;
+    }
+    // Map registered default macOS password-manager bundle IDs to their Windows/Linux binaries.
+    match rule {
+        "com.1password.1password" | "com.agilebits.onepassword7" => {
+            source_base.eq_ignore_ascii_case("1password.exe")
+                || source_base.eq_ignore_ascii_case("1password")
+        }
+        "com.bitwarden.desktop" => {
+            source_base.eq_ignore_ascii_case("bitwarden.exe")
+                || source_base.eq_ignore_ascii_case("bitwarden")
+        }
+        _ => false,
+    }
+}
+
+pub fn is_source_app_ignored<'a>(
+    source_app: &str,
+    rules: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    rules
+        .into_iter()
+        .any(|rule| is_app_ignored(source_app, rule))
+}
+
+fn app_basename(value: &str) -> &str {
+    value
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(value)
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum SheetDefaultTab {
     #[serde(rename = "clipboard")]
@@ -104,6 +154,8 @@ pub enum ClassificationProvider {
     TypeSafe,
     #[serde(rename = "openAI")]
     OpenAi,
+    #[serde(rename = "responses")]
+    Responses,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -112,6 +164,8 @@ pub enum GeneralModelProvider {
     Anthropic,
     #[serde(rename = "openAI")]
     OpenAi,
+    #[serde(rename = "responses")]
+    Responses,
 }
 
 /// Values registered by Swift `Preferences.registerDefaults`.

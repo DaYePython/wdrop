@@ -6,6 +6,9 @@
 
 #![cfg(target_os = "macos")]
 
+mod agent;
+mod recognition;
+pub use recognition::TextRecognizer;
 mod clipboard;
 mod drag;
 mod integration;
@@ -17,6 +20,7 @@ mod preferences;
 mod status;
 pub use integration::{PromptFocus, confirm_cut, copy_item, large_file_choice};
 
+pub use agent::{MacAgentAuthorizer, agent_authorizer};
 pub use clipboard::{ClipboardMonitor, write_clipboard, write_to_pasteboard};
 pub use drag::CardDrag;
 pub use macos::{PlatformCapabilities, WindowPlacement};
@@ -44,5 +48,6 @@ pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
         updates: Native,
         agent_access: Native,
         native_dialogs: Native,
+        text_recognition: Native,
     }
 };

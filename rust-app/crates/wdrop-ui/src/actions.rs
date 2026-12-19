@@ -318,6 +318,87 @@ impl SheetWindow {
         }));
     }
 
+    pub(super) fn recategorize_selected_cards(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::management::{SelectionPlan, classification_epoch, recategorize_selection};
+        use gpui::{PromptButton, PromptLevel};
+
+        if !self.writable || self.mutation_busy || self.dialog_task.is_some() {
+            return;
+        }
+        let ids: Vec<_> = self
+            .selected_cards()
+            .into_iter()
+            .filter_map(|item| item.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let epoch = classification_epoch();
+        let database = self.database.clone();
+        let source = database.clone();
+        self.dialog_task = Some(cx.spawn_in(window, async move |weak, cx| {
+            let result = cx.background_spawn(async move {
+                SelectionPlan::prepare(&source, &ids, epoch)
+            }).await;
+            let plan = match result {
+                Ok(plan) => plan,
+                Err(_) => {
+                    let _ = weak.update(cx, |sheet, cx| {
+                        sheet.dialog_task = None;
+                        sheet.show_notice("Unavailable", cx);
+                    });
+                    return;
+                }
+            };
+            let choice = if plan.has_manual && plan.current() {
+                let prompt = weak.update_in(cx, |sheet, window, cx| {
+                    if !sheet.shown || !sheet.writable { return None; }
+                    let mut buttons = vec![PromptButton::ok(sheet.t("Recategorize"))];
+                    if plan.has_others {
+                        buttons.push(PromptButton::new(sheet.t("Skip Manual Categories")));
+                    }
+                    buttons.push(PromptButton::cancel(sheet.t("Cancel")));
+                    Some(window.prompt(PromptLevel::Warning, sheet.t("Replace Manual Categories?"),
+                        Some(sheet.t("These items include categories you set yourself. New results will replace them.")), &buttons, cx))
+                });
+                match prompt {
+                    Ok(Some(answer)) => match answer.await {
+                        Ok(0) => Some(true),
+                        Ok(1) if plan.has_others => Some(false),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            } else {
+                Some(false)
+            };
+            let result = if let Some(include_manual) = choice && plan.current() {
+                Some(cx.background_spawn(async move {
+                    recategorize_selection(&database, &plan, include_manual)
+                }).await)
+            } else {
+                None
+            };
+            let _ = weak.update(cx, |sheet, cx| {
+                sheet.dialog_task = None;
+                if !sheet.shown { return; }
+                match result {
+                    Some(Ok(count)) => {
+                        let msg = sheet.t("Queued %lld items").replace("%lld", &count.to_string());
+                        sheet.show_notice_text(msg, cx);
+                        sheet.refresh(true, cx);
+                    }
+                    Some(Err(_)) => sheet.show_notice("Unavailable", cx),
+                    None => {}
+                }
+            });
+        }));
+    }
+
     pub(super) fn new_collection(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !CAPABILITIES.native_dialogs.available() {
             self.show_notice("Unavailable", cx);

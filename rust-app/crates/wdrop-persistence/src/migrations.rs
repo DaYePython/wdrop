@@ -107,12 +107,16 @@ fn migrate_agent_sources(db: &Connection) -> Result<(), PersistenceError> {
     while let Some(row) = sessions.next()? {
         let key: String = row.get(0)?;
         let path: String = row.get(1)?;
-        let name = path
-            .trim_end_matches('/')
-            .rsplit('/')
+        let raw_name = path
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
             .next()
             .unwrap_or_default()
             .to_lowercase();
+        let name = raw_name
+            .strip_suffix(".exe")
+            .unwrap_or(&raw_name)
+            .to_owned();
         let interpreter = match name.as_str() {
             "nodejs" => "node",
             n if n.starts_with("python3.") => "python3",

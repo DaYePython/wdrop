@@ -74,7 +74,8 @@ impl SheetWindow {
         self.close_card_menu();
         self.cancel_queries();
         let generation = self.generation;
-        let query = self.browse.query(&self.query, Local::now());
+        let mut query = self.browse.query(&self.query, Local::now());
+        crate::management::add_category_matches(&mut query);
         self.error = None;
         if !preserve_selection {
             self.loading = true;

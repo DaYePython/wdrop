@@ -12,6 +12,8 @@ mod desktop;
 #[cfg(any(windows, target_os = "linux"))]
 pub use backend::CAPABILITIES;
 #[cfg(any(windows, target_os = "linux"))]
+pub use backend::{TextRecognizer, agent_authorizer};
+#[cfg(any(windows, target_os = "linux"))]
 pub use desktop::*;
 
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]

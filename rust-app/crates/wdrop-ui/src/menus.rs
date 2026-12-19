@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Corner, IntoElement, Pixels, Point, ScrollHandle, Window,
     anchored, deferred, div, point, prelude::*, px, rgb, rgba,
 };
-use wdrop_domain::{ItemKind, StorageMode, Zone, category_title};
+use wdrop_domain::{ItemKind, StorageMode, Zone};
 use wdrop_persistence::ManagementAction;
 use wdrop_platform::{MenuEntry, Platform};
 
@@ -46,6 +46,7 @@ enum Command {
     Preview,
     Edit(bool),
     NewCollection,
+    Recategorize,
     Open,
     Reveal,
     CopyPaths,
@@ -235,7 +236,7 @@ impl SheetWindow {
                 ));
                 entries.extend(facets.categories.iter().map(|(key, count)| {
                     Entry::option(
-                        category_title(key, self.chinese),
+                        crate::management::category_name(key, self.chinese),
                         Some(*count),
                         filter.category.as_ref() == Some(key),
                         Choice::Category(Some(key.clone())),
@@ -340,24 +341,17 @@ impl SheetWindow {
                 return entries;
             }
             Menu::Categories => {
-                let category = |name: &str, key: Option<String>| {
-                    let checked = item.category == key;
+                let category = |name: String, key: Option<String>| {
+                    let checked = cards.iter().all(|c| c.category == key);
                     Entry {
                         checked,
                         ..Entry::command(name, Change(Action::SetCategory(key)))
                     }
                 };
-                entries.push(category(self.t("None"), None));
-                for &(id, en, zh) in wdrop_domain::BUILT_IN {
-                    entries.push(category(
-                        if self.chinese { zh } else { en },
-                        Some(id.to_owned()),
-                    ));
-                }
-                for (id, _) in &self.facets.categories {
-                    if !wdrop_domain::BUILT_IN.iter().any(|e| e.0 == id) {
-                        entries.push(category(id, Some(id.clone())));
-                    }
+                entries.push(category(self.t("None").to_owned(), None));
+                for id in crate::management::selectable_categories() {
+                    let display = crate::management::category_name(&id, self.chinese);
+                    entries.push(category(display, Some(id)));
                 }
                 return entries;
             }
@@ -463,6 +457,13 @@ impl SheetWindow {
                         Change(Action::SetSensitive(!item.is_sensitive)),
                     ));
                 }
+            }
+            if crate::management::classification_enabled()
+                && cards
+                    .iter()
+                    .any(|item| !item.is_sensitive && item.kind != "image")
+            {
+                entries.push(Entry::command(self.t("Recategorize"), Recategorize));
             }
             entries.push(Entry::command(
                 if library {
@@ -604,6 +605,7 @@ impl SheetWindow {
             }
             Command::Edit(rename) => self.edit_card(rename, window, cx),
             Command::NewCollection => self.new_collection(window, cx),
+            Command::Recategorize => self.recategorize_selected_cards(window, cx),
             Command::File(action) => self.storage_action(action, window, cx),
             Command::Open => self.open_card(false, window, cx),
             Command::Reveal => self.open_card(true, window, cx),
@@ -706,7 +708,7 @@ impl SheetWindow {
                 filter
                     .category
                     .as_ref()
-                    .map(|key| category_title(key, self.chinese).to_owned()),
+                    .map(|key| crate::management::category_name(key, self.chinese)),
             ),
             (Menu::Source, "Source", source),
             (

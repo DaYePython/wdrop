@@ -60,6 +60,164 @@ impl DatabaseWriter {
         self.file_lifecycle()
             .store_files(paths, zone, storage, collection, capture, files)
     }
+
+    /// Atomically imports agent-provided files into the Shelf together with provenance,
+    /// optional title override, grant/policy re-verification, and activity audit.
+    /// If the grant is revoked or audit fails, both the transaction and new blobs roll back.
+    #[allow(clippy::too_many_arguments)]
+    pub fn agent_import_files(
+        &self,
+        paths: &[PathBuf],
+        storage: StorageMode,
+        source_app: &str,
+        source_app_name: &str,
+        title: Option<&str>,
+        client_key: &str,
+        client_name: &str,
+        session_allowed: bool,
+        cancelled: &dyn Fn() -> bool,
+        verify: impl Fn(Option<&wdrop_domain::AgentClientAccess>) -> Result<(), PersistenceError>,
+    ) -> Result<(Uuid, bool), PersistenceError> {
+        if paths.is_empty() || storage == StorageMode::Moved {
+            return Err(PersistenceError::AgentInvalidArgument);
+        }
+        let guard = self.file_operation_guard()?;
+        if storage != StorageMode::Reference {
+            self.recover_locked()?;
+        }
+        let root = self.root.canonicalize()?;
+        let progress = |_: FileProgress| !cancelled();
+        let mut prepared = Vec::with_capacity(paths.len());
+        for path in paths {
+            if cancelled() {
+                return Err(PersistenceError::Cancelled);
+            }
+            prepared.push(content::prepare_with_progress(
+                path, &root, storage, &guard, &progress,
+            )?);
+        }
+        if cancelled() {
+            return Err(PersistenceError::Cancelled);
+        }
+
+        let db = self.transaction()?;
+        let initial_access =
+            crate::agent::require_grant_with_access(&db, client_key, session_allowed)?;
+        verify(initial_access.as_ref())?;
+
+        let capture = Capture::new(Some(source_app), Some(source_app_name));
+        let mut batch = content::Batch::new(&root);
+        let now = timestamp(capture.at);
+        let mode = match storage {
+            StorageMode::Reference => "reference",
+            StorageMode::Copy => "copy",
+            StorageMode::Moved => unreachable!(),
+        };
+        let health = (storage == StorageMode::Reference).then_some("ok");
+        let names: Vec<_> = prepared.iter().map(|file| file.name.as_str()).collect();
+        let locations: Vec<_> = prepared.iter().map(|file| file.path.as_str()).collect();
+
+        let parent = if prepared.len() > 1 {
+            let kind = if prepared.iter().all(|file| file.kind == prepared[0].kind) {
+                prepared[0].kind
+            } else {
+                "file"
+            };
+            let stack_title = names.join(", ");
+            let stack_search = locations.join("\n");
+            let bytes = prepared.iter().map(|file| file.size).sum::<i64>();
+            db.execute(
+                "INSERT INTO item (id, zone, storage, kind, title, searchText, isStack, sourceApp, sourceAppName,
+                    byteSize, health, isSensitive, isPreviewOnly, createdAt, lastUsedAt, useCount, syncVersion)
+                 VALUES (?1,'shelf',?2,?3,?4,?5,1,?6,?7,?8,?9,0,0,?10,?10,0,0)",
+                params![
+                    capture.id.as_bytes(),
+                    mode,
+                    kind,
+                    stack_title,
+                    stack_search,
+                    source_app,
+                    source_app_name,
+                    bytes,
+                    health,
+                    now
+                ],
+            )?;
+            Some(db.last_insert_rowid())
+        } else {
+            None
+        };
+
+        for file in &prepared {
+            batch.install(file)?;
+            let item_id = if parent.is_none() {
+                capture.id
+            } else {
+                Uuid::new_v4()
+            };
+            db.execute(
+                "INSERT INTO item (id,zone,storage,kind,title,searchText,sourceApp,sourceAppName,
+                    byteSize,health,bookmark,lastKnownPath,blobHash,parentRowID,
+                    isSensitive,isPreviewOnly,createdAt,lastUsedAt,useCount,syncVersion)
+                 VALUES (?1,'shelf',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,0,?14,?14,0,0)",
+                params![
+                    item_id.as_bytes(),
+                    mode,
+                    file.kind,
+                    file.name,
+                    file.path,
+                    source_app,
+                    source_app_name,
+                    file.size,
+                    health,
+                    file.bookmark,
+                    file.path,
+                    file.hash,
+                    parent,
+                    now
+                ],
+            )?;
+        }
+
+        let root_row = parent.unwrap_or_else(|| db.last_insert_rowid());
+        let mut sensitive = false;
+        if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+            let truncated: String = title.graphemes(true).take(200).collect();
+            sensitive |= wdrop_domain::contains_sensitive_content(&truncated);
+            db.execute(
+                "UPDATE item SET title = ?, isRenamed = 1,
+                    isSensitive = CASE WHEN ? THEN 1 ELSE isSensitive END
+                 WHERE rowID = ?",
+                params![truncated, sensitive, root_row],
+            )?;
+        }
+
+        let occurred_at = crate::agent::now_seconds();
+        crate::agent::insert_activity(
+            &db,
+            &wdrop_domain::AgentActivityRecord {
+                row_id: None,
+                client_key: client_key.into(),
+                client_name: Some(client_name.into()),
+                occurred_at,
+                tool: "add_to_shelf".into(),
+                outcome: "ok".into(),
+                item_ids: vec![capture.id],
+            },
+        )?;
+        crate::agent::prune_agent_activity(&db, occurred_at)?;
+
+        if cancelled() {
+            return Err(PersistenceError::Cancelled);
+        }
+        let latest_access =
+            crate::agent::require_grant_with_access(&db, client_key, session_allowed)?;
+        verify(latest_access.as_ref())?;
+
+        db.commit()?;
+        batch.finish();
+        Ok((capture.id, sensitive))
+    }
 }
 
 impl DatabaseReader {
@@ -550,8 +708,8 @@ pub(crate) fn refresh_stack(
     let search = names.join("\n");
     if search_only {
         db.execute(
-            "UPDATE item SET searchText = ? WHERE rowID = ?",
-            params![search, parent],
+            "UPDATE item SET searchText = ?, recognizedText = NULLIF(?, '') WHERE rowID = ?",
+            params![search, recognized, parent],
         )?;
         return Ok(());
     }

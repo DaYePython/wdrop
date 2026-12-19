@@ -1,6 +1,151 @@
 use super::*;
 
 impl ManagementWindow {
+    pub(crate) fn open_text_prompt(
+        &mut self,
+        title: String,
+        subtitle: String,
+        initial: String,
+        masked: bool,
+        secondary: Option<(String, String, String)>,
+        on_submit: PromptCallback,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder_str = subtitle.clone();
+        let primary_input = cx.new(|cx| {
+            let mut input = TextInput::with_placeholder(cx, placeholder_str.into(), masked);
+            if !initial.is_empty() {
+                input.set_text(&initial, cx);
+                input.select_all_text(cx);
+            }
+            input
+        });
+        let secondary_state = secondary.map(|(sec_label, sec_hint, sec_init)| {
+            let hint_clone = sec_hint.clone();
+            let sec_input = cx.new(|cx| {
+                let mut input = TextInput::with_placeholder(cx, hint_clone.into(), false);
+                if !sec_init.is_empty() {
+                    input.set_text(&sec_init, cx);
+                }
+                input
+            });
+            (sec_label, sec_hint, sec_input)
+        });
+        self.text_prompt = Some(TextPromptModal {
+            title,
+            subtitle,
+            primary_input,
+            secondary: secondary_state,
+            on_submit,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn resolve_text_prompt(&mut self, accepted: bool, cx: &mut Context<Self>) {
+        let Some(modal) = self.text_prompt.take() else {
+            return;
+        };
+        if accepted && self.writable {
+            let primary_val = modal.primary_input.read(cx).text().to_owned();
+            let secondary_val = modal
+                .secondary
+                .as_ref()
+                .map(|(_, _, ent)| ent.read(cx).text().to_owned());
+            (modal.on_submit)(self, primary_val, secondary_val, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn text_prompt_overlay(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(prompt) = &self.text_prompt else {
+            return div().into_any_element();
+        };
+        let input_box = |entity: Entity<TextInput>| {
+            div()
+                .w_full()
+                .h(px(30.))
+                .px(px(9.))
+                .flex()
+                .items_center()
+                .rounded(px(7.))
+                .border_1()
+                .border_color(card_border_color(dark))
+                .bg(rgb(if dark { 0x1e1e20 } else { 0xf7f7f9 }))
+                .child(entity)
+        };
+        let mut card = div()
+            .w(px(420.))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(card_border_color(dark))
+            .bg(if dark { rgb(0x303034) } else { rgb(0xffffff) })
+            .p(px(18.))
+            .shadow_lg()
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(prompt.title.clone()),
+            );
+        if !prompt.subtitle.is_empty() {
+            card = card.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(secondary_text_color(dark))
+                    .child(prompt.subtitle.clone()),
+            );
+        }
+        card = card.child(input_box(prompt.primary_input.clone()));
+        if let Some((sec_title, sec_help, sec_input)) = &prompt.secondary {
+            card = card
+                .child(
+                    div()
+                        .pt(px(4.))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(sec_title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(secondary_text_color(dark))
+                        .child(sec_help.clone()),
+                )
+                .child(input_box(sec_input.clone()));
+        }
+        card = card.child(
+            div()
+                .pt(px(4.))
+                .flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(self.action_button(
+                    self.t("Cancel"),
+                    dark,
+                    cx.listener(|this, _, _, cx| this.resolve_text_prompt(false, cx)),
+                ))
+                .child(self.action_button(
+                    self.t("Save"),
+                    dark,
+                    cx.listener(|this, _, _, cx| this.resolve_text_prompt(true, cx)),
+                )),
+        );
+        div()
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000088))
+            .child(card)
+            .into_any_element()
+    }
+
     pub(super) fn confirmation_overlay(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(confirmation) = &self.confirmation else {
             return div().into_any_element();
@@ -48,6 +193,19 @@ impl ManagementWindow {
                                 dark,
                                 cx.listener(|this, _, _, cx| this.resolve_confirmation(false, cx)),
                             ))
+                            .when(matches!(&confirmation.action, ConfirmationAction::ReplaceManualCategories(plan) if plan.has_others), |actions| {
+                                actions.child(self.action_button(
+                                    self.t("Skip Manual Categories"),
+                                    dark,
+                                    cx.listener(|manager, _, _, cx| {
+                                        if let Some(Confirmation { action: ConfirmationAction::ReplaceManualCategories(plan), .. }) = manager.confirmation.take()
+                                            && manager.writable && plan.current() {
+                                            manager.enqueue_recategorize(plan, false, cx);
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
                             .child(self.action_button(
                                 confirmation.confirm_title.clone(),
                                 dark,
@@ -438,6 +596,9 @@ impl ManagementWindow {
                 self.manage(ids, ManagementAction::DeletePermanently, cx)
             }
             ConfirmationAction::DeleteCollection(id) => self.delete_collection(id, cx),
+            ConfirmationAction::ReplaceManualCategories(plan) => {
+                self.enqueue_recategorize(plan, true, cx)
+            }
         }
     }
 }

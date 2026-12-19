@@ -7,6 +7,11 @@ rust-version.workspace = true
 
 [dependencies]
 base64 = "0.22"
+encoding_rs = "0.8"
+html5gum = "0.9"
+lopdf = { version = "0.48", default-features = false }
+roxmltree = "0.21"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 rusqlite.workspace = true
 thiserror.workspace = true
 chrono = { workspace = true, features = ["serde"] }

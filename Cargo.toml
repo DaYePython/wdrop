@@ -4,6 +4,10 @@ exclude = ["rust-app/probes/sqlite-compat"]
 members = [
     "rust-app/crates/wdrop-domain",
     "rust-app/crates/wdrop-persistence",
+    "rust-app/crates/wdrop-agent-protocol",
+    "rust-app/crates/wdrop-intelligence",
+    "rust-app/crates/wdrop-agent",
+    "rust-app/crates/wdrop-agent-ipc",
     "rust-app/crates/wdrop-platform-api",
     "rust-app/crates/wdrop-platform",
     "rust-app/crates/wdrop-platform-macos",
@@ -11,6 +15,7 @@ members = [
     "rust-app/crates/wdrop-platform-linux",
     "rust-app/crates/wdrop-ui",
     "rust-app/app",
+    "rust-app/apps/wdrop-mcp",
 ]
 
 [workspace.package]

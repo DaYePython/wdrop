@@ -3,22 +3,42 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
-app="${1:-.build/rust/wdrop-dev.app}"
-if [[ ! -x "$app/Contents/MacOS/wdrop" ]]; then
-    echo "Build wdrop-dev.app with Scripts/build-rust-app.sh first." >&2
-    exit 1
+app="${1:-.build/rust}"
+bin_dir="$app"
+suffix=
+case "$(uname -s)" in
+    Darwin)
+        app="${1:-.build/rust/wdrop-dev.app}"
+        bin_dir="$app/Contents/MacOS"
+        ;;
+    MINGW*|MSYS*|CYGWIN*) suffix=.exe ;;
+esac
+test -x "$bin_dir/wdrop$suffix"
+test -x "$bin_dir/wdrop-mcp$suffix"
+test ! -e "$bin_dir/wdrop-agent$suffix"
+python3 - "$bin_dir/wdrop-mcp$suffix" <<'PY'
+import json
+import subprocess
+import sys
+
+ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+reply = subprocess.run([sys.argv[1]], input=json.dumps(ping) + "\n", text=True,
+                       stdout=subprocess.PIPE, check=True, timeout=10)
+if json.loads(reply.stdout) != {"jsonrpc": "2.0", "id": 1, "result": {}}:
+    raise SystemExit("wdrop-mcp 的 ping 响应异常")
+print("通过 wdrop-mcp 标准输入输出检查")
+PY
+if [[ "$(uname -s)" != Darwin ]]; then
+    exit 0
 fi
 codesign --verify --deep --strict "$app"
-for helper in wdrop-agent wdrop-mcp; do
-    test -x "$app/Contents/MacOS/$helper"
-    codesign --verify --strict "$app/Contents/MacOS/$helper"
-done
+codesign --verify --strict "$bin_dir/wdrop-mcp"
 test -s "$app/Contents/Resources/AppIcon.icns"
 test -s "$app/Contents/Resources/Assets.car"
 test_dir="$(mktemp -d "${TMPDIR:-/tmp}/wdrop-bundle-test.XXXXXX")"
 trap 'rm -rf "$test_dir"' EXIT
 xcrun swiftc Scripts/RegressionTests/RustBundleWindow.swift -o "$test_dir/check-window"
-cargo run --quiet -p wdrop-persistence --example storage_parity -- seed "$test_dir"
+cargo run --locked --quiet -p wdrop-persistence --example storage_parity -- seed "$test_dir"
 python3 - "$app" "$test_dir" <<'PY'
 import hashlib
 import os
@@ -116,3 +136,4 @@ with closing(sqlite3.connect(database)) as connection:
     for card in ['small', 'medium', 'large']:
         verify('argument', connection, version, digest, card)
 PY
+codesign --verify --deep --strict "$app"

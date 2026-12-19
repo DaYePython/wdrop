@@ -1,0 +1,33 @@
+[package]
+name = "wdrop-intelligence"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+serde.workspace = true
+serde_json = "1"
+thiserror = "2"
+ureq = { version = "3", features = ["json"] }
+unicode-segmentation.workspace = true
+url = "2"
+uuid.workspace = true
+wdrop-domain = { path = "../wdrop-domain" }
+wdrop-persistence = { path = "../wdrop-persistence" }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service"] }
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile = "3"

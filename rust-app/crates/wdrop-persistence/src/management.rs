@@ -140,6 +140,159 @@ impl DatabaseWriter {
         self.apply_selection(selected, action, convert_ids, true)
     }
 
+    /// Atomically pins or assigns an item to an existing or new collection on behalf of an Agent,
+    /// recording the activity row and re-verifying grants/visibility inside the same transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn agent_organize(
+        &self,
+        row_id: i64,
+        item_id: Uuid,
+        action: ManagementAction,
+        convert_references: bool,
+        visibility: &wdrop_domain::AgentVisibility,
+        client_key: &str,
+        client_name: &str,
+        tool_name: &str,
+        session_allowed: bool,
+        cancelled: &dyn Fn() -> bool,
+        verify: impl Fn(
+            Option<&wdrop_domain::AgentClientAccess>,
+        ) -> Result<wdrop_domain::AgentVisibility, PersistenceError>,
+    ) -> Result<Option<Uuid>, PersistenceError> {
+        if !matches!(
+            action,
+            ManagementAction::Pin
+                | ManagementAction::AddToCollection(_)
+                | ManagementAction::AddToNewCollection(_)
+        ) {
+            return Err(PersistenceError::AgentInvalidArgument);
+        }
+        let selected = [(row_id, item_id)];
+        let copies = if convert_references {
+            let groups = self.reference_snapshot(&selected, &action, true)?;
+            let root = self.root.join(".").canonicalize()?;
+            let mut staged_files = Vec::new();
+            for group in &groups {
+                if cancelled() {
+                    return Err(PersistenceError::Cancelled);
+                }
+                staged_files.push(group.prepare(&root)?);
+            }
+            Some(StagedCopies {
+                groups,
+                files: staged_files,
+            })
+        } else {
+            None
+        };
+        if cancelled() {
+            return Err(PersistenceError::Cancelled);
+        }
+
+        let db = self.transaction()?;
+        let initial_access =
+            crate::agent::require_grant_with_access(&db, client_key, session_allowed)?;
+
+        // Verify the item is still visible to this agent inside the write transaction.
+        let (vis_sql, vis_args) =
+            crate::query::agent_visibility_condition_including_parent("item", visibility);
+        let mut check_values = vec![rusqlite::types::Value::Blob(item_id.as_bytes().to_vec())];
+        check_values.extend(vis_args);
+        let visible_exists: bool = db.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM item WHERE id = ? AND {vis_sql})"),
+            rusqlite::params_from_iter(check_values),
+            |row| row.get(0),
+        )?;
+        if !visible_exists {
+            let unrestricted: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM item WHERE id = ? AND deletedAt IS NULL AND isSensitive = 0)",
+                [item_id.as_bytes()],
+                |row| row.get(0),
+            )?;
+            return Err(if unrestricted {
+                PersistenceError::AgentZoneNotAllowed
+            } else {
+                PersistenceError::AgentNotFound
+            });
+        }
+
+        let ids = selected_ids(&db, &selected, &action, true)?;
+        let _ = LibraryUndo::detach(&db, &ids, None)?;
+        let mut batch = content::Batch::new(&self.root);
+        if let Some(copies) = copies {
+            copies.install(&db, &ids, &mut batch)?;
+        }
+
+        let target_collection = match action {
+            ManagementAction::Pin => {
+                pin(&db, &ids)?;
+                None
+            }
+            ManagementAction::AddToCollection(collection) => {
+                if visibility.excluded_collections.contains(&collection) {
+                    return Err(PersistenceError::AgentNotFound);
+                }
+                pin(&db, &ids)?;
+                let _ = collections::add_items(&db, &ids, collection)?;
+                Some(collection)
+            }
+            ManagementAction::AddToNewCollection(name) => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return Err(PersistenceError::AgentInvalidArgument);
+                }
+                // Reuse existing case-insensitive collection name if present (matching Swift createCollection/add).
+                let existing: Option<Uuid> = db
+                    .query_row(
+                        "SELECT id FROM itemCollection WHERE name = ? COLLATE NOCASE LIMIT 1",
+                        [trimmed],
+                        |row| Ok(Uuid::from_bytes(row.get(0)?)),
+                    )
+                    .optional()?;
+                let collection = match existing {
+                    Some(col) if visibility.excluded_collections.contains(&col) => {
+                        return Err(PersistenceError::AgentNotFound);
+                    }
+                    Some(col) => col,
+                    None => collections::insert_collection(&db, trimmed)?,
+                };
+                pin(&db, &ids)?;
+                let _ = collections::add_items(&db, &ids, collection)?;
+                Some(collection)
+            }
+            _ => unreachable!(),
+        };
+
+        let occurred_at = crate::agent::now_seconds();
+        crate::agent::insert_activity(
+            &db,
+            &wdrop_domain::AgentActivityRecord {
+                row_id: None,
+                client_key: client_key.into(),
+                client_name: Some(client_name.into()),
+                occurred_at,
+                tool: tool_name.into(),
+                outcome: "ok".into(),
+                item_ids: vec![item_id],
+            },
+        )?;
+        crate::agent::prune_agent_activity(&db, occurred_at)?;
+
+        if cancelled() {
+            return Err(PersistenceError::Cancelled);
+        }
+        let latest_access =
+            crate::agent::require_grant_with_access(&db, client_key, session_allowed)?;
+        let latest_visibility = verify(latest_access.as_ref().or(initial_access.as_ref()))?;
+        if latest_visibility != *visibility {
+            return Err(PersistenceError::AgentZoneNotAllowed);
+        }
+
+        db.commit()?;
+        batch.finish();
+        Ok(target_collection)
+    }
+
     fn apply_selection(
         &self,
         selected: &[(i64, Uuid)],

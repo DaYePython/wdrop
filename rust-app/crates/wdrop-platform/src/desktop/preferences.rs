@@ -82,6 +82,10 @@ impl Platform {
         );
     }
 
+    pub fn has_preference_fields(key: &str) -> bool {
+        read_value(key).is_some_and(|value| value.is_object())
+    }
+
     pub fn preference_fields(key: &str) -> (String, String) {
         let value = read_value(key).unwrap_or(Value::Null);
         (

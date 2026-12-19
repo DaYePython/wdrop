@@ -63,16 +63,25 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    masked: bool,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
 }
 
 impl TextInput {
     pub fn new(cx: &mut Context<Self>, placeholder: &'static str) -> Self {
+        Self::with_placeholder(cx, placeholder.into(), false)
+    }
+
+    pub fn with_placeholder(
+        cx: &mut Context<Self>,
+        placeholder: SharedString,
+        masked: bool,
+    ) -> Self {
         Self {
             focus: cx.focus_handle(),
             content: SharedString::default(),
-            placeholder: placeholder.into(),
+            placeholder,
             scroll_x: px(0.),
             selected_range: 0..0,
             selection_reversed: false,
@@ -80,6 +89,7 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            masked,
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -487,8 +497,24 @@ impl Element for TextInputElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let is_placeholder = input.text().is_empty();
+        let bullet = '•';
+        let bullet_bytes = bullet.len_utf8();
+        let map_masked_offset = |byte_idx: usize| -> usize {
+            if !input.masked || is_placeholder {
+                byte_idx
+            } else {
+                input.text()[..byte_idx.min(input.text().len())]
+                    .chars()
+                    .count()
+                    * bullet_bytes
+            }
+        };
         let display_text: SharedString = if is_placeholder {
             input.placeholder.clone()
+        } else if input.masked {
+            std::iter::repeat_n(bullet, input.text().chars().count())
+                .collect::<String>()
+                .into()
         } else {
             input.content.clone()
         };
@@ -506,7 +532,9 @@ impl Element for TextInputElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let runs = if !input.masked
+            && let Some(marked_range) = input.marked_range.as_ref()
+        {
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -539,7 +567,7 @@ impl Element for TextInputElement {
         let cursor_index = if is_placeholder {
             0
         } else {
-            input.cursor_offset()
+            map_masked_offset(input.cursor_offset())
         };
         let cursor_x = line.x_for_index(cursor_index);
         let visible_width = (bounds.size.width - px(2.)).max(px(0.));
@@ -561,17 +589,13 @@ impl Element for TextInputElement {
                 )),
             )
         } else {
+            let sel_start = map_masked_offset(input.selected_range.start);
+            let sel_end = map_masked_offset(input.selected_range.end);
             (
                 Some(fill(
                     Bounds::from_corners(
-                        point(
-                            left + line.x_for_index(input.selected_range.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            left + line.x_for_index(input.selected_range.end),
-                            bounds.bottom(),
-                        ),
+                        point(left + line.x_for_index(sel_start), bounds.top()),
+                        point(left + line.x_for_index(sel_end), bounds.bottom()),
                     ),
                     rgba(0x337fc7aa),
                 )),

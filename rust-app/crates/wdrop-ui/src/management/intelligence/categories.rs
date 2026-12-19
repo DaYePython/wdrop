@@ -5,9 +5,17 @@ use wdrop_platform::CAPABILITIES;
 pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     let state = &form.m.intelligence;
     let catalog = &state.catalog;
-    let mut custom = vec![form.row(if catalog.custom.is_empty() {"No custom categories yet"} else {"Your Categories"},
+    let mut custom = vec![form.row(
+        if catalog.custom.is_empty() {
+            "No custom categories yet"
+        } else {
+            "Your Categories"
+        },
         Some(&form.t("After changing the list, use Recategorize in Smart Categories to update existing items.")),
-        form.button("add-category","Add Category",CAPABILITIES.native_dialogs.available() && catalog.can_add(),|m,cx| edit(m,None,cx)))];
+        form.button("add-category", "Add Category", catalog.can_add(), |m, cx| {
+            edit(m, None, cx)
+        }),
+    )];
     for (i, category) in catalog.custom.iter().enumerate() {
         let key = &category.key;
         custom.push(entry(form, i, key, Some(&category.description), true));
@@ -57,7 +65,7 @@ fn entry(form: &Form, index: usize, key: &str, detail: Option<&str>, custom: boo
     let edit_key = key.to_owned();
     let mut actions = controls().child(form.action(
         icon_button(("edit-category", index), "pencil", form.dark),
-        CAPABILITIES.native_dialogs.available(),
+        true,
         move |m, cx| edit(m, Some(edit_key.clone()), cx),
     ));
     if custom {
@@ -89,7 +97,7 @@ fn entry(form: &Form, index: usize, key: &str, detail: Option<&str>, custom: boo
     )
 }
 
-fn edit(m: &ManagementWindow, key: Option<String>, cx: &mut Cx) {
+fn edit(m: &mut ManagementWindow, key: Option<String>, cx: &mut Cx) {
     let catalog = &m.intelligence.catalog;
     let revision = m.intelligence.revision;
     let custom = catalog
@@ -103,6 +111,50 @@ fn edit(m: &ManagementWindow, key: Option<String>, cx: &mut Cx) {
         .cloned()
         .unwrap_or_default();
     let description = custom.map(|c| c.description.clone()).unwrap_or_default();
+
+    let chinese = m.chinese;
+    if !CAPABILITIES.native_dialogs.available() {
+        let modal_title = if key.is_none() {
+            m.t("Add Category")
+        } else {
+            m.t("Name")
+        };
+        let name_hint = if built_in {
+            m.t("Leave empty to use the default name.")
+        } else {
+            m.t("Name")
+        };
+        let secondary = (!built_in).then(|| {
+            (
+                m.t("Description"),
+                m.t("Describe what belongs here in English. The service uses this to decide."),
+                description.clone(),
+            )
+        });
+        let key_clone = key.clone();
+        m.open_text_prompt(
+            modal_title,
+            name_hint,
+            name,
+            false,
+            secondary,
+            Box::new(move |m, raw_name, raw_desc, cx| {
+                apply_category_edit(
+                    m,
+                    revision,
+                    key_clone.clone(),
+                    built_in,
+                    raw_name.trim(),
+                    raw_desc.unwrap_or_default().trim(),
+                    chinese,
+                    cx,
+                );
+            }),
+            cx,
+        );
+        return;
+    }
+
     let title = if built_in {
         format!(
             "{} · {}",
@@ -117,12 +169,11 @@ fn edit(m: &ManagementWindow, key: Option<String>, cx: &mut Cx) {
         m.t("Description"),
         m.t("Describe what belongs here in English. The service uses this to decide.")
     );
-    let chinese = m.chinese;
     cx.spawn(async move |weak, cx| {
         let Some(name) = Platform::prompt_text(&title, &name, false, chinese).await else {
             return;
         };
-        let name = name.trim();
+        let name = name.trim().to_owned();
         let description = if built_in || name.is_empty() {
             String::new()
         } else {
@@ -133,44 +184,51 @@ fn edit(m: &ManagementWindow, key: Option<String>, cx: &mut Cx) {
             value.trim().to_owned()
         };
         let _ = weak.update(cx, |m, cx| {
-            if !m.writable || revision != m.intelligence.revision {
-                return;
-            }
-            if !built_in && (name.is_empty() || description.is_empty()) {
-                m.intelligence.error = Some(
-                    if chinese {
-                        "请输入名称和描述。"
-                    } else {
-                        "Enter a name and description."
-                    }
-                    .into(),
-                );
-                cx.notify();
-                return;
-            }
-            let catalog = &mut m.intelligence.catalog;
-            match key {
-                None => {
-                    catalog.add(name, &description, &description);
-                }
-                Some(key) if built_in => {
-                    if name.is_empty() {
-                        catalog.renamed.remove(&key);
-                    } else {
-                        catalog.renamed.insert(key, name.to_owned());
-                    }
-                }
-                Some(key) => {
-                    if let Some(category) = catalog.custom.iter_mut().find(|c| c.key == key) {
-                        category.name = name.into();
-                        category.description = description;
-                    }
-                }
-            }
-            commit(m, cx);
+            apply_category_edit(m, revision, key, built_in, &name, &description, chinese, cx);
         });
     })
     .detach();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_category_edit(
+    m: &mut ManagementWindow,
+    revision: u64,
+    key: Option<String>,
+    built_in: bool,
+    name: &str,
+    description: &str,
+    chinese: bool,
+    cx: &mut Cx,
+) {
+    if !m.writable || revision != m.intelligence.revision {
+        return;
+    }
+    if !built_in && (name.is_empty() || description.is_empty()) {
+        m.intelligence.error = Some(
+            if chinese {
+                "请输入名称和描述。"
+            } else {
+                "Enter a name and description."
+            }
+            .into(),
+        );
+        cx.notify();
+        return;
+    }
+    let catalog = &mut m.intelligence.catalog;
+    match key {
+        None => {
+            catalog.add(name, description, description);
+        }
+        Some(key) if built_in => {
+            catalog.rename_builtin(&key, name);
+        }
+        Some(key) => {
+            catalog.update_custom(&key, name, description);
+        }
+    }
+    commit(m, cx);
 }
 
 fn delete(m: &mut ManagementWindow, cx: &mut Cx) {
@@ -181,10 +239,7 @@ fn delete(m: &mut ManagementWindow, cx: &mut Cx) {
         m.intelligence.error = Some(Failure::Storage.message(m.chinese));
         return;
     }
-    m.intelligence
-        .catalog
-        .custom
-        .retain(|category| category.key != key);
+    m.intelligence.catalog.remove_custom(&key);
     commit(m, cx);
 }
 

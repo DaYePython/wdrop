@@ -1,10 +1,12 @@
 use super::*;
+use wdrop_intelligence::mask_api_key;
 use wdrop_platform::CAPABILITIES;
 
 #[derive(Default)]
 pub(super) struct Model {
     settings: Option<Settings>,
     saved: bool,
+    masked_key: Option<String>,
     reusable: bool,
     models: Vec<String>,
     expanded: bool,
@@ -13,17 +15,26 @@ pub(super) struct Model {
 }
 
 impl Model {
+    pub(super) fn uses_local_http(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|settings| settings.inner.uses_local_http())
+    }
+
     pub fn load(provider: Provider, writable: bool) -> Self {
         let settings = Settings::load(provider);
         let mut model = Self::default();
         if writable {
-            match provider.key() {
-                Ok(Some(_)) => model.saved = true,
+            match client::read_key(provider) {
+                Ok(Some(secret)) => {
+                    model.saved = true;
+                    model.masked_key = Some(mask_api_key(&secret));
+                }
                 Err(error) => model.result = Some(Err(error)),
                 Ok(None) => {
                     model.reusable = provider == Provider::Chat
                         && settings.url() == provider.default_url()
-                        && matches!(Provider::Decisions.key(), Ok(Some(_)))
+                        && matches!(client::read_key(Provider::Decisions), Ok(Some(_)))
                 }
             }
         }
@@ -31,9 +42,15 @@ impl Model {
         model
     }
 
-    fn key_status(&self, chinese: bool) -> Option<&'static str> {
-        self.has_key()
-            .then(|| crate::localized("Configured", chinese, false))
+    fn key_status(&self, chinese: bool) -> Option<String> {
+        if !self.has_key() {
+            return None;
+        }
+        let configured = crate::localized("Configured", chinese, false);
+        Some(match &self.masked_key {
+            Some(mask) => format!("{configured} · {mask}"),
+            None => configured.to_owned(),
+        })
     }
 
     fn has_key(&self) -> bool {
@@ -44,6 +61,14 @@ impl Model {
                     | Failure::KeychainSave
                     | Failure::MissingKey))
             )
+    }
+
+    pub(super) fn needs_model(&self) -> bool {
+        self.has_key()
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.model().is_empty())
     }
 
     pub fn configured(&self) -> bool {
@@ -60,7 +85,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     let Some(settings) = &model.settings else {
         return form.section("Models", vec![]);
     };
-    let provider = settings.provider;
+    let provider = settings.provider();
     let is_general = provider.general();
     let title = if is_general {
         "General Model"
@@ -68,18 +93,25 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
         "Decision Model"
     };
     let options = if is_general {
-        [Provider::Anthropic, Provider::Chat]
+        [Provider::Anthropic, Provider::Chat, Provider::Responses]
     } else {
-        [Provider::Jev, Provider::Decisions]
+        [
+            Provider::Jev,
+            Provider::Decisions,
+            Provider::ResponsesClassifier,
+        ]
     };
-    let mut services = controls();
+    let mut services = div().flex().flex_wrap().justify_end().gap(px(6.));
     for option in options {
         services = services.child(form.choice(
             option.account(),
             option.name().into(),
             provider == option,
             move |m, _| {
-                option.select();
+                if client::selected_provider(is_general) == option {
+                    return;
+                }
+                client::select_provider(option);
                 changed(m, option);
             },
         ));
@@ -87,19 +119,31 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     let mut rows = vec![form.row("Service", None, services)];
     let mut address = settings.url().to_owned();
     match provider {
-        Provider::Decisions => address.push_str(&format!("\n{}",form.t("For Azure OpenAI, enter https://<resource>.openai.azure.com/openai/v1."))),
-        Provider::Chat => address.push_str(&format!("\n{}",form.t("Works with services compatible with OpenAI Chat Completions. Enter their server address."))),
+        Provider::Responses | Provider::ResponsesClassifier => address.push_str(if form.m.chinese {
+            "\n填写 API 基地址，不含 /responses。仅本机回环 IP 加端口可用 HTTP，根地址自动补 /v1。"
+        } else {
+            "\nEnter the API base without /responses. HTTP requires a loopback IP and port. A bare origin uses /v1."
+        }),
+        Provider::Decisions => address.push_str(&format!(
+            "\n{}",
+            form.t("For Azure OpenAI, enter https://<resource>.openai.azure.com/openai/v1.")
+        )),
+        Provider::Chat => address.push_str(if form.m.chinese {
+            "\n兼容 OpenAI Chat Completions。填写 API 基地址，不含 /chat/completions。本机回环 IP 加端口可用 HTTP。"
+        } else {
+            "\nEnter the API base without /chat/completions. HTTP requires a loopback IP and port."
+        }),
         _ => {}
+    }
+    if model.uses_local_http() {
+        address.push_str(local_gateway_notice(form.m.chinese));
     }
     rows.push(form.row(
         "Server Address",
         Some(&address),
-        form.button(
-            ("server", index),
-            "Edit",
-            CAPABILITIES.native_dialogs.available(),
-            move |m, cx| edit(m, index, Field::Url, cx),
-        ),
+        form.button(("server", index), "Edit", true, move |m, cx| {
+            edit(m, index, Field::Url, cx)
+        }),
     ));
     let saved = model.saved;
     let mut keys = controls().child(form.button(
@@ -109,7 +153,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
         } else {
             "Paste your API key"
         },
-        CAPABILITIES.native_dialogs.available(),
+        true,
         move |m, cx| edit(m, index, Field::Key, cx),
     ));
     if saved {
@@ -119,7 +163,8 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
             }),
         );
     }
-    rows.push(form.row("API Key", model.key_status(form.m.chinese), keys));
+    let status_text = model.key_status(form.m.chinese);
+    rows.push(form.row("API Key", status_text.as_deref(), keys));
     if model.reusable {
         rows.push(form.row(
             "OpenAI",
@@ -132,7 +177,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
                     if Settings::load(Provider::Chat).url() != Provider::Chat.default_url() {
                         return;
                     }
-                    match Provider::Decisions.key() {
+                    match client::read_key(Provider::Decisions) {
                         Ok(Some(key)) => store(m, Provider::Chat, Some(&key)),
                         _ => m.intelligence.models[1].result = Some(Err(Failure::Keychain)),
                     }
@@ -143,7 +188,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     let mut model_actions = controls().child(form.button(
         ("edit-model", index),
         "Edit",
-        CAPABILITIES.native_dialogs.available(),
+        true,
         move |m, cx| edit(m, index, Field::Model, cx),
     ));
     if !model.models.is_empty() {
@@ -219,7 +264,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     actions = actions.child(form.button(
         ("test-model", index),
         "Test Connection",
-        ready,
+        ready && model.configured(),
         move |m, cx| request(m, index, false, cx),
     ));
     let status = match &model.result {
@@ -234,7 +279,13 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
         }
         None => form.t("Status"),
     };
-    let info = if is_general {
+    let info = if provider == Provider::ResponsesClassifier {
+        if form.m.chinese {
+            "智能分类会将条目摘要和类目列表发送到 Responses 接口。仅接受列表中的类目及置信度。"
+        } else {
+            "Smart Categories sends item summaries and categories to Responses. Only a listed category and confidence are accepted."
+        }
+    } else if is_general {
         "Suggest Categories uses it to propose new categories. Nothing is sent until you start it in Category List and confirm."
     } else {
         "Smart Categories uses it to pick a category from the list. It only returns decisions and can't write text."
@@ -243,36 +294,74 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     form.section(title, rows)
 }
 
+pub(super) fn local_gateway_notice(chinese: bool) -> &'static str {
+    if chinese {
+        "\nwdrop 通过 HTTP 连接本机网关，网关可能将请求转发到远程服务。"
+    } else {
+        "\nwdrop connects to a local gateway over HTTP. The gateway may forward requests to a remote service."
+    }
+}
+
 #[derive(Clone, Copy)]
-enum Field {
+pub(crate) enum Field {
     Key,
     Model,
     Url,
 }
 
-fn edit(m: &ManagementWindow, index: usize, field: Field, cx: &mut Cx) {
+fn edit(m: &mut ManagementWindow, index: usize, field: Field, cx: &mut Cx) {
     let Some(settings) = m.intelligence.models[index].settings.clone() else {
         return;
     };
-    let (title, initial) = match field {
-        Field::Key => (m.t("API Key"), String::new()),
+    let provider = settings.provider();
+    let (title, hint, initial, secure) = match field {
+        Field::Key => (
+            m.t("API Key"),
+            provider.name().to_owned(),
+            String::new(),
+            true,
+        ),
         Field::Model => (
-            format!("{} · {}", m.t("Model"), settings.provider.default_model()),
-            settings.model.clone(),
+            m.t("Model"),
+            provider.default_model().to_owned(),
+            settings.raw_model().to_owned(),
+            false,
         ),
         Field::Url => (
-            format!(
-                "{} · {}",
-                m.t("Server Address"),
-                settings.provider.default_url()
-            ),
-            settings.url.clone(),
+            m.t("Server Address"),
+            provider.default_url().to_owned(),
+            settings.raw_url().to_owned(),
+            false,
         ),
+    };
+    if !CAPABILITIES.native_dialogs.available() {
+        m.open_text_prompt(
+            title,
+            hint,
+            initial,
+            secure,
+            None,
+            Box::new(move |m, primary, _, cx| {
+                if !m.writable || m.intelligence.models[index].settings.as_ref() != Some(&settings)
+                {
+                    return;
+                }
+                commit(m, provider, field, primary.trim());
+                cx.notify();
+            }),
+            cx,
+        );
+        return;
+    }
+
+    let prompt_title = if hint.is_empty() || matches!(field, Field::Key) {
+        title
+    } else {
+        format!("{title} · {hint}")
     };
     let chinese = m.chinese;
     cx.spawn(async move |weak, cx| {
-        let Some(value) =
-            Platform::prompt_text(&title, &initial, matches!(field, Field::Key), chinese).await
+        let Some(value) = Platform::prompt_text(&prompt_title, &initial, secure, chinese).await
         else {
             return;
         };
@@ -280,14 +369,14 @@ fn edit(m: &ManagementWindow, index: usize, field: Field, cx: &mut Cx) {
             if !m.writable || m.intelligence.models[index].settings.as_ref() != Some(&settings) {
                 return;
             }
-            commit(m, settings.provider, field, value.trim());
+            commit(m, provider, field, value.trim());
             cx.notify();
         });
     })
     .detach();
 }
 
-fn commit(m: &mut ManagementWindow, provider: Provider, field: Field, value: &str) {
+pub(super) fn commit(m: &mut ManagementWindow, provider: Provider, field: Field, value: &str) {
     let index = provider.general() as usize;
     let mut settings = Settings::load(provider);
     match field {
@@ -297,8 +386,8 @@ fn commit(m: &mut ManagementWindow, provider: Provider, field: Field, value: &st
             }
             return;
         }
-        Field::Model => settings.model = value.into(),
-        Field::Url => settings.url = value.into(),
+        Field::Model => settings.set_model(value.into()),
+        Field::Url => settings.set_url(value.into()),
     }
     if !settings.valid() {
         m.intelligence.models[index].result = Some(Err(Failure::Connection));
@@ -308,7 +397,7 @@ fn commit(m: &mut ManagementWindow, provider: Provider, field: Field, value: &st
     if m.intelligence.models[index].settings.as_ref() == Some(&settings) {
         return;
     }
-    Platform::set_preference_fields(provider.fields(), &settings.model, &settings.url);
+    Platform::set_preference_fields(provider.fields(), settings.raw_model(), settings.raw_url());
     let list = std::mem::take(&mut m.intelligence.models[index].models);
     changed(m, provider);
     if matches!(field, Field::Model) {
@@ -317,7 +406,7 @@ fn commit(m: &mut ManagementWindow, provider: Provider, field: Field, value: &st
 }
 
 fn store(m: &mut ManagementWindow, provider: Provider, key: Option<&str>) {
-    match provider.store(key) {
+    match client::store_key(provider, key) {
         Ok(()) => changed(m, provider),
         Err(err) => {
             let model = &mut m.intelligence.models[provider.general() as usize];
@@ -333,10 +422,10 @@ fn changed(m: &mut ManagementWindow, provider: Provider) {
         Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false);
         Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, false);
         queue::invalidate();
-        if Provider::selected(true) == Provider::Chat {
+        if client::selected_provider(true) == Provider::Chat {
             m.intelligence.models[1].reusable = !m.intelligence.models[1].saved
                 && Settings::load(Provider::Chat).url() == Provider::Chat.default_url()
-                && matches!(Provider::Decisions.key(), Ok(Some(_)));
+                && matches!(client::read_key(Provider::Decisions), Ok(Some(_)));
         }
     }
     m.intelligence.models[provider.general() as usize] = Model::load(provider, true);
@@ -347,7 +436,12 @@ fn request(m: &mut ManagementWindow, index: usize, listing: bool, cx: &mut Cx) {
     let Some(settings) = model.settings.clone() else {
         return;
     };
-    if !m.writable || !model.has_key() || !settings.valid() || model.request.is_some() {
+    if !m.writable
+        || !model.has_key()
+        || !settings.valid()
+        || (!listing && !model.configured())
+        || model.request.is_some()
+    {
         return;
     }
     let id = uuid::Uuid::new_v4();
@@ -375,7 +469,14 @@ fn request(m: &mut ManagementWindow, index: usize, listing: bool, cx: &mut Cx) {
             match result {
                 Ok((names, _)) if listing => {
                     model.models = names;
-                    model.expanded = true;
+                    model.expanded = !model.models.is_empty();
+                    if !model.expanded {
+                        model.result = Some(Ok(if m.chinese {
+                            "服务未返回可用模型，请手动输入模型名称。".into()
+                        } else {
+                            "No models returned. Enter a model name manually.".into()
+                        }));
+                    }
                 }
                 Ok((_, name)) => {
                     if index == 0 {
@@ -386,14 +487,7 @@ fn request(m: &mut ManagementWindow, index: usize, listing: bool, cx: &mut Cx) {
                     }
                     model.result = Some(Ok(name.map_or(connected, |v| actual.replace("%@", &v))));
                 }
-                Err(err) => {
-                    if index == 0 && err == Failure::InvalidKey {
-                        Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false);
-                        Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_REJECTED, true);
-                        queue::invalidate();
-                    }
-                    model.result = Some(Err(err));
-                }
+                Err(err) => model.result = Some(Err(err)),
             }
             cx.notify();
         });
@@ -414,9 +508,11 @@ mod tests {
         ] {
             let mut model = Model {
                 settings: Some(Settings {
-                    provider: Provider::Jev,
-                    model: String::new(),
-                    url: String::new(),
+                    inner: wdrop_intelligence::Settings::load(
+                        Provider::Jev,
+                        String::new(),
+                        String::new(),
+                    ),
                 }),
                 saved: true,
                 ..Model::default()
@@ -442,8 +538,10 @@ mod tests {
                     Provider::Decisions,
                     Provider::Anthropic,
                     Provider::Chat,
+                    Provider::Responses,
+                    Provider::ResponsesClassifier,
                 ] {
-                    let _ = provider.store(None);
+                    let _ = client::store_key(provider, None);
                 }
                 Platform::clear_smoke_preferences();
             }
@@ -464,8 +562,10 @@ mod tests {
                 Provider::Decisions,
                 Provider::Anthropic,
                 Provider::Chat,
+                Provider::Responses,
+                Provider::ResponsesClassifier,
             ] {
-                provider.select();
+                client::select_provider(provider);
                 changed(m, provider);
                 let index = provider.general() as usize;
                 commit(m, provider, Field::Model, "selected-model");
@@ -475,9 +575,9 @@ mod tests {
                 commit(m, provider, Field::Key, &key);
                 let model = &m.intelligence.models[index];
                 assert!(model.configured());
-                assert_eq!(model.key_status(false), Some("Configured"));
-                assert_eq!(model.key_status(true), Some("已配置"));
-                assert!(provider.key().unwrap().as_ref() == Some(&key));
+                assert!(model.key_status(false).unwrap().starts_with("Configured"));
+                assert!(model.key_status(true).unwrap().starts_with("已配置"));
+                assert!(client::read_key(provider).unwrap().as_ref() == Some(&key));
                 assert!(!Model::load(provider, false).configured());
                 assert_eq!(
                     Platform::preference_fields(provider.fields()),
@@ -485,7 +585,7 @@ mod tests {
                 );
                 store(m, provider, None);
                 assert!(!m.intelligence.models[index].configured());
-                assert!(provider.key().unwrap().is_none());
+                assert!(client::read_key(provider).unwrap().is_none());
             }
         });
     }

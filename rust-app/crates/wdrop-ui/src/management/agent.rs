@@ -9,6 +9,7 @@ use std::{collections::HashSet, path::Path};
 use wdrop_domain::PreferenceKey as Pref;
 use wdrop_platform::Platform;
 
+mod approval;
 mod bridge;
 
 const ENABLED: &str = Pref::AGENT_ACCESS_ENABLED;
@@ -40,6 +41,7 @@ pub(super) struct Agent {
     sessions: Vec<Session>,
     activity: Vec<Activity>,
     setups: Vec<Setup>,
+    setup_busy: bool,
     preview: Option<Preview>,
     notice: Option<String>,
     expanded: HashSet<String>,
@@ -75,9 +77,13 @@ impl Agent {
             cx.read_global::<Bridge, _>(|bridge, _| self.sync(bridge));
         } else {
             self.helper_available = false;
+            self.disclosure = false;
             self.clients.clear();
             self.sessions.clear();
             self.activity.clear();
+            self.preview = None;
+            self.setups.clear();
+            self.notice = None;
         }
         if connected && !self.observing {
             cx.observe_global::<Bridge>(|manager, cx| {
@@ -88,35 +94,42 @@ impl Agent {
             self.observing = true;
         }
         if connected {
-            cx.update_global::<Bridge, _>(|bridge, _| {
+            cx.update_global::<Bridge, _>(|bridge, cx| {
                 if bridge.available(database, writable) {
-                    bridge.send(json!({"action":"apply"}));
-                    bridge.refresh();
+                    bridge.send(json!({"action":"apply"}), cx);
+                    bridge.send(json!({"action":"check"}), cx);
                 }
             });
         }
     }
 
     fn sync(&mut self, bridge: &Bridge) {
+        if !self.writable || self.database != bridge.database {
+            return;
+        }
         self.enabled = enabled();
         self.helper_available =
             bridge.available(&self.database, self.writable) && !bridge.status.helper.is_empty();
+        if !self.helper_available {
+            self.disclosure = false;
+        }
         self.status = bridge.status.clone();
         self.clients = bridge.clients.clone();
         self.sessions = bridge.status.sessions.clone();
         self.activity = bridge.activity.clone();
         self.preview = bridge.preview.clone();
         self.setups = bridge.setups.values().cloned().collect();
+        self.setup_busy = bridge.setup_busy;
         self.notice = bridge.notice.map(str::to_owned);
     }
 
     fn send(&mut self, command: serde_json::Value, cx: &mut Context<ManagementWindow>) {
-        if !self.helper_available {
+        if !self.writable || !cx.has_global::<Bridge>() {
             return;
         }
-        cx.update_global::<Bridge, _>(|bridge, _| {
+        cx.update_global::<Bridge, _>(|bridge, cx| {
             if bridge.available(&self.database, self.writable) {
-                bridge.send(command);
+                bridge.send(command, cx);
             }
         });
     }
@@ -125,6 +138,11 @@ impl Agent {
         Platform::set_preference_bool(key, value);
         if key == ENABLED {
             self.enabled = value;
+            if !value {
+                apply_preferences(cx);
+                cx.notify();
+                return;
+            }
         }
         if key == READS_SHELF {
             self.reads_shelf = value;
@@ -208,7 +226,7 @@ pub(crate) fn disable_agent_access(cx: &mut App) {
 
 pub(super) fn apply_preferences(cx: &mut App) {
     if cx.has_global::<Bridge>() {
-        cx.update_global::<Bridge, _>(|bridge, _| bridge.send(json!({"action":"apply"})));
+        cx.update_global::<Bridge, _>(|bridge, cx| bridge.send(json!({"action":"apply"}), cx));
     }
 }
 
@@ -218,6 +236,7 @@ pub(super) fn sections(
     cx: &mut Context<ManagementWindow>,
 ) -> Vec<AnyElement> {
     let agent = &manager.agent;
+    let can_toggle = manager.writable && (agent.enabled || agent.helper_available);
     let mut sections = vec![section(
         "",
         vec![
@@ -225,11 +244,13 @@ pub(super) fn sections(
                 &manager.t("Enable Agent Access"),
                 Some(&manager.t("Sensitive items stay private")),
                 switch("agent-access-enabled", agent.enabled)
-                    .when(!agent.helper_available, |control| {
+                    .when(!can_toggle, |control| {
                         control.opacity(0.45).cursor_default()
                     })
                     .on_click(cx.listener(|manager, _, _, cx| {
-                        if !manager.writable || !manager.agent.helper_available {
+                        if !manager.writable
+                            || (!manager.agent.enabled && !manager.agent.helper_available)
+                        {
                             return;
                         }
                         if !manager.agent.enabled && !manager.agent.explained {
@@ -310,6 +331,8 @@ fn status_row(manager: &ManagementWindow, dark: bool) -> AnyElement {
     let agent = &manager.agent;
     let label = if !agent.writable {
         manager.t("Read-only (cannot add or edit)")
+    } else if agent.enabled && agent.status.failed {
+        manager.t("Couldn’t Start Agent Access")
     } else if !agent.helper_available {
         unavailable_label(manager.chinese)
     } else if !agent.enabled {
@@ -445,7 +468,7 @@ fn exclusions(
         rows.push(row("", None, add, dark));
         for (index, app) in manager.agent.excluded_apps.iter().enumerate() {
             let app_id = app.clone();
-            let display = app.rsplit('.').next().unwrap_or(app);
+            let display = app.rsplit(['/', '\\']).next().unwrap_or(app);
             let remove = button(
                 ElementId::Name(format!("remove-app-{index}").into()),
                 manager.t("Remove"),
@@ -521,7 +544,7 @@ fn connection(
                     "moved" => "Update Configuration",
                     "conflict" => "Different Configuration",
                     "missingCLI" => "CLI Not Found",
-                    "failed" => "Couldn’t Configure",
+                    "failed" => "One-Click Setup",
                     _ => "One-Click Setup",
                 },
             );
@@ -560,16 +583,19 @@ fn connection(
                     .send(json!({"action":"copy", "id":copy_id}), cx);
             }
         }));
-        let can_configure = status.is_some_and(|setup| {
-            matches!(setup.state.as_str(), "moved" | "unconfigured" | "failed")
-        });
-        let action = if can_configure {
+        let can_configure = !manager.agent.setup_busy
+            && status.is_some_and(|setup| {
+                matches!(setup.state.as_str(), "moved" | "unconfigured" | "failed")
+            });
+        let action = if manager.agent.setup_busy {
+            value_label(&manager.t("Working"), dark).into_any_element()
+        } else if can_configure {
             action.into_any_element()
         } else {
             value_label(&manager.t(state), dark).into_any_element()
         };
         let mut controls = div().flex().gap(px(6.)).child(copy).child(action);
-        if status.is_some_and(|setup| setup.state == "configured") {
+        if !manager.agent.setup_busy && status.is_some_and(|setup| setup.state == "configured") {
             let remove = button(
                 ElementId::Name(format!("agent-remove-{id}").into()),
                 manager.t("Remove"),
@@ -580,7 +606,11 @@ fn connection(
             }));
             controls = controls.child(remove);
         }
-        let notice = if status.is_some_and(|setup| setup.project) {
+        let notice = if status.is_some_and(|setup| setup.state == "failed") {
+            Some(manager.t("Couldn’t Configure"))
+        } else if status.is_some_and(|setup| setup.state == "conflict") {
+            Some(manager.t("Review the existing wdrop entry in this client."))
+        } else if status.is_some_and(|setup| setup.project) {
             Some(manager.t("A project-specific entry may take precedence."))
         } else if id == "claude" {
             Some(manager.t("All Projects for This User"))
@@ -676,7 +706,6 @@ fn clients(
                 json!({"action":"decision", "id":action_key, "value":!allowed}),
                 cx,
             );
-            manager.agent.send(json!({"action":"refresh"}), cx);
         }));
         let age = relative(client.last_call_at, manager.chinese);
         let identity = client
@@ -840,7 +869,11 @@ fn activities(
             } else if let Some(title) = &item.title {
                 let view = button(
                     ElementId::Name(format!("agent-activity-item-{}-{index}", activity.id).into()),
-                    title.clone(),
+                    if title.is_empty() {
+                        manager.t("View Item")
+                    } else {
+                        title.clone()
+                    },
                     dark,
                 )
                 .on_click(cx.listener(move |manager, _, _, cx| {
@@ -854,15 +887,24 @@ fn activities(
         rows.push(row(
             &preview.title,
             Some(&preview.source),
+            button("agent-close-preview", manager.t("Close"), dark).on_click(cx.listener(
+                |manager, _, _, cx| {
+                    manager.agent.send(json!({"action":"closePreview"}), cx);
+                },
+            )),
+            dark,
+        ));
+        rows.push(
             div()
                 .id(ElementId::Name(
                     format!("agent-preview-{}", preview.id).into(),
                 ))
-                .max_w(px(300.))
+                .max_h(px(180.))
+                .overflow_y_scroll()
                 .text_size(px(11.))
-                .child(preview.text.clone()),
-            dark,
-        ));
+                .child(preview.text.clone())
+                .into_any_element(),
+        );
     }
     let clear = button("agent-clear-activity", manager.t("Clear Activity"), dark).on_click(
         cx.listener(|manager, _, _, cx| {
@@ -883,6 +925,10 @@ fn disclosure(
     let accept = button("agent-disclosure-enable", manager.t("Enable"), dark).on_click(
         cx.listener(|manager, _, _, cx| {
             manager.agent.disclosure = false;
+            if !manager.writable || !manager.agent.helper_available {
+                cx.notify();
+                return;
+            }
             Platform::set_preference_bool(EXPLAINED, true);
             manager.agent.explained = true;
             manager.agent.set_bool(ENABLED, true, cx);

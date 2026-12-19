@@ -7,7 +7,7 @@ use unicode_width::UnicodeWidthStr;
 
 const PREVIEW_LIMIT: usize = 1_000;
 
-pub(crate) fn fold(text: &str) -> String {
+pub fn fold(text: &str) -> String {
     if text.is_ascii() {
         return text.to_ascii_lowercase();
     }
