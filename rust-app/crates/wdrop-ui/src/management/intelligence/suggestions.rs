@@ -80,7 +80,7 @@ pub(super) fn section(form: &Form) -> AnyElement {
             }
         },
     );
-    let mut rows = vec![form.icon_row("wand.and.stars", "Find New Categories", None, action)];
+    let mut rows = vec![form.row("Find New Categories", Some(&hint), action)];
     if let Some(trial) = &state.interrupted {
         let done = trial.completed_count();
         let total = trial.item_count();
@@ -143,11 +143,7 @@ pub(super) fn section(form: &Form) -> AnyElement {
             &candidate.proposal.name,
             Some(&detail),
             form.action(
-                crate::management_settings::controls::checkbox(
-                    ("suggested", index),
-                    candidate.selected,
-                    form.dark,
-                ),
+                switch(("suggested", index), candidate.selected),
                 true,
                 move |m, _| {
                     if let Some(item) = m.intelligence.suggestions.candidates.get_mut(index) {
@@ -166,7 +162,7 @@ pub(super) fn section(form: &Form) -> AnyElement {
             form.button("add-suggested", "Add Selected", selected, accept),
         ));
     }
-    form.section_with("AI Suggestions", rows, None, Some(form.footer(hint)))
+    form.section("AI Suggestions", rows)
 }
 
 fn confirm(m: &mut ManagementWindow, cx: &mut Cx) {

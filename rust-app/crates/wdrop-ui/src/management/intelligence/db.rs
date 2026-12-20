@@ -11,7 +11,7 @@ use wdrop_persistence::{ClassificationStore, PersistenceError};
 pub(super) use wdrop_intelligence::CLASSIFICATION_ZONES as ZONES;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Scope(pub ClassificationScope);
+pub(super) struct Scope(pub ClassificationScope);
 
 impl Scope {
     pub fn load() -> Self {
@@ -47,7 +47,7 @@ pub(crate) fn epoch() -> i64 {
     Platform::preference_integer(Pref::CLASSIFICATION_REQUEST_EPOCH, 0)
 }
 
-pub(crate) struct Plan {
+pub(super) struct Plan {
     pub ids: Vec<Vec<u8>>,
     pub estimate: usize,
     pub redo: bool,

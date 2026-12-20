@@ -1,5 +1,4 @@
 use super::*;
-use wdrop_domain::PreferenceKey as Pref;
 
 impl ManagementWindow {
     pub(crate) fn open_text_prompt(
@@ -568,15 +567,7 @@ impl ManagementWindow {
             return;
         };
         cx.notify();
-        if !confirmed {
-            if let ConfirmationAction::ClassificationPlan(plan) = &confirmation.action
-                && !plan.redo
-            {
-                Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, true);
-            }
-            return;
-        }
-        if !self.writable {
+        if !confirmed || !self.writable {
             return;
         }
         match confirmation.action {
@@ -607,15 +598,6 @@ impl ManagementWindow {
             ConfirmationAction::DeleteCollection(id) => self.delete_collection(id, cx),
             ConfirmationAction::ReplaceManualCategories(plan) => {
                 self.enqueue_recategorize(plan, true, cx)
-            }
-            ConfirmationAction::DeleteCategory(key) => {
-                super::intelligence::delete_category(self, key, cx)
-            }
-            ConfirmationAction::ClassificationPlan(plan) => {
-                super::intelligence::enqueue_classification(self, plan, cx)
-            }
-            ConfirmationAction::ClearAutomaticCategories => {
-                super::intelligence::clear_automatic_categories(self, cx)
             }
         }
     }

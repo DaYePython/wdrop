@@ -3,9 +3,10 @@ use std::ops::Range;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
-    actions, div, fill, hsla, point, prelude::*, px, relative, rgba,
+    LayoutId, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OsAction,
+    PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, SystemMenuType, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla, point, prelude::*, px,
+    relative, rgba,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -31,6 +32,8 @@ actions!(
         Cut
     ]
 );
+
+actions!(wdrop_app, [Quit]);
 
 const KEY_CONTEXT: &str = "WdropSearchInput";
 
@@ -148,7 +151,13 @@ impl TextInput {
             KeyBinding::new("cmd-v", Paste, Some(KEY_CONTEXT)),
             KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT)),
             KeyBinding::new("cmd-x", Cut, Some(KEY_CONTEXT)),
+            KeyBinding::new("cmd-q", Quit, None),
         ]);
+        cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+        #[cfg(target_os = "macos")]
+        cx.set_menus(application_menus(
+            crate::Platform::prefers_simplified_chinese(),
+        ));
     }
 
     fn emit_changed(&self, cx: &mut Context<Self>) {
@@ -841,9 +850,52 @@ fn next_boundary(text: &str, offset: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+fn application_menus(chinese: bool) -> Vec<Menu> {
+    let text = |english: &'static str, simplified_chinese: &'static str| {
+        if chinese { simplified_chinese } else { english }
+    };
+    vec![
+        Menu {
+            name: "wdrop-dev".into(),
+            items: vec![
+                MenuItem::os_submenu(text("Services", "服务"), SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action(text("Quit wdrop-dev", "退出 wdrop-dev"), Quit),
+            ],
+        },
+        Menu {
+            name: text("Edit", "编辑").into(),
+            items: vec![
+                MenuItem::os_action(text("Undo", "撤销"), Undo, OsAction::Undo),
+                MenuItem::os_action(text("Redo", "重做"), Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action(text("Cut", "剪切"), Cut, OsAction::Cut),
+                MenuItem::os_action(text("Copy", "拷贝"), Copy, OsAction::Copy),
+                MenuItem::os_action(text("Paste", "粘贴"), Paste, OsAction::Paste),
+                MenuItem::os_action(text("Select All", "全选"), SelectAll, OsAction::SelectAll),
+            ],
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn application_menus_expose_standard_editing_actions() {
+        let menus = application_menus(true);
+        assert_eq!(menus[0].name.as_ref(), "wdrop-dev");
+        assert_eq!(menus[1].name.as_ref(), "编辑");
+        let MenuItem::Action {
+            action, os_action, ..
+        } = &menus[1].items[5]
+        else {
+            panic!("Paste should be a menu action");
+        };
+        assert!(action.name().ends_with("::Paste"));
+        assert!(matches!(*os_action, Some(OsAction::Paste)));
+    }
 
     #[test]
     fn utf8_and_utf16_offsets_round_trip_for_ascii_cjk_and_emoji() {

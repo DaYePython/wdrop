@@ -104,6 +104,7 @@ pub fn run(options: LaunchOptions) {
             Ok("settings") => Some(management::Destination::Settings),
             _ => None,
         };
+        let show_sheet_on_launch = std::env::var("WDROP_OPEN_WINDOW").as_deref() == Ok("sheet");
         Platform::install_application_icon();
         TextInput::bind_keys(cx);
         let panel = open_sheet(
@@ -111,7 +112,7 @@ pub fn run(options: LaunchOptions) {
             Platform::opening_sheet_tab(),
             Platform::sheet_card_size(),
             Platform::prefers_simplified_chinese(),
-            !autostart && destination.is_none(),
+            show_sheet_on_launch,
             cx,
         );
         match panel {

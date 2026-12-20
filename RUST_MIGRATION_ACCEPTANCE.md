@@ -2,6 +2,36 @@
 
 Use the Swift app and `.github/assets/{en,zh}/` images as behavior and visual references. Record macOS version, display geometry, locale, appearance, Accessibility state, source app and fixture data for each manual test.
 
+## December 19 Agent, MCP and intelligence acceptance
+
+Tested commit `a8eb9d2` with the test isolation correction now recorded in `7a28f74`, in `codex/windows-desktop-prototype`, on Apple M4 and macOS 27.3 build 26C5047e. The single display reported 5120 × 2880 pixels and a 2560 × 1440 logical desktop at 144 Hz. Management fixtures used Simplified Chinese dark and English light appearances. The interactive packaged fixture used English dark appearance and a temporary writable store under `/tmp/wdrop-native-acceptance.OBLUi8/`. It used a copied, ad hoc signed bundle with a unique acceptance bundle identifier.
+
+Real model integration passed through the user-supplied local Magpie gateway. Desktop acceptance remains incomplete because the packaged Keychain workflow required system authorization and the latest Sheet focus check failed.
+
+| Check | Observed result |
+| --- | --- |
+| Locked workspace check with all targets and features, workspace build, formatting and diff checks | Passed. The build reports an unused `last_os_error()` return in `management/agent/bridge.rs` and future incompatibilities in `block` and `proc-macro-error2`. |
+| Locked workspace tests with all features | Passed after the test isolation correction. Cargo output reports 351 passes and two ignored tests across suites, including isolated child-process output. |
+| Agent, IPC, protocol and MCP script | Passed 49 tests, including real helper standard input/output, Unix socket transport, cancellation and revocation fixtures. |
+| Swift/Rust compatibility | Passed 22 search cases and storage interoperability through GRDB v19, including Swift v1 pending clipboard fixtures. |
+| Development app packaging | Passed ad hoc signature verification, packaged MCP ping, seven read-only launches, Finder service resources and all three Sheet heights at level 25. |
+| Native management examples | Passed Chinese and English runs through all ten settings routes, navigation, filtering, selection, restore, confirmation and last-page reopening. Captures are in `.build/rust/management-{zh,en}/`. |
+| Two-process clipboard recovery | Passed staged-copy recovery, rich-text ordering, source preservation and exclusion of cleared or paused copies. |
+| Interactive packaged Agent access | Enabled through the disclosure UI. A Python client launched the bundled helper, received the native unverified/session approval card, and completed `add_to_shelf`, `search_items` and `list_collections` after approval. The settings page displayed all three completed activity entries. The helper exited with status 0 on EOF. |
+| Native Vision OCR | The packaged app processed a synthetic PNG. SQLite contained `WDROP OCR ACCEPTANCE 2026` in `recognizedText`, and an FTS query returned the fixture. |
+| Responses integration with local HTTP fixture | `model_probe` passed model discovery, Responses and Chat connection checks, classification, bilingual category search, suggestion adoption, reclassification, revocation and audit. A second run injected HTTP 503 after 3/13 trial items. Resuming completed the trial, matched eight recipes with zero overlap among five controls, and reclassified all eight accepted items. Output is in `.build/rust/model-probe-dec19.log`. |
+| Real model through local Magpie gateway | Passed against `http://127.0.0.1:3567/v1` using `auto/deepseek-v4-flash`. The gateway listed 133 models and returned `group/auto-deepseek-v4-flash` for Responses, Chat Completions and Responses classification connection checks. The probe discovered eight MCP tools, approved its first write, classified the invoice, searched built-in, renamed and bilingual category names, and tried suggestions on 13 items. The real model proposed 食谱与烹饪, matched eight items with zero overlap among five controls, and reclassified all eight after adoption. MCP queries, revocation and denial audit passed. Output is in `.build/rust/model-probe-magpie-dec19.log`. The previous environment-configured gateway had returned HTTP 401. |
+| Packaged model settings and Keychain | Responses provider selection and separate server-address editing worked. Saving a synthetic key triggered SecurityAgent authorization and timed out in desktop automation. CLI-preseeded synthetic credentials did not appear configured in the subsequent observed model page. End-to-end key save/load and connection testing remain open. |
+| Latest native Sheet focus check | Failed before input checks. The panel reported `visible=false`, `key=false`, `nonactivating=true` and preserved foreground. RustDesk was frontmost in the logged-in console session. This run leaves Sheet focus and subsequent physical-input acceptance open. |
+
+The initial parallel UI test run failed three menu tests. `status_menu_follows_classification_queue_and_preferences` left classification enabled in the shared smoke preference suite, which added a Recategorize entry to other tests' menus. Running the affected tests individually and the UI suite serially passed. The correction uses the existing isolated fixture process and clears the classification preference keys. Both the parallel UI suite and full workspace suite passed afterward.
+
+On December 20, the packaged app opened a temporary directory passed on the command line in read-only mode. With no window requested, the process stayed alive and the Sheet stayed hidden. The bundle checks passed for explicit `WDROP_OPEN_WINDOW` values of `sheet`, `management` and `settings`.
+
+The Rust app stores AI model API keys in plain text in its preferences. The Models page and classification queue use the same provider-specific entries. Users with keys in macOS Keychain must enter them again. The native management smoke opened all ten settings pages, including Models, without a Keychain prompt. The bundle checks passed with a read-only store.
+
+The interactive desktop fixture and failure-injection probe used synthetic items and a local model-response server. The later Magpie probe sent synthetic items to the real model through the user-supplied local gateway, using a temporary database and the API key supplied through standard input. Its first classification pass left two recipe items without a category. All eight recipe items passed the suggestion trial and were assigned the adopted category. The production Swift store was outside the fixture. The development preference domain was backed up before interactive testing and restored afterward, with a decoded property-list equality check. The two acceptance-specific Keychain accounts were removed. Interactive suggestion resume, packaged client revocation, physical keyboard/IME input and Team ID signed approval persistence remain pending.
+
 ## Build and native checks
 
 The December 16 run used macOS 27.3 on Apple silicon, one 1920 × 1080 display at 1× and temporary fixture stores. The workspace suite passed 242 tests including doctests, counting each isolated child test once. Both opt-in tests passed separately on a temporary APFS volume and a Swift extraction fixture. See [Run the checks](README.rust.md#run-the-checks).

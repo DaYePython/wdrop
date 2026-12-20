@@ -267,10 +267,17 @@ impl Card<'_> {
     }
 
     fn executable_stem(name: &str) -> &str {
-        name.len()
-            .checked_sub(4)
-            .filter(|start| name[*start..].eq_ignore_ascii_case(".exe"))
-            .map_or(name, |start| &name[..start])
+        let Some(start) = name.len().checked_sub(4) else {
+            return name;
+        };
+        if name
+            .get(start..)
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".exe"))
+        {
+            name.get(..start).unwrap_or(name)
+        } else {
+            name
+        }
     }
 
     fn header(&self, collection: Option<Rgba>, expiry: Option<Div>) -> Div {
@@ -808,6 +815,14 @@ mod tests {
         assert_eq!(card(&item).header_name().0, "Notes");
         item.is_renamed = true;
         assert_eq!(card(&item).header_name().0, "First line");
+    }
+
+    #[test]
+    fn multibyte_source_names_do_not_panic_when_stripping_exe() {
+        let mut item = note();
+        item.source_app = Some("com.tencent.xinWeChat".into());
+        item.source_app_name = Some("微信".into());
+        assert_eq!(card(&item).header_name().0, "微信");
     }
 
     #[test]

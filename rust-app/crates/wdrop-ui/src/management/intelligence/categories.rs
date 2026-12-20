@@ -1,4 +1,3 @@
-use super::super::{Confirmation, ConfirmationAction};
 use super::*;
 use wdrop_domain::BUILT_IN;
 use wdrop_platform::CAPABILITIES;
@@ -6,10 +5,17 @@ use wdrop_platform::CAPABILITIES;
 pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     let state = &form.m.intelligence;
     let catalog = &state.catalog;
-    let mut custom = Vec::new();
-    if catalog.custom.is_empty() {
-        custom.push(form.row("No custom categories yet", None, div()));
-    }
+    let mut custom = vec![form.row(
+        if catalog.custom.is_empty() {
+            "No custom categories yet"
+        } else {
+            "Your Categories"
+        },
+        Some(&form.t("After changing the list, use Recategorize in Smart Categories to update existing items.")),
+        form.button("add-category", "Add Category", catalog.can_add(), |m, cx| {
+            edit(m, None, cx)
+        }),
+    )];
     for (i, category) in catalog.custom.iter().enumerate() {
         let key = &category.key;
         custom.push(entry(form, i, key, Some(&category.description), true));
@@ -47,24 +53,9 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
             ));
         }
     }
-    let add = form
-        .button(
-            "add-category",
-            "Add Category",
-            catalog.can_add(),
-            |m, cx| edit(m, None, cx),
-        )
-        .into_any_element();
     vec![
         suggestions::section(form),
-        form.section_with(
-            "Your Categories",
-            custom,
-            Some(add),
-            Some(form.footer(form.t(
-                "After changing the list, use Recategorize in Smart Categories to update existing items.",
-            ))),
-        ),
+        form.section("Your Categories", custom),
         form.section("Built-In Categories", built_in),
     ]
 }
@@ -83,18 +74,8 @@ fn entry(form: &Form, index: usize, key: &str, detail: Option<&str>, custom: boo
             ("delete-category", index),
             "Delete",
             true,
-            move |m, cx| match db::count(&m.database, Some(&delete_key)) {
-                Ok(count) => {
-                    m.confirmation = Some(Confirmation {
-                        title: m.t("Delete This Category?"),
-                        message: m
-                            .t("%lld items lose this category. The items themselves aren't deleted.")
-                            .replace("%lld", &count.to_string()),
-                        confirm_title: m.t("Delete"),
-                        action: ConfirmationAction::DeleteCategory(delete_key.clone()),
-                    });
-                    cx.notify();
-                }
+            move |m, _| match db::count(&m.database, Some(&delete_key)) {
+                Ok(count) => m.intelligence.pending_delete = Some((delete_key.clone(), count)),
                 Err(_) => m.intelligence.error = Some(Failure::Storage.message(m.chinese)),
             },
         ));
@@ -254,15 +235,6 @@ fn delete(m: &mut ManagementWindow, cx: &mut Cx) {
     let Some((key, _)) = m.intelligence.pending_delete.take() else {
         return;
     };
-    if db::clear(&m.database, Some(&key)).is_err() {
-        m.intelligence.error = Some(Failure::Storage.message(m.chinese));
-        return;
-    }
-    m.intelligence.catalog.remove_custom(&key);
-    commit(m, cx);
-}
-
-pub(super) fn delete_key(m: &mut ManagementWindow, key: String, cx: &mut Cx) {
     if db::clear(&m.database, Some(&key)).is_err() {
         m.intelligence.error = Some(Failure::Storage.message(m.chinese));
         return;
