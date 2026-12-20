@@ -1,7 +1,8 @@
 use super::{
     ManagementWindow,
-    settings::{button, icon_button, row, section, switch},
+    settings::{button, row, section, switch},
 };
+use crate::management_settings::controls;
 use bridge::{Activity, Bridge, Client, Preview, Scope, Session, Setup, Status};
 use gpui::{AnyElement, App, Context, ElementId, div, prelude::*, px};
 use serde_json::json;
@@ -240,7 +241,8 @@ pub(super) fn sections(
     let mut sections = vec![section(
         "",
         vec![
-            row(
+            controls::icon_row(
+                "app.connected.to.app.below.fill",
                 &manager.t("Enable Agent Access"),
                 Some(&manager.t("Sensitive items stay private")),
                 switch("agent-access-enabled", agent.enabled)
@@ -272,9 +274,18 @@ pub(super) fn sections(
         sections.push(disclosure(manager, dark, cx));
     }
     let mut read_access = vec![
-        preference_switch(manager, "Shelf", READS_SHELF, agent.reads_shelf, dark, cx),
         preference_switch(
             manager,
+            "tray",
+            "Shelf",
+            READS_SHELF,
+            agent.reads_shelf,
+            dark,
+            cx,
+        ),
+        preference_switch(
+            manager,
+            "archivebox",
             "Library",
             READS_LIBRARY,
             agent.reads_library,
@@ -283,6 +294,7 @@ pub(super) fn sections(
         ),
         preference_switch(
             manager,
+            "doc.on.clipboard",
             "Clipboard History",
             READS_CLIPBOARD,
             agent.reads_clipboard,
@@ -293,6 +305,7 @@ pub(super) fn sections(
     if agent.reads_clipboard {
         read_access.push(choice_row(
             manager,
+            "clock",
             "Clipboard History Range",
             agent.clipboard_hours,
             dark,
@@ -311,6 +324,7 @@ pub(super) fn sections(
         &manager.t("Write Access"),
         vec![preference_switch(
             manager,
+            "square.and.pencil",
             "Allow Agents to Add and Organize Items",
             MAY_WRITE,
             agent.may_write,
@@ -340,11 +354,40 @@ fn status_row(manager: &ManagementWindow, dark: bool) -> AnyElement {
     } else {
         connection_label(&agent.status, manager.chinese)
     };
-    row(&manager.t("Status"), None, value_label(&label, dark), dark)
+    let icon = if !agent.helper_available || !agent.writable {
+        "questionmark.circle.fill"
+    } else if label == manager.t("Off") {
+        "pause.circle.fill"
+    } else if label == manager.t("Couldn’t Start Agent Access") {
+        "exclamationmark.triangle.fill"
+    } else if label == manager.t("Waiting for an Agent") {
+        "clock.fill"
+    } else {
+        "checkmark.circle.fill"
+    };
+    let color = if icon == "checkmark.circle.fill" {
+        gpui::rgb(0x34c759)
+    } else if icon == "exclamationmark.triangle.fill" {
+        gpui::rgb(0xff3b30)
+    } else if icon == "clock.fill" {
+        gpui::rgb(0xff9f0a)
+    } else if dark {
+        gpui::rgb(0xa9a9ae)
+    } else {
+        gpui::rgb(0x68686e)
+    };
+    controls::icon_row(
+        "dot.radiowaves.left.and.right",
+        &manager.t("Status"),
+        None,
+        controls::status_badge(label, icon, color, dark),
+        dark,
+    )
 }
 
 fn preference_switch(
     manager: &ManagementWindow,
+    icon: &'static str,
     title: &str,
     key: &'static str,
     current: bool,
@@ -358,7 +401,8 @@ fn preference_switch(
     } else {
         control.opacity(0.45).cursor_default()
     };
-    row(
+    controls::icon_row(
+        icon,
         &manager.t(title),
         None,
         control.on_click(cx.listener(move |manager, _, _, cx| {
@@ -374,6 +418,7 @@ fn preference_switch(
 
 fn choice_row(
     manager: &ManagementWindow,
+    icon: &'static str,
     title: &str,
     value: i64,
     dark: bool,
@@ -425,7 +470,7 @@ fn choice_row(
             );
         }
     }));
-    row(&manager.t(title), None, control, dark)
+    controls::icon_row(icon, &manager.t(title), None, control, dark)
 }
 
 fn exclusions(
@@ -455,15 +500,17 @@ fn exclusions(
             .detach();
         },
     ));
-    let expand = |id: &'static str, open: bool| {
-        icon_button(id, if open { "chevron.up" } else { "chevron.down" }, dark)
-    };
-    let show_apps =
-        expand("toggle-apps", manager.agent.show_apps).on_click(cx.listener(|m, _, _, cx| {
-            m.agent.show_apps = !m.agent.show_apps;
-            cx.notify();
-        }));
-    rows.push(row(&manager.t("Excluded Apps"), None, show_apps, dark));
+    let show_apps = controls::disclosure_row(
+        "toggle-apps",
+        manager.t("Excluded Apps"),
+        manager.agent.show_apps,
+        dark,
+    )
+    .on_click(cx.listener(|m, _, _, cx| {
+        m.agent.show_apps = !m.agent.show_apps;
+        cx.notify();
+    }));
+    rows.push(show_apps.into_any_element());
     if manager.agent.show_apps {
         rows.push(row("", None, add, dark));
         for (index, app) in manager.agent.excluded_apps.iter().enumerate() {
@@ -487,13 +534,17 @@ fn exclusions(
         }
     }
     if !manager.collections.is_empty() {
-        let show = expand("toggle-collections", manager.agent.show_collections).on_click(
-            cx.listener(|m, _, _, cx| {
-                m.agent.show_collections = !m.agent.show_collections;
-                cx.notify();
-            }),
-        );
-        rows.push(row(&manager.t("Excluded Collections"), None, show, dark));
+        let show = controls::disclosure_row(
+            "toggle-collections",
+            manager.t("Excluded Collections"),
+            manager.agent.show_collections,
+            dark,
+        )
+        .on_click(cx.listener(|m, _, _, cx| {
+            m.agent.show_collections = !m.agent.show_collections;
+            cx.notify();
+        }));
+        rows.push(show.into_any_element());
     }
     if manager.agent.show_collections {
         for collection in &manager.collections {
@@ -529,7 +580,13 @@ fn connection(
     if !available {
         return section(
             &manager.t("Connect via MCP"),
-            vec![value_label(&unavailable_label(manager.chinese), dark).into_any_element()],
+            vec![controls::icon_row(
+                "terminal",
+                &unavailable_label(manager.chinese),
+                None,
+                div(),
+                dark,
+            )],
             dark,
         );
     }
@@ -617,7 +674,13 @@ fn connection(
         } else {
             None
         };
-        rows.push(row(label, notice.as_deref(), controls, dark));
+        rows.push(controls::icon_row(
+            "terminal",
+            label,
+            notice.as_deref(),
+            controls,
+            dark,
+        ));
     }
     let json_copy = button("agent-copy-json", manager.t("Copy"), dark).on_click(cx.listener(
         |manager, _, _, cx| {
@@ -628,7 +691,8 @@ fn connection(
             }
         },
     ));
-    rows.push(row(
+    rows.push(controls::icon_row(
+        "curlybraces",
         &manager.t("Generic MCP Configuration"),
         None,
         json_copy,
@@ -641,7 +705,8 @@ fn connection(
             }
         }),
     );
-    rows.push(row(
+    rows.push(controls::icon_row(
+        "macwindow",
         "Claude Desktop",
         Some(&manager.t("Connect Claude Desktop to wdrop over a local MCP connection.")),
         desktop,
@@ -721,23 +786,24 @@ fn clients(
                 .flex()
                 .items_center()
                 .gap(px(7.))
-                .child(value_label(&manager.t(label), dark))
+                .child(controls::status_badge(
+                    manager.t(label),
+                    decision_icon(label),
+                    decision_color(label),
+                    dark,
+                ))
                 .child(action),
             dark,
         ));
         if allowed {
             let open = manager.agent.expanded.contains(&key);
             let disclosure_key = key.clone();
-            let disclosure_title = if open {
-                manager
-                    .t("Hide %@")
-                    .replace("%@", &manager.t("Permissions"))
-            } else {
-                manager.t("Show More")
-            };
-            let disclosure = button(
+            let disclosure = controls::disclosure_row(
                 ElementId::Name(format!("agent-scope-{key}").into()),
-                disclosure_title,
+                manager
+                    .t("Permissions for %@")
+                    .replace("%@", &client.display_name),
+                open,
                 dark,
             )
             .on_click(cx.listener(move |manager, _, _, cx| {
@@ -746,14 +812,7 @@ fn clients(
                 }
                 cx.notify();
             }));
-            rows.push(row(
-                &manager
-                    .t("Permissions for %@")
-                    .replace("%@", &client.display_name),
-                None,
-                disclosure,
-                dark,
-            ));
+            rows.push(disclosure.into_any_element());
             if open {
                 for (zone, title, globally_allowed) in [
                     ("shelf", "Shelf", manager.agent.reads_shelf),
@@ -859,7 +918,12 @@ fn activities(
         rows.push(row(
             &manager.t(title),
             Some(&detail),
-            value_label(&manager.t(outcome), dark),
+            controls::status_badge(
+                manager.t(outcome),
+                activity_icon(outcome),
+                activity_color(outcome),
+                dark,
+            ),
             dark,
         ));
         for (index, item) in activity.items.iter().enumerate() {
@@ -988,6 +1052,41 @@ fn activity_label(outcome: &str) -> &'static str {
         "rate_limited" => "Rate Limited",
         "needs_user" => "Needs Your Input",
         _ => "Failed",
+    }
+}
+
+fn decision_icon(label: &str) -> &'static str {
+    match label {
+        "Allowed" => "checkmark.circle.fill",
+        "Denied" => "xmark.circle.fill",
+        _ => "exclamationmark.circle.fill",
+    }
+}
+
+fn decision_color(label: &str) -> gpui::Rgba {
+    match label {
+        "Allowed" => gpui::rgb(0x34c759),
+        "Denied" => gpui::rgb(0xff3b30),
+        _ => gpui::rgb(0xff9f0a),
+    }
+}
+
+fn activity_icon(outcome: &str) -> &'static str {
+    match outcome {
+        "Completed" => "checkmark.circle.fill",
+        "Needs Approval" | "Rate Limited" | "Needs Your Input" => "clock.fill",
+        "Denied" => "xmark.circle.fill",
+        "Unavailable" => "questionmark.circle.fill",
+        _ => "exclamationmark.triangle.fill",
+    }
+}
+
+fn activity_color(outcome: &str) -> gpui::Rgba {
+    match outcome {
+        "Completed" => gpui::rgb(0x34c759),
+        "Denied" | "Failed" => gpui::rgb(0xff3b30),
+        "Unavailable" => gpui::rgb(0x8e8e93),
+        _ => gpui::rgb(0xff9f0a),
     }
 }
 

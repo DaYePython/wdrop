@@ -1,11 +1,11 @@
+use super::super::{Confirmation, ConfirmationAction};
 use super::*;
-use db::{Plan, Scope};
+pub(crate) use db::Plan;
+use db::Scope;
 use wdrop_intelligence::{format_estimated_cost, tracks_usage};
 
 pub(super) enum Prompt {
     Enable,
-    Plan(Plan),
-    Clear(usize),
 }
 
 pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
@@ -13,9 +13,10 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     let provider = client::selected_provider(false);
     let on = enabled();
     let configured = state.models[0].configured();
-    let mut main = vec![form.row(
+    let mut main = vec![form.icon_row(
+        "sparkles",
         "Categorize new items automatically",
-        Some(&form.t("wdrop sends the name, type, size, source app and the beginning of the text of new items in the classification scope to the decision model to pick a category. Images and original files aren't sent.")),
+        None,
         form.action(switch("smart-enable", on), true, toggle),
     )];
     if let Some(Prompt::Enable) = state.prompt {
@@ -48,27 +49,40 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
         } else {
             form.t(queue::status(form.cx))
         };
-        main.push(form.row("Status", Some(&status), div()));
+        main.push(form.icon_row(
+            "dot.radiowaves.left.and.right",
+            "Status",
+            None,
+            form.badge(&status, status_icon(&status), status_color(&status)),
+        ));
     }
     let label = if configured {
         provider.name().to_owned()
     } else {
         form.t("Not configured")
     };
-    main.push(form.row(
+    main.push(form.icon_row(
+        "cpu",
         "Decision Model",
         Some(&label),
         form.button("configure-decision", "Configure", true, models),
     ));
+
+    let main_footer = form.footer(form.t(
+        "wdrop sends the name, type, size, source app and the beginning of the text of new items in the classification scope to the decision model to pick a category. Images and original files aren't sent.",
+    ));
+
     let mut scope = Vec::new();
     for (index, (title, key, since)) in db::ZONES.into_iter().enumerate() {
         let included = Platform::preference_bool(key, index != 0);
-        let note = (index == 0).then(|| {
-            form.t("Copied snippets often lack context, so Clipboard is off by default. Items you pin to the library follow the Library setting.")
-        });
-        scope.push(form.row(
+        scope.push(form.icon_row(
+            match index {
+                0 => "doc.on.clipboard",
+                1 => "tray",
+                _ => "archivebox",
+            },
             title,
-            note.as_deref(),
+            None,
             form.action(switch(key, included), true, move |m, cx| {
                 if included {
                     disable(m, key, Some(&title.to_ascii_lowercase()), cx);
@@ -80,23 +94,32 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
             }),
         ));
     }
-    let mut advanced = vec![form.row(
-        "Advanced",
-        None,
-        form.action(
-            icon_button(
-                "advanced",
+    let scope_footer = form.footer(form.t(
+        "Copied snippets often lack context, so Clipboard is off by default. Items you pin to the library follow the Library setting.",
+    ));
+
+    let advanced_toggle = form.action(
+        div()
+            .id("advanced")
+            .debug_selector(|| "advanced".into())
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(crate::tinted_symbol(
                 if state.advanced {
-                    "chevron.up"
-                } else {
                     "chevron.down"
+                } else {
+                    "chevron.right"
                 },
-                form.dark,
-            ),
-            true,
-            |m, _| m.intelligence.advanced = !m.intelligence.advanced,
-        ),
-    )];
+                crate::secondary_text_color(form.dark),
+                10.,
+            ))
+            .child(form.t("Advanced")),
+        true,
+        |m, _| m.intelligence.advanced = !m.intelligence.advanced,
+    );
+    let mut advanced = vec![advanced_toggle.into_any_element()];
     if state.advanced {
         let mut cutoffs = controls();
         for percent in [50, 60, 70, 80] {
@@ -143,6 +166,7 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
             ),
         );
     }
+
     let mut existing = controls();
     for (redo, label) in [(false, "Categorize"), (true, "Recategorize")] {
         existing = existing.child(form.button(
@@ -158,36 +182,17 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     } else {
         state.feedback.as_deref()
     };
-    let mut history = vec![form.row("Existing Items", feedback, existing)];
-    if let Some(Prompt::Plan(plan)) = &state.prompt {
-        let detail = form
-            .t("%lld items · approximately %lld input tokens. Only enabled areas are included; manual categories are kept. Actual usage may differ.")
-            .replacen("%lld", &plan.ids.len().to_string(), 1)
-            .replacen("%lld", &plan.estimate.to_string(), 1);
-        let (title, label) = if plan.redo {
-            ("Recategorize Items?", "Recategorize")
-        } else {
-            ("Categorize Existing Items?", "Categorize")
-        };
-        history.push(form.row(
-            title,
-            Some(&detail),
-            controls().child(cancel(form)).child(form.button(
-                "confirm-plan",
-                label,
-                on && !plan.ids.is_empty(),
-                enqueue,
-            )),
-        ));
-    }
+    let history = vec![form.icon_row("square.stack.3d.up", "Existing Items", feedback, existing)];
+
     let mut sections = vec![
-        form.section("", main),
-        form.section("Classification Scope", scope),
+        form.section_with("", main, None, Some(main_footer)),
+        form.section_with("Classification Scope", scope, None, Some(scope_footer)),
         form.section("", advanced),
         form.section("", history),
     ];
     if tracks_usage(provider) {
         let mut rows = vec![];
+        let mut footer = None;
         if let Some((requests, tokens, missing)) = state.usage {
             let cost_text = format_estimated_cost(tokens);
             let rate = format_estimated_cost(1_000_000);
@@ -204,56 +209,77 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
             rows.push(form.row("Requests", None, requests.to_string()));
             rows.push(form.row("Input Tokens", omitted.as_deref(), tokens.to_string()));
             rows.push(form.row("Estimated Cost", Some(&price), cost_text));
+            footer = omitted.map(|text| form.footer(text));
         } else {
             rows.push(form.row("Unavailable", None, div()));
         }
-        sections.push(form.section("Usage This Month", rows));
+        sections.push(form.section_with("Usage This Month", rows, None, footer));
     }
-    let mut clear = vec![form.row(
-        "Automatic categories",
-        Some(&form.t("Categories you set yourself are kept. Cleared items aren't categorized again automatically.")),
-        form.button("clear-all-auto", "Clear All", true, |m, _| {
-            match db::count(&m.database, None) {
-                Ok(n) => m.intelligence.prompt = Some(Prompt::Clear(n)),
-                Err(_) => m.intelligence.error = Some(Failure::Storage.message(m.chinese)),
-            }
-        }),
-    )];
-    if let Some(Prompt::Clear(n)) = state.prompt {
-        let title = form
-            .t("Clear %lld automatic categories?")
-            .replace("%lld", &n.to_string());
-        clear.push(form.row(
-            &title,
+    let clear =
+        vec![form.icon_row(
+            "tag.slash",
+            "Automatic categories",
             None,
-            controls().child(cancel(form)).child(form.button(
-                "confirm-clear",
-                "Clear",
-                true,
-                |m, cx| {
-                    invalidate(m);
-                    if db::clear(&m.database, None).is_err() {
-                        m.intelligence.error = Some(Failure::Storage.message(m.chinese));
-                    } else {
-                        m.refresh(cx);
-                    }
-                },
-            )),
-        ));
-    }
-    sections.push(form.section("", clear));
+            form.button("clear-all-auto", "Clear All", true, |m, _| match db::count(
+                &m.database,
+                None,
+            ) {
+                Ok(count) => {
+                    m.confirmation = Some(Confirmation {
+                        title: m
+                            .t("Clear %lld automatic categories?")
+                            .replace("%lld", &count.to_string()),
+                        message: m.t("You can't undo this."),
+                        confirm_title: m.t("Clear"),
+                        action: ConfirmationAction::ClearAutomaticCategories,
+                    });
+                }
+                Err(_) => m.intelligence.error = Some(Failure::Storage.message(m.chinese)),
+            }),
+        )];
+    sections.push(form.section_with(
+        "",
+        clear,
+        None,
+        Some(form.footer(form.t(
+            "Categories you set yourself are kept. Cleared items aren't categorized again automatically.",
+        ))),
+    ));
     sections
 }
 
+fn status_icon(status: &str) -> &'static str {
+    match status {
+        "Working" => "checkmark.circle.fill",
+        "API key is invalid" => "exclamationmark.triangle.fill",
+        "Choose a model first." | "Not set up: add an API key" => "key.fill",
+        "Too many requests, retrying later" => "clock.fill",
+        "Network unavailable, will continue when online" => "wifi.slash",
+        _ => "exclamationmark.triangle.fill",
+    }
+}
+
+fn status_color(status: &str) -> gpui::Rgba {
+    match status {
+        "Working" => gpui::rgb(0x34c759),
+        "API key is invalid" => gpui::rgb(0xff3b30),
+        "Choose a model first." | "Not set up: add an API key" => gpui::rgb(0xff9f0a),
+        "Too many requests, retrying later" | "Network unavailable, will continue when online" => {
+            gpui::rgb(0xff9f0a)
+        }
+        _ => gpui::rgb(0xff9f0a),
+    }
+}
+
+/*
+    The remaining classification actions keep their existing queue and scope
+    semantics. They are intentionally below the render description so the
+    state transitions stay isolated from the Swift-shaped layout.
+*/
+
 fn cancel(form: &Form) -> Stateful<Div> {
     form.button("cancel-ai", "Cancel", true, |m, _| {
-        if matches!(
-            m.intelligence.prompt,
-            Some(Prompt::Plan(Plan { redo: false, .. }))
-        ) {
-            Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, true);
-        }
-        m.intelligence.prompt = None;
+        m.intelligence.prompt = None
     })
 }
 
@@ -337,7 +363,21 @@ fn prepare(m: &mut ManagementWindow, redo: bool, first: bool, cx: &mut Cx) {
                     Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, true)
                 }
                 Ok(plan) if plan.scope.current() => {
-                    m.intelligence.prompt = Some(Prompt::Plan(plan))
+                    let (title, confirm_title) = if plan.redo {
+                        ("Recategorize Items?", "Recategorize")
+                    } else {
+                        ("Categorize Existing Items?", "Categorize")
+                    };
+                    let detail = m
+                        .t("%lld items · approximately %lld input tokens. Only enabled areas are included; manual categories are kept. Actual usage may differ.")
+                        .replacen("%lld", &plan.ids.len().to_string(), 1)
+                        .replacen("%lld", &plan.estimate.to_string(), 1);
+                    m.confirmation = Some(Confirmation {
+                        title: m.t(title),
+                        message: detail,
+                        confirm_title: m.t(confirm_title),
+                        action: ConfirmationAction::ClassificationPlan(plan),
+                    });
                 }
                 _ => m.intelligence.feedback = Some(Failure::Storage.message(m.chinese)),
             }
@@ -347,10 +387,7 @@ fn prepare(m: &mut ManagementWindow, redo: bool, first: bool, cx: &mut Cx) {
     .detach();
 }
 
-fn enqueue(m: &mut ManagementWindow, cx: &mut Cx) {
-    let Some(Prompt::Plan(plan)) = m.intelligence.prompt.take() else {
-        return;
-    };
+pub(super) fn enqueue_plan(m: &mut ManagementWindow, plan: Plan, cx: &mut Cx) {
     if !plan.redo {
         Platform::set_preference_bool(Pref::CLASSIFICATION_HAS_OFFERED_BACKFILL, true);
     }
@@ -374,4 +411,13 @@ fn enqueue(m: &mut ManagementWindow, cx: &mut Cx) {
         });
     })
     .detach();
+}
+
+pub(super) fn clear_automatic_categories(m: &mut ManagementWindow, cx: &mut Cx) {
+    invalidate(m);
+    if db::clear(&m.database, None).is_err() {
+        m.intelligence.error = Some(Failure::Storage.message(m.chinese));
+    } else {
+        m.refresh(cx);
+    }
 }

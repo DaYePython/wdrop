@@ -2,6 +2,8 @@ use super::{
     ManagementWindow, SettingsPage,
     settings::{button, choice_button, icon_button, row, section, switch},
 };
+use crate::management_settings::controls;
+use crate::text_input::{TextChanged, TextInput};
 use gpui::{AnyElement, App, Context, Div, ElementId, Stateful, div, prelude::*, px};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -25,6 +27,7 @@ mod suggestions;
 
 use catalog::Catalog;
 pub(crate) use catalog::CatalogExt;
+pub(super) use classification::Plan;
 use classification::Prompt;
 use client::{Failure, Provider, Settings};
 use suggestions::Suggestions;
@@ -33,6 +36,7 @@ type Cx<'a> = Context<'a, ManagementWindow>;
 
 #[derive(Default)]
 pub(crate) struct Intelligence {
+    writable: bool,
     models: [models::Model; 2],
     catalog: Catalog,
     advanced: bool,
@@ -58,6 +62,7 @@ impl Intelligence {
             client::migrate();
         }
         *self = Self {
+            writable,
             revision: self.revision + 1,
             models: [false, true]
                 .map(|general| models::Model::load(client::selected_provider(general), writable)),
@@ -65,7 +70,86 @@ impl Intelligence {
             usage: db::usage(database).ok(),
             ..Self::default()
         };
+        self.attach_model_inputs(cx);
         cx.notify();
+    }
+
+    fn attach_model_inputs(&mut self, cx: &mut Cx) {
+        for index in 0..self.models.len() {
+            let Some(settings) = self.models[index].settings.as_ref() else {
+                continue;
+            };
+            let model = settings.model().to_owned();
+            let url = settings.raw_url().to_owned();
+            let model_input = cx.new(|cx| {
+                let mut input = TextInput::with_placeholder(
+                    cx,
+                    settings.provider().default_model().into(),
+                    false,
+                );
+                input.set_text(&model, cx);
+                input
+            });
+            let url_input = cx.new(|cx| {
+                let mut input = TextInput::with_placeholder(
+                    cx,
+                    settings.provider().default_url().into(),
+                    false,
+                );
+                input.set_text(&url, cx);
+                input
+            });
+            let key_input =
+                cx.new(|cx| TextInput::with_placeholder(cx, "Paste your API key".into(), true));
+            for entity in [&model_input, &url_input, &key_input] {
+                cx.subscribe(entity, |_, _, _: &TextChanged, cx| cx.notify())
+                    .detach();
+            }
+            self.models[index].model_input = Some(model_input);
+            self.models[index].url_input = Some(url_input);
+            self.models[index].key_input = Some(key_input);
+            self.models[index].editing_key = false;
+        }
+    }
+
+    pub(super) fn commit_model_drafts(&mut self, cx: &mut Cx) {
+        let drafts = self
+            .models
+            .iter()
+            .filter_map(|model| {
+                let settings = model.settings.as_ref()?;
+                Some((
+                    settings.provider(),
+                    model
+                        .model_input
+                        .as_ref()
+                        .map(|input| input.read(cx).text().to_owned())
+                        .unwrap_or_else(|| settings.raw_model().to_owned()),
+                    model
+                        .url_input
+                        .as_ref()
+                        .map(|input| input.read(cx).text().to_owned())
+                        .unwrap_or_else(|| settings.raw_url().to_owned()),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let mut changed = false;
+        for (provider, model, url) in drafts {
+            let settings = Settings::load(provider);
+            if settings.raw_model() != model || settings.raw_url() != url {
+                Platform::set_preference_fields(provider.fields(), model.trim(), url.trim());
+                Platform::set_preference_bool(Pref::CLASSIFICATION_KEY_VERIFIED, false);
+                queue::invalidate();
+                changed = true;
+            }
+        }
+        if changed {
+            self.changed();
+            self.models = [false, true].map(|general| {
+                models::Model::load(client::selected_provider(general), self.writable)
+            });
+            self.attach_model_inputs(cx);
+        }
     }
 
     fn changed(&mut self) {
@@ -80,6 +164,18 @@ impl Intelligence {
 
 pub(crate) fn category_name(key: &str, chinese: bool) -> String {
     Catalog::load().name(key, chinese)
+}
+
+pub(super) fn delete_category(m: &mut ManagementWindow, key: String, cx: &mut Cx) {
+    categories::delete_key(m, key, cx);
+}
+
+pub(super) fn enqueue_classification(m: &mut ManagementWindow, plan: Plan, cx: &mut Cx) {
+    classification::enqueue_plan(m, plan, cx);
+}
+
+pub(super) fn clear_automatic_categories(m: &mut ManagementWindow, cx: &mut Cx) {
+    classification::clear_automatic_categories(m, cx);
 }
 
 pub(crate) fn selectable_categories() -> Vec<String> {
@@ -199,6 +295,34 @@ impl Form<'_, '_> {
     }
     fn section(&self, key: &str, rows: Vec<AnyElement>) -> AnyElement {
         section(&self.t(key), rows, self.dark)
+    }
+
+    fn section_with(
+        &self,
+        key: &str,
+        rows: Vec<AnyElement>,
+        accessory: Option<AnyElement>,
+        footer: Option<AnyElement>,
+    ) -> AnyElement {
+        controls::group(&self.t(key), rows, accessory, footer, self.dark)
+    }
+
+    fn icon_row(
+        &self,
+        icon: &'static str,
+        title: &str,
+        description: Option<&str>,
+        control: impl IntoElement,
+    ) -> AnyElement {
+        controls::icon_row(icon, &self.t(title), description, control, self.dark)
+    }
+
+    fn footer(&self, text: impl Into<String>) -> AnyElement {
+        div().child(text.into()).into_any_element()
+    }
+
+    fn badge(&self, title: impl Into<String>, icon: &'static str, color: gpui::Rgba) -> Div {
+        controls::status_badge(title, icon, color, self.dark)
     }
     fn row(&self, key: &str, detail: Option<&str>, control: impl IntoElement) -> AnyElement {
         row(&self.t(key), detail, control, self.dark)

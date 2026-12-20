@@ -102,6 +102,9 @@ enum ConfirmationAction {
     DeleteItems(Vec<(i64, uuid::Uuid)>),
     DeleteCollection(uuid::Uuid),
     ReplaceManualCategories(SelectionPlan),
+    DeleteCategory(String),
+    ClassificationPlan(intelligence::Plan),
+    ClearAutomaticCategories,
 }
 
 type PromptCallback =
@@ -505,6 +508,9 @@ impl ManagementWindow {
         self.shortcut_recording = None;
         self.shortcut_feedback = None;
         self.notice = None;
+        if matches!(self.section, Section::Settings(SettingsPage::Models)) {
+            self.intelligence.commit_model_drafts(cx);
+        }
         let previous_area = self.area;
         if matches!(self.section, Section::Settings(SettingsPage::Categories)) {
             self.intelligence.leave_categories();

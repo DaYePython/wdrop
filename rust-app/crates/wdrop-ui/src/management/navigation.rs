@@ -56,6 +56,10 @@ impl ManagementWindow {
             if key == "escape" {
                 self.resolve_confirmation(false, cx);
             }
+        } else if matches!(key, "enter" | "return")
+            && self.section == Section::Settings(SettingsPage::Models)
+        {
+            self.intelligence.commit_model_drafts(cx);
         } else if let Some(index) = self.shortcut_recording {
             match key {
                 "escape" => {

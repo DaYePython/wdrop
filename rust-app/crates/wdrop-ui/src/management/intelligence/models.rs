@@ -1,10 +1,11 @@
 use super::*;
+use crate::text_input::TextInput;
 use wdrop_intelligence::mask_api_key;
 use wdrop_platform::CAPABILITIES;
 
 #[derive(Default)]
 pub(super) struct Model {
-    settings: Option<Settings>,
+    pub(super) settings: Option<Settings>,
     saved: bool,
     masked_key: Option<String>,
     reusable: bool,
@@ -12,6 +13,10 @@ pub(super) struct Model {
     expanded: bool,
     request: Option<uuid::Uuid>,
     result: Option<Result<String, Failure>>,
+    pub(super) model_input: Option<gpui::Entity<TextInput>>,
+    pub(super) url_input: Option<gpui::Entity<TextInput>>,
+    pub(super) key_input: Option<gpui::Entity<TextInput>>,
+    pub(super) editing_key: bool,
 }
 
 impl Model {
@@ -107,7 +112,8 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
             option.account(),
             option.name().into(),
             provider == option,
-            move |m, _| {
+            move |m, cx| {
+                m.intelligence.commit_model_drafts(cx);
                 if client::selected_provider(is_general) == option {
                     return;
                 }
@@ -116,7 +122,7 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
             },
         ));
     }
-    let mut rows = vec![form.row("Service", None, services)];
+    let mut rows = vec![form.icon_row("server.rack", "Service", None, services)];
     let mut address = settings.url().to_owned();
     match provider {
         Provider::Responses | Provider::ResponsesClassifier => address.push_str(if form.m.chinese {
@@ -138,33 +144,51 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     if model.uses_local_http() {
         address.push_str(local_gateway_notice(form.m.chinese));
     }
-    rows.push(form.row(
-        "Server Address",
-        Some(&address),
+    let address_control: AnyElement = if let Some(input) = model.url_input.clone() {
+        text_field(input, 320., form.dark).into_any_element()
+    } else {
         form.button(("server", index), "Edit", true, move |m, cx| {
             edit(m, index, Field::Url, cx)
-        }),
+        })
+        .into_any_element()
+    };
+    let address_description = model.url_input.is_none().then_some(address.as_str());
+    rows.push(form.icon_row(
+        "network",
+        "Server Address",
+        address_description,
+        address_control,
     ));
     let saved = model.saved;
-    let mut keys = controls().child(form.button(
-        ("api-key", index),
-        if saved {
-            "Change"
-        } else {
-            "Paste your API key"
-        },
-        true,
-        move |m, cx| edit(m, index, Field::Key, cx),
-    ));
-    if saved {
+    let mut keys = controls();
+    if saved && !model.editing_key {
+        keys = keys.child(
+            form.button(("api-key", index), "Change", true, move |m, _| {
+                m.intelligence.models[index].editing_key = true;
+            }),
+        );
         keys = keys.child(
             form.button(("remove-key", index), "Remove", true, move |m, _| {
                 store(m, provider, None)
             }),
         );
+    } else {
+        if let Some(input) = model.key_input.clone() {
+            keys = keys.child(text_field(input, 240., form.dark));
+        }
+        keys = keys.child(form.button(("save-key", index), "Save", true, save_inline_key));
+        if model.editing_key {
+            keys = keys.child(
+                form.button(("cancel-key", index), "Cancel", true, move |m, _| {
+                    if let Some(model) = m.intelligence.models.get_mut(index) {
+                        model.editing_key = false;
+                    }
+                }),
+            );
+        }
     }
     let status_text = model.key_status(form.m.chinese);
-    rows.push(form.row("API Key", status_text.as_deref(), keys));
+    rows.push(form.icon_row("key", "API Key", status_text.as_deref(), keys));
     if model.reusable {
         rows.push(form.row(
             "OpenAI",
@@ -185,12 +209,10 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
             ),
         ));
     }
-    let mut model_actions = controls().child(form.button(
-        ("edit-model", index),
-        "Edit",
-        true,
-        move |m, cx| edit(m, index, Field::Model, cx),
-    ));
+    let mut model_actions = controls();
+    if let Some(input) = model.model_input.clone() {
+        model_actions = model_actions.child(text_field(input, 240., form.dark));
+    }
     if !model.models.is_empty() {
         model_actions = model_actions.child(form.button(
             ("choose", index),
@@ -208,18 +230,20 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
         "Reload Models"
     };
     let ready = model.has_key() && settings.valid() && model.request.is_none();
-    model_actions = model_actions.child(form.button(
-        ("load-models", index),
-        load,
-        ready,
-        move |m, cx| request(m, index, true, cx),
-    ));
+    model_actions =
+        model_actions.child(
+            form.button(("load-models", index), load, ready, move |m, cx| {
+                m.intelligence.commit_model_drafts(cx);
+                request(m, index, true, cx)
+            }),
+        );
     let name = if settings.model().is_empty() {
         form.t("Choose a model first.")
     } else {
         settings.model().into()
     };
-    rows.push(form.row("Model", Some(&name), model_actions));
+    let model_description = model.model_input.is_none().then_some(name.as_str());
+    rows.push(form.icon_row("cpu", "Model", model_description, model_actions));
     if model.expanded {
         let mut list = div()
             .id(("available-models", index))
@@ -265,7 +289,10 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
         ("test-model", index),
         "Test Connection",
         ready && model.configured(),
-        move |m, cx| request(m, index, false, cx),
+        move |m, cx| {
+            m.intelligence.commit_model_drafts(cx);
+            request(m, index, false, cx)
+        },
     ));
     let status = match &model.result {
         Some(Ok(text)) => text.clone(),
@@ -290,8 +317,95 @@ pub(super) fn section(form: &Form, index: usize) -> AnyElement {
     } else {
         "Smart Categories uses it to pick a category from the list. It only returns decisions and can't write text."
     };
-    rows.push(row(&status, Some(&form.t(info)), actions, form.dark));
-    form.section(title, rows)
+    rows.push(row(
+        &status,
+        None,
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(form.badge(&status, test_icon(&status), test_color(&status)))
+            .child(actions),
+        form.dark,
+    ));
+    form.section_with(title, rows, None, Some(form.footer(form.t(info))))
+}
+
+fn text_field(input: gpui::Entity<TextInput>, width: f32, dark: bool) -> Div {
+    div()
+        .w(px(width))
+        .max_w(px(width))
+        .h(px(30.))
+        .px(px(9.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .rounded(px(7.))
+        .border_1()
+        .border_color(crate::card_border_color(dark))
+        .bg(gpui::rgb(if dark { 0x1e1e20 } else { 0xf7f7f9 }))
+        .child(TextInput::element(input))
+}
+
+fn save_inline_key(m: &mut ManagementWindow, cx: &mut Cx) {
+    let Some(index) = m
+        .intelligence
+        .models
+        .iter()
+        .position(|model| model.editing_key)
+    else {
+        return;
+    };
+    let Some(input) = m.intelligence.models[index].key_input.clone() else {
+        return;
+    };
+    let value = input.read(cx).text().trim().to_owned();
+    if value.is_empty() {
+        return;
+    }
+    let provider = m.intelligence.models[index]
+        .settings
+        .as_ref()
+        .map(Settings::provider);
+    if let Some(provider) = provider {
+        store(m, provider, Some(&value));
+        m.intelligence.models[index].editing_key = false;
+        input.update(cx, |input, cx| input.set_text("", cx));
+    }
+}
+
+fn test_icon(status: &str) -> &'static str {
+    if status.starts_with("Connected")
+        || status.starts_with("已连接")
+        || status == "API key verified"
+        || status == "API key 已验证"
+    {
+        "checkmark.circle.fill"
+    } else if status == "Working" || status == "工作中" || status == "Status" || status == "状态"
+    {
+        "arrow.triangle.2.circlepath"
+    } else if status == "Choose a model first." {
+        "exclamationmark.triangle.fill"
+    } else {
+        "exclamationmark.triangle.fill"
+    }
+}
+
+fn test_color(status: &str) -> gpui::Rgba {
+    if status.starts_with("Connected")
+        || status.starts_with("已连接")
+        || status == "API key verified"
+        || status == "API key 已验证"
+    {
+        gpui::rgb(0x34c759)
+    } else if status == "Choose a model first." {
+        gpui::rgb(0xff9f0a)
+    } else if status == "Status" || status == "状态" || status == "Working" || status == "工作中"
+    {
+        gpui::rgb(0x8e8e93)
+    } else {
+        gpui::rgb(0xff3b30)
+    }
 }
 
 pub(super) fn local_gateway_notice(chinese: bool) -> &'static str {
@@ -302,6 +416,7 @@ pub(super) fn local_gateway_notice(chinese: bool) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub(crate) enum Field {
     Key,
