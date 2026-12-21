@@ -39,18 +39,15 @@ impl SheetWindow {
             return;
         }
         preview.selection = Some(key);
-        let Some(id) = item.id else {
-            self.quick_look = None;
-            management::close_preview_window(cx);
-            self.show_notice("Unavailable", cx);
-            return;
-        };
+        let row = item.row_id;
+        let id = item.id;
+        let expected = id.is_none().then(|| item.clone());
         let database = self.database.clone();
         let chinese = self.chinese;
         let read = cx.background_spawn(async move {
             let db = loading::reader(&database)?;
             let version = db.data_version()?;
-            let data = management::PreviewData::load(&database, &db, item.row_id, id)?;
+            let data = management::PreviewData::load(&database, &db, row, id, expected)?;
             Ok::<_, PersistenceError>((database, db, version, data, chinese))
         });
         self.quick_look.as_mut().unwrap().task =

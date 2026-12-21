@@ -311,15 +311,42 @@ impl DatabaseReader {
 
     /// Only return content for the item the user actually opened, including in Recently Deleted.
     pub fn item_preview(&self, item: &ItemSummary) -> Result<String, PersistenceError> {
-        let id = item.id.ok_or(PersistenceError::ItemUnavailable)?;
-        self.connection
-            .query_row(
-                "SELECT searchText FROM item WHERE rowID = ? AND id = ? AND isSensitive = ?",
-                rusqlite::params![item.row_id, id.as_bytes(), item.is_sensitive],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or(PersistenceError::ItemUnavailable)
+        let has_id_column = self.query_schema.has_item_column("id");
+        let text = if let Some(id) = item.id {
+            if !has_id_column {
+                return Err(PersistenceError::ItemUnavailable);
+            }
+            self.connection
+                .query_row(
+                    "SELECT searchText FROM item WHERE rowID = ? AND id = ? AND isSensitive = ?",
+                    rusqlite::params![item.row_id, id.as_bytes(), item.is_sensitive],
+                    |row| row.get(0),
+                )
+                .optional()?
+        } else {
+            let id_filter = if has_id_column { " AND id IS NULL" } else { "" };
+            let query = format!(
+                "SELECT searchText FROM item WHERE rowID = ? AND zone = ? AND title = ?
+                 AND kind = ? AND isSensitive = ? AND CAST(createdAt AS TEXT) = ?
+                 AND substr(searchText, 1, 1001) = ?{id_filter}"
+            );
+            self.connection
+                .query_row(
+                    &query,
+                    rusqlite::params![
+                        item.row_id,
+                        item.zone.as_db_value(),
+                        item.title,
+                        item.kind,
+                        item.is_sensitive,
+                        item.created_at,
+                        item.search_text,
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?
+        };
+        text.ok_or(PersistenceError::ItemUnavailable)
     }
 }
 
@@ -580,6 +607,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn previews_work_for_items_in_schemas_without_item_uuids() {
+        let (_directory, path) = legacy_fixture(18);
+        let reader = DatabaseReader::open(&path).unwrap();
+        let image = reader.item_summary_by_row(2).unwrap();
+
+        assert!(image.id.is_none());
+        assert_eq!(reader.item_preview(&image).unwrap(), "capture");
+        assert_eq!(
+            reader.extracted_preview(&image).unwrap().as_deref(),
+            Some("boarding pass OCR")
+        );
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE item SET zone='shelf', title='Replacement', searchText='new content',
+                 createdAt='2026-12-13 16:00:00' WHERE rowID=2",
+                [],
+            )
+            .unwrap();
+        assert!(reader.item_preview(&image).is_err());
+        assert!(reader.extracted_preview(&image).is_err());
     }
 
     #[test]

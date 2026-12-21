@@ -66,7 +66,7 @@ impl SheetWindow {
         self.row_task = None;
         self.menu_task = None;
         self.preview_task = None;
-        self.media_task = None;
+        self.media_tasks.clear();
         self.stack_task = None;
     }
 
@@ -134,7 +134,7 @@ impl SheetWindow {
                 sheet.close_card_menu();
                 sheet.loading = false;
                 sheet.previews.clear();
-                sheet.media.clear();
+                sheet.media_tasks.clear();
                 match result {
                     Ok((rows, stack, missing, colors)) => {
                         sheet.header_colors = colors;
@@ -174,6 +174,7 @@ impl SheetWindow {
                         sheet.selection.reset(0);
                     }
                 }
+                sheet.retain_sheet_images(cx);
                 cx.notify();
             });
         }));
@@ -230,8 +231,35 @@ impl SheetWindow {
         )
     }
 
+    pub(super) fn retain_sheet_images(&mut self, cx: &mut Context<Self>) {
+        let mut discarded = Vec::new();
+        self.media.retain(|_, (item, media)| {
+            let keep = cfg!(windows)
+                && item.kind == "image"
+                && item.id.is_some()
+                && !item.is_file
+                && !item.is_stack
+                && !item.is_sensitive
+                && media.thumbnail.is_some()
+                && self.rows.iter().take(24).any(|row| row == item);
+            if !keep && let Some(image) = media.thumbnail.take() {
+                discarded.push(image);
+            }
+            keep
+        });
+        if !discarded.is_empty() {
+            cx.defer(move |cx| {
+                for image in discarded {
+                    cx.drop_image(image, None);
+                }
+            });
+        }
+    }
+
     pub(super) fn load_media(&mut self, visible: std::ops::Range<usize>, cx: &mut Context<Self>) {
-        if self.media_task.is_some() || self.loading {
+        const PARALLEL_LOADS: usize = 3;
+        let available = PARALLEL_LOADS.saturating_sub(self.media_tasks.len());
+        if available == 0 || self.loading {
             return;
         }
         let items = visible
@@ -239,32 +267,32 @@ impl SheetWindow {
                 let item = self.items().get(i)?;
                 (card_media::needed(item)
                     && !self.media.contains_key(&item.row_id)
+                    && !self.media_tasks.contains_key(&item.row_id)
                     && self.can_preview(i, item))
                 .then(|| item.clone())
             })
+            .take(available)
             .collect::<Vec<_>>();
-        if items.is_empty() {
-            return;
-        }
         let generation = self.generation;
-        let path = self.database.clone();
-        let read = cx.background_spawn(async move {
-            items
-                .iter()
-                .map(|item| (item.row_id, card_media::load(&path, item)))
-                .collect::<Vec<_>>()
-        });
-        self.media_task = Some(cx.spawn(async move |weak, cx| {
-            let media = read.await;
-            let _ = weak.update(cx, |sheet, cx| {
-                if generation != sheet.generation {
-                    return;
-                }
-                sheet.media_task = None;
-                sheet.media.extend(media);
-                cx.notify();
+        for item in items {
+            let path = self.database.clone();
+            let id = item.row_id;
+            let read = cx.background_spawn(async move {
+                let media = card_media::load(&path, &item);
+                (item, media)
             });
-        }));
+            let task = cx.spawn(async move |weak, cx| {
+                let loaded = read.await;
+                let _ = weak.update(cx, |sheet, cx| {
+                    if generation == sheet.generation {
+                        sheet.media_tasks.remove(&id);
+                        sheet.media.insert(id, loaded);
+                        cx.notify();
+                    }
+                });
+            });
+            self.media_tasks.insert(id, task);
+        }
     }
 
     pub(super) fn load_previews(

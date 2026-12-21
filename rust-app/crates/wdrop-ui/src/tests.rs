@@ -66,6 +66,59 @@ fn click(cx: &mut VisualTestContext, selector: &'static str, mods: Modifiers) {
     cx.run_until_parked();
 }
 
+#[cfg(windows)]
+#[gpui::test]
+fn sheet_reuses_image_until_the_row_is_replaced(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("wdrop.sqlite");
+    let writer = wdrop_persistence::DatabaseWriter::open(&database).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(640, 320, image::Rgba([20, 40, 60, 255]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    writer
+        .save_clipboard(
+            &[wdrop_domain::Representation {
+                item_index: 0,
+                type_id: "public.png".into(),
+                data: bytes.into_inner(),
+            }],
+            None,
+            None,
+        )
+        .unwrap();
+    let (view, cx) = open(&directory, cx);
+    let thumbnail = |sheet: &SheetWindow| {
+        let media = &sheet.media[&sheet.items()[0].row_id].1;
+        assert_eq!(media.pixels, Some((640, 320)));
+        let image = media.thumbnail.clone().unwrap();
+        assert_eq!(image.size(0).width.0, 480);
+        assert_eq!(image.size(0).height.0, 240);
+        assert_eq!(&image.as_bytes(0).unwrap()[..4], &[60, 40, 20, 255]);
+        image
+    };
+    let first = view.read_with(cx, |sheet, _| thumbnail(sheet));
+    cx.update(|window, cx| {
+        view.update(cx, |sheet, cx| {
+            sheet.hide(window, cx);
+            sheet.show(Zone::Clipboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |sheet, _| {
+        assert!(std::sync::Arc::ptr_eq(&first, &thumbnail(sheet)));
+    });
+    Connection::open(&database)
+        .unwrap()
+        .execute("UPDATE item SET id = randomblob(16)", [])
+        .unwrap();
+    view.update(cx, |sheet, cx| sheet.refresh(true, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |sheet, _| {
+        assert!(!std::sync::Arc::ptr_eq(&first, &thumbnail(sheet)));
+    });
+}
+
 fn replace_search(view: &Entity<SheetWindow>, cx: &mut VisualTestContext, value: &str) {
     cx.simulate_keystrokes("cmd-f");
     cx.update(|window, cx| {

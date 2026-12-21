@@ -1,6 +1,6 @@
 use crate::reader::{ItemSummary, PersistenceError, QuerySchema};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, Row, params_from_iter, types::Value};
+use rusqlite::{Connection, OptionalExtension, Row, params_from_iter, types::Value};
 use serde::de::{DeserializeOwned, value::StrDeserializer};
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
@@ -279,6 +279,28 @@ impl crate::DatabaseReader {
         Ok(self.connection.query_row(
             &format!("SELECT {columns} FROM item WHERE rowID = ? AND id = ?"),
             rusqlite::params![row_id, id.as_bytes()],
+            read_summary,
+        )?)
+    }
+
+    pub fn item_summary_by_row(&self, row_id: i64) -> Result<ItemSummary, PersistenceError> {
+        if self.query_schema.has_item_column("id") {
+            let id_present = self
+                .connection
+                .query_row(
+                    "SELECT id IS NOT NULL FROM item WHERE rowID = ?",
+                    [row_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?;
+            if id_present != Some(false) {
+                return Err(PersistenceError::ItemUnavailable);
+            }
+        }
+        let columns = summary_columns(&self.query_schema);
+        Ok(self.connection.query_row(
+            &format!("SELECT {columns} FROM item WHERE rowID = ?"),
+            [row_id],
             read_summary,
         )?)
     }

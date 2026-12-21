@@ -236,7 +236,7 @@ struct SheetWindow {
     row_task: Option<Task<()>>,
     menu_task: Option<Task<()>>,
     preview_task: Option<Task<()>>,
-    media_task: Option<Task<()>>,
+    media_tasks: HashMap<i64, Task<()>>,
     stack_task: Option<Task<()>>,
     observation: Option<Task<()>>,
     rows: Vec<ItemSummary>,
@@ -252,7 +252,7 @@ struct SheetWindow {
     selection: Selection,
     hovered: Option<i64>,
     drag: drag::CardGesture,
-    media: HashMap<i64, card_media::CardMedia>,
+    media: HashMap<i64, (ItemSummary, card_media::CardMedia)>,
     command_held: bool,
     scroll: ScrollHandle,
     loading: bool,
@@ -362,7 +362,7 @@ impl SheetWindow {
             hovered: None,
             drag: Default::default(),
             media: HashMap::new(),
-            media_task: None,
+            media_tasks: HashMap::new(),
             command_held: false,
             scroll: ScrollHandle::new(),
             loading: true,
@@ -454,7 +454,7 @@ impl SheetWindow {
         self.expanded = None;
         self.hovered = None;
         self.command_held = false;
-        self.media.clear();
+        self.retain_sheet_images(cx);
         self.rows.clear();
         self.header_colors.clear();
         self.previews.clear();

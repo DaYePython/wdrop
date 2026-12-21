@@ -71,15 +71,43 @@ impl DatabaseReader {
             if !self.query_schema.has_item_column("recognizedText") {
                 return Ok(None);
             }
-            let id = item.id.ok_or(PersistenceError::ItemUnavailable)?;
-            self.connection
-                .query_row(
-                    "SELECT recognizedText FROM item WHERE rowID=? AND id=? AND isSensitive=0 AND kind='image'",
-                    params![item.row_id, id.as_bytes()],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .optional()?
-                .ok_or(PersistenceError::ItemUnavailable)?
+            let recognized = match (self.query_schema.has_item_column("id"), item.id) {
+                (true, Some(id)) => self
+                    .connection
+                    .query_row(
+                        "SELECT recognizedText FROM item WHERE rowID=? AND id=? AND isSensitive=0 AND kind='image'",
+                        params![item.row_id, id.as_bytes()],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?,
+                (has_id_column, None) => {
+                    let id_filter = if has_id_column {
+                        " AND id IS NULL"
+                    } else {
+                        ""
+                    };
+                    let query = format!(
+                        "SELECT recognizedText FROM item WHERE rowID=? AND zone=? AND title=?
+                         AND isSensitive=0 AND kind='image' AND CAST(createdAt AS TEXT)=?
+                         AND substr(searchText, 1, 1001)=?{id_filter}"
+                    );
+                    self.connection
+                        .query_row(
+                            &query,
+                            params![
+                                item.row_id,
+                                item.zone.as_db_value(),
+                                item.title,
+                                item.created_at,
+                                item.search_text,
+                            ],
+                            |row| row.get::<_, Option<String>>(0),
+                        )
+                        .optional()?
+                }
+                (false, Some(_)) => return Err(PersistenceError::ItemUnavailable),
+            };
+            recognized.ok_or(PersistenceError::ItemUnavailable)?
         } else if item.is_file {
             // Swift stores the original path on the first line of searchText.
             self.item_preview(item)?

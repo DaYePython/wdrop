@@ -99,11 +99,9 @@ impl ManagementWindow {
         let Some(item) = self.rows.iter().find(|row| row.row_id == id).cloned() else {
             return;
         };
-        let Some(uuid) = item.id else {
-            self.show_notice(self.t("Unavailable"), cx);
-            return;
-        };
-        self.preview_identity(id, uuid, cx);
+        let uuid = item.id;
+        let expected = uuid.is_none().then_some(item);
+        self.preview_identity(id, uuid, expected, cx);
     }
 
     pub(crate) fn preview_storage_item(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -112,7 +110,7 @@ impl ManagementWindow {
             .as_ref()
             .and_then(|usage| usage.largest_ids.get(index))
         {
-            self.preview_identity(*row, *id, cx);
+            self.preview_identity(*row, Some(*id), None, cx);
         } else {
             self.show_notice(self.t("Unavailable"), cx);
         }
@@ -137,7 +135,7 @@ impl ManagementWindow {
             }
         }
         self.menu(entries, cx, move |m, delete, cx| match delete {
-            0 => m.preview_identity(row, id, cx),
+            0 => m.preview_identity(row, Some(id), None, cx),
             1 if deleted => {
                 m.confirmation = Some(Confirmation {
                     title: m.t("Delete permanently?"),
@@ -153,7 +151,13 @@ impl ManagementWindow {
         });
     }
 
-    fn preview_identity(&mut self, id: i64, uuid: uuid::Uuid, cx: &mut Context<Self>) {
+    fn preview_identity(
+        &mut self,
+        id: i64,
+        uuid: Option<uuid::Uuid>,
+        expected: Option<ItemSummary>,
+        cx: &mut Context<Self>,
+    ) {
         self.preview_generation = self.preview_generation.wrapping_add(1);
         let generation = self.preview_generation;
         let database = self.database.clone();
@@ -163,7 +167,7 @@ impl ManagementWindow {
             // Observe the same connection from before the first read so an edit
             // while the preview is opening cannot be lost.
             let version = db.data_version()?;
-            let data = PreviewData::load(&database, &db, id, uuid)?;
+            let data = PreviewData::load(&database, &db, id, uuid, expected)?;
             Ok::<_, PersistenceError>((database, db, version, data))
         });
         self.export_task = Some(cx.spawn(async move |weak, cx| {
@@ -490,10 +494,24 @@ impl PreviewData {
         path: &Path,
         db: &wdrop_persistence::DatabaseReader,
         row: i64,
-        id: uuid::Uuid,
+        id: Option<uuid::Uuid>,
+        expected: Option<ItemSummary>,
     ) -> Result<Self, PersistenceError> {
         use unicode_segmentation::UnicodeSegmentation;
-        let item = db.item_summary(row, id)?;
+        let item = match id {
+            Some(id) => db.item_summary(row, id)?,
+            None => {
+                let expected = expected.ok_or(PersistenceError::ItemUnavailable)?;
+                let item = db.item_summary_by_row(row)?;
+                if item != expected
+                    || item.zone != expected.zone
+                    || item.is_preview_only != expected.is_preview_only
+                {
+                    return Err(PersistenceError::ItemUnavailable);
+                }
+                item
+            }
+        };
         let mut text = db.item_preview(&item)?;
         if item.kind == "image"
             && let Some(ocr) = db.extracted_preview(&item)?
@@ -540,7 +558,8 @@ impl Preview {
         window.focus(&focus);
         data.set_title(window, chinese);
         let row = data.item.row_id;
-        let id = data.item.id.expect("item_summary matched a UUID");
+        let id = data.item.id;
+        let expected = id.is_none().then(|| data.item.clone());
         cx.on_release(|view, cx| {
             if let Some(image) = view.data.media.thumbnail.take() {
                 cx.drop_image(image, None);
@@ -551,9 +570,10 @@ impl Preview {
             while let Some((reader, current)) = loading::next_change(db, version, cx).await {
                 version = current;
                 let path = path.clone();
+                let expected = expected.clone();
                 let (reader, update) = cx
                     .background_spawn(async move {
-                        let update = PreviewData::load(&path, &reader, row, id);
+                        let update = PreviewData::load(&path, &reader, row, id, expected);
                         (reader, update)
                     })
                     .await;

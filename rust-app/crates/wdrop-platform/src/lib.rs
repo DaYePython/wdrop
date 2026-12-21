@@ -11,6 +11,8 @@ use wdrop_platform_windows as backend;
 mod desktop;
 #[cfg(any(windows, target_os = "linux"))]
 pub use backend::CAPABILITIES;
+#[cfg(windows)]
+pub use backend::image_thumbnail;
 #[cfg(any(windows, target_os = "linux"))]
 pub use backend::{TextRecognizer, agent_authorizer};
 #[cfg(windows)]

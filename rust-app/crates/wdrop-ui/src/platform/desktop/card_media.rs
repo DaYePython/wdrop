@@ -383,7 +383,6 @@ fn read_preview(
             return None;
         }
         let bytes = std::fs::read(&path).ok()?;
-        media.thumbnail = decode(bytes.clone(), edge).map(|(image, _)| image);
         if !item.is_stack && target != MediaTarget::List && is_animated_image(&bytes) {
             media.animation = Some(Arc::new(AnimationSource {
                 database: database.to_owned(),
@@ -391,6 +390,7 @@ fn read_preview(
                 source: AnimationData::File(path),
             }));
         }
+        media.thumbnail = decode(bytes, edge).map(|(image, _)| image);
     } else if item.kind == "richText" {
         let data: Vec<u8> = tx
             .query_row(
@@ -443,7 +443,6 @@ fn read_preview(
             let bytes = std::fs::read(&path).ok()?;
             (bytes, AnimationData::File(path))
         };
-        media.thumbnail = decode(bytes.clone(), edge).map(|(image, _)| image);
         if target != MediaTarget::List && is_animated_image(&bytes) {
             media.animation = Some(Arc::new(AnimationSource {
                 database: database.to_owned(),
@@ -451,10 +450,10 @@ fn read_preview(
                 source: animation_data,
             }));
         }
-        media.pixels = media.thumbnail.as_ref().and_then(|image| {
-            let size = image.size(0);
-            Some((size.width.0 as usize, size.height.0 as usize))
-        });
+        if let Some((image, pixels)) = decode(bytes, edge) {
+            media.thumbnail = Some(image);
+            media.pixels = Some(pixels);
+        }
     }
     Some(())
 }
@@ -474,22 +473,24 @@ fn is_animated_image(data: &[u8]) -> bool {
 }
 
 pub(super) fn decode(data: Vec<u8>, edge: usize) -> Option<(Arc<RenderImage>, (usize, usize))> {
+    #[cfg(windows)]
+    if edge <= ANIMATION_EDGE
+        && let Some(thumbnail) = wdrop_platform::image_thumbnail(&data, edge as u32)
+    {
+        return Some(thumbnail);
+    }
     let image = image::load_from_memory(&data).ok()?;
-    let (width, height) = (image.width() as usize, image.height() as usize);
-    let scale = (edge as f64 / width.max(height) as f64).min(1.);
-    let width = ((width as f64 * scale).round() as u32).max(1);
-    let height = ((height as f64 * scale).round() as u32).max(1);
-    let resized = image.resize(width, height, image::imageops::FilterType::Lanczos3);
-    let buffer = resized.to_rgba8();
-    let (width, height) = (buffer.width(), buffer.height());
-    let mut pixels = buffer.into_raw();
-    for pixel in pixels.chunks_exact_mut(4) {
+    let original = (image.width() as usize, image.height() as usize);
+    let mut buffer = if original.0.max(original.1) > edge {
+        image.thumbnail(edge as u32, edge as u32).into_rgba8()
+    } else {
+        image.into_rgba8()
+    };
+    for pixel in buffer.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let render = RenderImage::new(vec![Frame::new(RgbaImage::from_raw(
-        width, height, pixels,
-    )?)]);
-    Some((Arc::new(render), (width as usize, height as usize)))
+    let render = RenderImage::new(vec![Frame::new(buffer)]);
+    Some((Arc::new(render), original))
 }
 
 #[cfg(test)]

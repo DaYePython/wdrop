@@ -518,7 +518,11 @@ impl SheetWindow {
                 .click(index, modifiers.platform, modifiers.shift);
             self.reveal_selection();
             if event.click_count() == 2 && !modifiers.platform && !modifiers.shift {
-                self.export_selection(Some(index), true, false, window, cx);
+                if self.items()[index].kind == "image" && self.items()[index].id.is_none() {
+                    self.quick_look = Some(Default::default());
+                } else {
+                    self.export_selection(Some(index), true, false, window, cx);
+                }
             }
         }
         cx.notify();
@@ -672,8 +676,10 @@ impl SheetWindow {
         }
         let stride = self.layout.width + 12.;
         let offset = -f32::from(self.scroll.offset().x);
-        let start = ((offset / stride) as usize).saturating_sub(2);
-        let end = ((offset + f32::from(window.viewport_size().width)) / stride).ceil() as usize + 2;
+        let overscan = if cfg!(windows) { 1 } else { 2 };
+        let start = ((offset / stride) as usize).saturating_sub(overscan);
+        let end = ((offset + f32::from(window.viewport_size().width)) / stride).ceil() as usize
+            + overscan;
         let visible = start..end.min(self.items().len());
         self.load_previews(visible.clone(), cx);
         self.load_media(visible.clone(), cx);
@@ -715,7 +721,7 @@ impl SheetWindow {
                     .map(|i| i + 1),
                 highlight: self.highlight.as_ref(),
                 preview: self.previews.get(&id).and_then(Option::as_deref),
-                media: self.media.get(&id),
+                media: self.media.get(&id).map(|(_, media)| media),
                 command_number: (self.command_held && index < 9).then_some(index + 1),
             }
             .render(self.header_color(id))

@@ -25,6 +25,8 @@ const GAP: f32 = 18.;
 const HEADER: f32 = 28.;
 const ROW: f32 = 28.;
 const MORE: f32 = 44.;
+const GRID_OVERSCAN_ROWS: usize = 1;
+const LIST_OVERSCAN_ROWS: usize = 6;
 
 #[derive(Default)]
 pub(super) struct Browser {
@@ -72,8 +74,14 @@ impl Viewport {
         }
         let offset =
             (-f32::from(manager.browser.scroll.offset().y)).clamp(0., (content - height).max(0.));
-        let first = ((offset - inset) / stride).floor() as usize;
-        let end = ((offset + height - inset) / stride).ceil() as usize;
+        let overscan = match manager.layout {
+            Layout::Grid => GRID_OVERSCAN_ROWS,
+            Layout::List => LIST_OVERSCAN_ROWS,
+        };
+        let first = (((offset - inset) / stride).floor() as usize).saturating_sub(overscan);
+        let end = (((offset + height - inset) / stride).ceil() as usize)
+            .saturating_add(overscan)
+            .min(count.div_ceil(columns));
         Self {
             columns,
             stride,
