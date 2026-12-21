@@ -13,7 +13,7 @@ mod tray;
 mod window;
 
 pub use agent::WindowsAgentAuthorizer;
-pub use clipboard::ClipboardReader;
+pub use clipboard::{ClipboardReader, write_clipboard_media};
 
 pub fn agent_authorizer()
 -> std::sync::Arc<dyn wdrop_agent_ipc::PeerAuthorizer<wdrop_agent::PeerIdentity>> {

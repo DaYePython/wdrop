@@ -116,24 +116,29 @@ impl SheetWindow {
             Ok(Ok(export))
         });
         self.export_task = Some(cx.spawn_in(window, async move |weak, cx| {
-            let result = read.await;
+            let ClipboardExport { formats, included } = match read.await {
+                Ok(Ok(export)) => export,
+                Ok(Err(message)) => {
+                    let _ = weak.update(cx, |sheet, cx| sheet.show_notice(message, cx));
+                    return;
+                }
+                Err(error) => {
+                    eprintln!("Cannot load selected content: {error}");
+                    let _ = weak.update(cx, |sheet, cx| sheet.show_notice("Unavailable", cx));
+                    return;
+                }
+            };
+            #[cfg(windows)]
+            let written = cx
+                .background_spawn(async move { pending.write(&formats) })
+                .await;
             let _ = weak.update_in(cx, |sheet, window, cx| {
                 if !sheet.shown {
                     return;
                 }
-                let ClipboardExport { formats, included } = match result {
-                    Ok(Ok(export)) => export,
-                    Ok(Err(message)) => {
-                        sheet.show_notice(message, cx);
-                        return;
-                    }
-                    Err(error) => {
-                        eprintln!("Cannot load selected content: {error}");
-                        sheet.show_notice("Unavailable", cx);
-                        return;
-                    }
-                };
-                let request = match pending.write(&formats) {
+                #[cfg(not(windows))]
+                let written = pending.write(&formats);
+                let request = match written {
                     Ok(request) => request,
                     Err(error) => {
                         eprintln!("Cannot write selected content: {error}");

@@ -1,9 +1,11 @@
 use super::{ClipboardError, ClipboardSnapshot};
-use arboard::Clipboard;
+use arboard::{Clipboard, ImageData};
 use std::{
     ffi::OsString,
+    io::Cursor,
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 use wdrop_domain::RegisteredPreferenceDefaults;
 use wdrop_domain::Representation;
@@ -19,6 +21,8 @@ use windows_sys::Win32::{
     },
     UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
 };
+
+static MEDIA_WRITE_SEQUENCE: Mutex<u32> = Mutex::new(0);
 
 pub struct ClipboardReader {
     clipboard: Clipboard,
@@ -44,6 +48,10 @@ impl ClipboardReader {
         if sequence == 0 || sequence == self.sequence {
             return None;
         }
+        if sequence == *MEDIA_WRITE_SEQUENCE.try_lock().ok()? {
+            self.sequence = sequence;
+            return None;
+        }
 
         let source = clipboard_source();
         if source
@@ -55,11 +63,15 @@ impl ClipboardReader {
         }
 
         let text = self.clipboard.get_text();
-        let image = self.clipboard.get_image();
         let maximum_image_size =
             (policy.clipboard_maximum_item_size_mb.max(1) as usize).saturating_mul(1_048_576);
         let raw_images = registered_image_formats(maximum_image_size);
-        if text.is_err() && image.is_err() && raw_images.is_empty() {
+        let image = if raw_images.is_empty() {
+            self.clipboard.get_image().ok()
+        } else {
+            None
+        };
+        if text.is_err() && image.is_none() && raw_images.is_empty() {
             return None;
         }
 
@@ -68,7 +80,7 @@ impl ClipboardReader {
             formats.push(Representation::plain_text(&text));
         }
         formats.extend(raw_images);
-        if let Some(image) = image.ok()
+        if let Some(image) = image
             && let Some(data) = rgba_to_bmp(image.width, image.height, &image.bytes)
             && data.len() <= maximum_image_size
         {
@@ -92,6 +104,67 @@ impl ClipboardReader {
             source_app_name,
         })
     }
+}
+
+fn clipboard_image(formats: &[Representation]) -> Option<ImageData<'static>> {
+    formats.iter().find_map(|format| {
+        if !matches!(
+            format.type_id.as_str(),
+            "public.png"
+                | "public.jpeg"
+                | "public.tiff"
+                | "public.heic"
+                | "com.compuserve.gif"
+                | "org.webmproject.webp"
+                | "public.webp"
+                | "com.microsoft.bmp"
+        ) {
+            return None;
+        }
+        let mut reader = image::ImageReader::new(Cursor::new(&format.data))
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(256 * 1024 * 1024);
+        reader.limits(limits);
+        let image = reader.decode().ok()?.into_rgba8();
+        Some(ImageData {
+            width: image.width() as usize,
+            height: image.height() as usize,
+            bytes: image.into_raw().into(),
+        })
+    })
+}
+
+pub fn write_clipboard_media(formats: &[Representation]) -> Result<(), ClipboardError> {
+    let mut sequence = MEDIA_WRITE_SEQUENCE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut clipboard =
+        Clipboard::new().map_err(|error| ClipboardError::Unavailable(error.to_string()))?;
+    if let Some(image) = clipboard_image(formats) {
+        clipboard
+            .set_image(image)
+            .map_err(|error| ClipboardError::Unavailable(error.to_string()))?;
+        *sequence = clipboard_sequence();
+        return Ok(());
+    }
+    let paths = formats
+        .iter()
+        .filter(|format| format.type_id == "public.file-url")
+        .map(|format| {
+            gpui::http_client::Url::parse(std::str::from_utf8(&format.data).ok()?)
+                .ok()?
+                .to_file_path()
+                .ok()
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|paths| !paths.is_empty())
+        .ok_or(ClipboardError::ItemCreation)?;
+    clipboard
+        .set()
+        .file_list(&paths)
+        .map_err(|error| ClipboardError::Unavailable(error.to_string()))
 }
 
 struct ClipboardGuard;
@@ -297,6 +370,25 @@ fn rgba_to_bmp(width: usize, height: usize, rgba: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+
+    #[test]
+    fn clipboard_image_skips_broken_formats_and_restores_recorded_pixels() {
+        let mut formats = vec![Representation {
+            item_index: 0,
+            type_id: "public.png".into(),
+            data: vec![0, 1, 2],
+        }];
+        assert!(clipboard_image(&formats).is_none());
+        let pixels = [10, 20, 30, 255, 70, 80, 90, 255];
+        formats.push(Representation {
+            item_index: 0,
+            type_id: "com.microsoft.bmp".into(),
+            data: rgba_to_bmp(1, 2, &pixels).unwrap(),
+        });
+        let image = clipboard_image(&formats).unwrap();
+        assert_eq!((image.width, image.height), (1, 2));
+        assert_eq!(image.bytes.as_ref(), pixels);
+    }
 
     #[test]
     fn rgba_images_are_encoded_as_top_down_bmp() {

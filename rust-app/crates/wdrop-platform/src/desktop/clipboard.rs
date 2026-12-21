@@ -57,6 +57,9 @@ pub fn write_clipboard(formats: &[Representation]) -> Result<(), ClipboardError>
         })
         .and_then(|format| String::from_utf8(format.data.clone()).ok());
     let Some(text) = text else {
+        #[cfg(windows)]
+        return crate::backend::write_clipboard_media(formats);
+        #[cfg(target_os = "linux")]
         return Err(ClipboardError::ItemCreation);
     };
     let mut clipboard =
