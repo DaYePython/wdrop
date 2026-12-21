@@ -4,8 +4,10 @@ use windows_sys::Win32::{
     Foundation::HWND,
     UI::HiDpi::GetDpiForWindow,
     UI::WindowsAndMessaging::{
-        ICON_BIG, ICON_SMALL, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-        SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_SETICON,
+        GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, HWND_TOPMOST, ICON_BIG, ICON_SMALL, SW_HIDE,
+        SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow,
+        SetWindowLongW, SetWindowPos, ShowWindow, WM_SETICON, WS_CAPTION, WS_EX_NOACTIVATE,
+        WS_EX_TRANSPARENT, WS_POPUP,
     },
 };
 
@@ -31,48 +33,67 @@ fn show(window: &Window, command: i32) -> Result<(), String> {
 
 pub fn show_sheet(window: &Window, height: f32) -> Result<(), String> {
     let hwnd = hwnd(window)?;
-    let initial_dpi = unsafe { GetDpiForWindow(hwnd) }.max(1);
-    let (left, top, width, physical_height) = super::menu::sheet_monitor(height, initial_dpi)?;
     let icon = super::icons::application_icon();
     unsafe {
         SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icon as isize);
-        if SetWindowPos(
+    }
+    position_popup(hwnd, std::ptr::null_mut(), height, None)?;
+    unsafe {
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
+    Ok(())
+}
+
+pub fn present_startup_notice(window: &Window, width: f32, height: f32) -> Result<(), String> {
+    let hwnd = hwnd(window)?;
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        SetWindowLongW(hwnd, GWL_STYLE, ((style & !WS_CAPTION) | WS_POPUP) as i32);
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongW(
             hwnd,
-            std::ptr::null_mut(),
-            left,
-            top,
-            width,
-            physical_height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        ) == 0
-        {
-            return Err(format!(
-                "Could not position Sheet window: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let target_dpi = GetDpiForWindow(hwnd).max(1);
-        if target_dpi != initial_dpi {
-            let (left, top, width, height) = super::menu::sheet_monitor(height, target_dpi)?;
-            if SetWindowPos(
+            GWL_EXSTYLE,
+            (style | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) as i32,
+        );
+    }
+    position_popup(hwnd, HWND_TOPMOST, height, Some(width))
+}
+
+fn position_popup(
+    hwnd: HWND,
+    insert_after: HWND,
+    height: f32,
+    fixed_width: Option<f32>,
+) -> Result<(), String> {
+    let position = |dpi| {
+        let (left, top, screen_width, height) = super::menu::sheet_monitor(height, dpi)?;
+        let width = fixed_width.map_or(screen_width, |width| {
+            (width * dpi as f32 / 96.).round() as i32
+        });
+        let left = left + (screen_width - width) / 2;
+        if unsafe {
+            SetWindowPos(
                 hwnd,
-                std::ptr::null_mut(),
+                insert_after,
                 left,
                 top,
                 width,
                 height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            ) == 0
-            {
-                return Err(format!(
-                    "Could not resize Sheet for monitor DPI: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
+            )
+        } == 0
+        {
+            return Err(format!("无法定位窗口：{}", std::io::Error::last_os_error()));
         }
-        ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
+        Ok(())
+    };
+    let initial_dpi = unsafe { GetDpiForWindow(hwnd) }.max(1);
+    position(initial_dpi)?;
+    let target_dpi = unsafe { GetDpiForWindow(hwnd) }.max(1);
+    if target_dpi != initial_dpi {
+        position(target_dpi)?;
     }
     Ok(())
 }

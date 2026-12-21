@@ -13,6 +13,8 @@ mod desktop;
 pub use backend::CAPABILITIES;
 #[cfg(any(windows, target_os = "linux"))]
 pub use backend::{TextRecognizer, agent_authorizer};
+#[cfg(windows)]
+pub use backend::{acquire_instance, present_startup_notice};
 #[cfg(any(windows, target_os = "linux"))]
 pub use desktop::*;
 

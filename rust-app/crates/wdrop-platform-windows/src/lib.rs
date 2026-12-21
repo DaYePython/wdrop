@@ -3,6 +3,7 @@
 mod agent;
 mod clipboard;
 mod icons;
+mod instance;
 mod login;
 mod menu;
 mod recognition;
@@ -18,11 +19,12 @@ pub fn agent_authorizer()
     std::sync::Arc::new(WindowsAgentAuthorizer::default())
 }
 pub use icons::{source_application_icon, source_application_name};
+pub use instance::acquire_instance;
 pub use login::{login_item_status, open_login_items_settings, set_login_item_enabled};
 pub use menu::{menu_anchor, popup, popup_above};
 pub use tray::Tray;
 use wdrop_platform_api::{ClipboardError, ClipboardSnapshot, MenuEntry, StatusAction};
-pub use window::{hide_sheet, present_manager, show_sheet};
+pub use window::{hide_sheet, present_manager, present_startup_notice, show_sheet};
 
 pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
     use wdrop_platform_api::CapabilitySupport::*;

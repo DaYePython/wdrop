@@ -66,6 +66,15 @@ pub struct LaunchOptions {
 }
 
 pub fn run(options: LaunchOptions) {
+    #[cfg(windows)]
+    let _instance = match wdrop_platform::acquire_instance() {
+        Ok(Some(instance)) => instance,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("无法检查 wdrop 是否已在运行：{error}");
+            std::process::exit(1);
+        }
+    };
     let (paths, writable) = match prepare_store(options.data_directory) {
         Ok(store) => store,
         Err(error) => {
@@ -118,6 +127,8 @@ pub fn run(options: LaunchOptions) {
         match panel {
             Some(handle) => {
                 services::start(handle, writable, autostart, cx);
+                #[cfg(windows)]
+                let _ = handle.update(cx, |sheet, _, cx| platform::show_startup_notice(sheet, cx));
                 if let Some(destination) = destination {
                     let _ = handle.update(cx, |sheet, window, cx| {
                         sheet.open_manager(destination, window, cx)
