@@ -3,7 +3,7 @@ use gpui::{
     AnyElement, Div, ElementId, FontWeight, Rgba, Stateful, div, prelude::*, px, rgb, rgba,
 };
 
-pub(super) fn accent(dark: bool) -> Rgba {
+pub(crate) fn accent(dark: bool) -> Rgba {
     if dark { rgb(0x409cff) } else { rgb(0x007aff) }
 }
 
@@ -19,7 +19,7 @@ pub(crate) fn section(title: &str, rows: Vec<AnyElement>, dark: bool) -> AnyElem
     group(title, rows, None, None, dark)
 }
 
-pub(super) fn group(
+pub(crate) fn group(
     title: &str,
     rows: Vec<AnyElement>,
     accessory: Option<AnyElement>,
@@ -39,12 +39,13 @@ pub(super) fn group(
         .border(px(0.5))
         .border_color(border)
         .bg(if dark { rgb(0x2d2d2d) } else { rgb(0xffffff) })
+        .shadow_sm()
         .px(px(12.));
     for (index, row) in rows.into_iter().enumerate() {
         card = card.child(
             div()
                 .w_full()
-                .min_h(px(40.))
+                .min_h(px(22.))
                 .py(px(9.))
                 .flex()
                 .flex_col()
@@ -83,6 +84,9 @@ pub(super) fn group(
             section.child(
                 div()
                     .px(px(4.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(secondary_text_color(dark))
@@ -90,6 +94,50 @@ pub(super) fn group(
             )
         })
         .into_any_element()
+}
+
+pub(crate) fn icon_row(
+    icon: &'static str,
+    title: &str,
+    description: Option<&str>,
+    control: impl IntoElement,
+    dark: bool,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(super::icons::tile(icon, dark))
+        .child(row(title, description, control, dark))
+        .into_any_element()
+}
+
+pub(crate) fn disclosure_row(
+    id: impl Into<ElementId>,
+    title: impl Into<String>,
+    expanded: bool,
+    dark: bool,
+) -> Stateful<Div> {
+    let id = id.into();
+    div()
+        .debug_selector(|| id.to_string())
+        .id(id)
+        .w_full()
+        .min_h(px(22.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .cursor_pointer()
+        .child(crate::tinted_symbol(
+            if expanded {
+                "chevron.down"
+            } else {
+                "chevron.right"
+            },
+            secondary_text_color(dark),
+            10.,
+        ))
+        .child(title.into())
 }
 
 pub(crate) fn row(
@@ -164,6 +212,60 @@ pub(crate) fn choice_button(
             ))
         })
         .child(label)
+}
+
+pub(crate) fn checkbox(id: impl Into<ElementId>, checked: bool, dark: bool) -> Stateful<Div> {
+    let id = id.into();
+    div()
+        .debug_selector(|| id.to_string())
+        .id(id)
+        .size(px(16.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border(px(1.))
+        .border_color(if checked {
+            accent(dark)
+        } else if dark {
+            rgba(0xffffff4d)
+        } else {
+            rgba(0x00000040)
+        })
+        .when(checked, |box_| box_.bg(accent(dark)))
+        .cursor_pointer()
+        .when(checked, |box_| {
+            box_.child(crate::tinted_symbol("checkmark", rgb(0xffffff), 10.))
+        })
+}
+
+pub(crate) fn status_badge(
+    title: impl Into<String>,
+    icon: &'static str,
+    color: Rgba,
+    dark: bool,
+) -> Div {
+    let background = Rgba {
+        r: color.r,
+        g: color.g,
+        b: color.b,
+        a: color.a * 0.12,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .px(px(8.))
+        .py(px(3.))
+        .rounded_full()
+        .bg(background)
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(primary_text_color(dark))
+        .child(crate::tinted_symbol(icon, color, 12.))
+        .child(title.into())
 }
 
 fn button_frame(id: impl Into<ElementId>, dark: bool) -> Stateful<Div> {

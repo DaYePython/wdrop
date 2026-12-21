@@ -47,11 +47,11 @@ pub(crate) fn epoch() -> i64 {
     Platform::preference_integer(Pref::CLASSIFICATION_REQUEST_EPOCH, 0)
 }
 
-pub(super) struct Plan {
+pub(in crate::management) struct Plan {
     pub ids: Vec<Vec<u8>>,
     pub estimate: usize,
     pub redo: bool,
-    pub scope: Scope,
+    pub(super) scope: Scope,
 }
 
 pub(super) fn plan(path: &Path, scope: Scope, redo: bool) -> Result<Plan, PersistenceError> {

@@ -34,7 +34,7 @@ pub(super) fn delete(provider: Provider) -> Result<(), Failure> {
 
 // The preferences suite is shared across threads. Run each test that changes
 // credentials apart from other GPUI windows.
-#[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
+#[cfg(all(test, feature = "native-smoke"))]
 pub(in crate::management) fn in_fixture_process() -> bool {
     const CHILD: &str = "WDROP_CREDENTIAL_FIXTURE";
     let thread = std::thread::current();

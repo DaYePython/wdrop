@@ -31,6 +31,9 @@ impl ManagementWindow {
     ) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        if self.handle_model_picker_key(key, window, cx) {
+            return;
+        }
         let focused = self.search_input.read(cx).focus_handle().is_focused(window);
         if self.text_prompt.is_some() {
             match key {
@@ -56,6 +59,8 @@ impl ManagementWindow {
             if key == "escape" {
                 self.resolve_confirmation(false, cx);
             }
+        } else if matches!(key, "enter" | "return") && self.submit_model_input(window, cx) {
+            window.prevent_default();
         } else if let Some(index) = self.shortcut_recording {
             match key {
                 "escape" => {

@@ -6,7 +6,14 @@ use std::{
 };
 use wdrop_domain::{PreferenceKey, RegisteredPreferenceDefaults, SheetCardSize, Zone};
 
+#[cfg(feature = "native-smoke")]
+static SMOKE_PREFERENCES: OnceLock<Mutex<Map<String, Value>>> = OnceLock::new();
+
 fn preferences() -> &'static Mutex<Map<String, Value>> {
+    #[cfg(feature = "native-smoke")]
+    if let Some(preferences) = SMOKE_PREFERENCES.get() {
+        return preferences;
+    }
     static PREFS: OnceLock<Mutex<Map<String, Value>>> = OnceLock::new();
     PREFS.get_or_init(|| Mutex::new(load_preferences()))
 }
@@ -27,6 +34,10 @@ fn load_preferences() -> Map<String, Value> {
 }
 
 fn save_preferences(map: &Map<String, Value>) {
+    #[cfg(feature = "native-smoke")]
+    if SMOKE_PREFERENCES.get().is_some() {
+        return;
+    }
     let path = preferences_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -56,6 +67,18 @@ fn remove_value(key: &str) {
 }
 
 impl Platform {
+    #[cfg(feature = "native-smoke")]
+    pub fn isolate_smoke_preferences() {
+        SMOKE_PREFERENCES.get_or_init(Mutex::default);
+    }
+
+    #[cfg(feature = "native-smoke")]
+    pub fn clear_smoke_preferences() {
+        if let Some(preferences) = SMOKE_PREFERENCES.get() {
+            preferences.lock().unwrap().clear();
+        }
+    }
+
     pub fn sync_preferences() -> bool {
         if let Ok(prefs) = preferences().lock() {
             save_preferences(&prefs);

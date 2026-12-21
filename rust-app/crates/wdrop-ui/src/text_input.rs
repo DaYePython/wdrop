@@ -3,11 +3,12 @@ use std::ops::Range;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OsAction,
-    PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, SystemMenuType, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla, point, prelude::*, px,
-    relative, rgba,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, div, fill, hsla, point, prelude::*, px, relative, rgba,
 };
+#[cfg(any(target_os = "macos", test))]
+use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
 use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
@@ -98,6 +99,11 @@ impl TextInput {
         }
     }
 
+    pub fn with_tab_stop(mut self) -> Self {
+        self.focus = self.focus.tab_stop(true);
+        self
+    }
+
     pub fn text(&self) -> &str {
         self.content.as_ref()
     }
@@ -152,6 +158,16 @@ impl TextInput {
             KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT)),
             KeyBinding::new("cmd-x", Cut, Some(KEY_CONTEXT)),
             KeyBinding::new("cmd-q", Quit, None),
+        ]);
+        #[cfg(not(target_os = "macos"))]
+        cx.bind_keys([
+            KeyBinding::new("ctrl-a", SelectAll, Some(KEY_CONTEXT)),
+            KeyBinding::new("ctrl-v", Paste, Some(KEY_CONTEXT)),
+            KeyBinding::new("ctrl-c", Copy, Some(KEY_CONTEXT)),
+            KeyBinding::new("ctrl-x", Cut, Some(KEY_CONTEXT)),
+            KeyBinding::new("ctrl-z", Undo, Some(KEY_CONTEXT)),
+            KeyBinding::new("ctrl-shift-z", Redo, Some(KEY_CONTEXT)),
+            KeyBinding::new("ctrl-y", Redo, Some(KEY_CONTEXT)),
         ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         #[cfg(target_os = "macos")]
@@ -850,6 +866,7 @@ fn next_boundary(text: &str, offset: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn application_menus(chinese: bool) -> Vec<Menu> {
     let text = |english: &'static str, simplified_chinese: &'static str| {
         if chinese { simplified_chinese } else { english }

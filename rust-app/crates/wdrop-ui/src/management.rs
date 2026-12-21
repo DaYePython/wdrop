@@ -102,6 +102,9 @@ enum ConfirmationAction {
     DeleteItems(Vec<(i64, uuid::Uuid)>),
     DeleteCollection(uuid::Uuid),
     ReplaceManualCategories(SelectionPlan),
+    DeleteCategory(String),
+    ClassificationPlan(intelligence::Plan),
+    ClearAutomaticCategories,
 }
 
 type PromptCallback =
@@ -306,6 +309,7 @@ impl ManagementWindow {
         cx.observe_window_activation(window, |manager, window, cx| {
             if !window.is_window_active() {
                 manager.shortcut_recording = None;
+                manager.dismiss_model_picker(window, cx);
             } else {
                 manager.shortcuts = Self::shortcut_labels(cx);
                 if manager.failed_login_change.is_some_and(|requested| {
@@ -328,6 +332,7 @@ impl ManagementWindow {
             .detach();
         }
         cx.on_release(|m, cx| {
+            m.commit_model_drafts(cx);
             cx.set_global(LastLocation {
                 database: m.database.clone(),
                 area: m.area,
@@ -505,6 +510,7 @@ impl ManagementWindow {
         self.shortcut_recording = None;
         self.shortcut_feedback = None;
         self.notice = None;
+        self.commit_model_drafts(cx);
         let previous_area = self.area;
         if matches!(self.section, Section::Settings(SettingsPage::Categories)) {
             self.intelligence.leave_categories();
@@ -515,7 +521,7 @@ impl ManagementWindow {
             self.last_settings_page = page;
             match page {
                 SettingsPage::Classification | SettingsPage::Categories | SettingsPage::Models => {
-                    self.intelligence.apply(&self.database, self.writable, cx);
+                    self.load_intelligence(cx);
                 }
                 SettingsPage::AgentAccess => self.agent.refresh(&self.database, self.writable, cx),
                 SettingsPage::Storage | SettingsPage::Clipboard => self.refresh_storage(cx),
@@ -785,6 +791,7 @@ impl Render for ManagementWindow {
                         ),
                 )
             })
+            .children(self.model_picker_overlay(dark, window, cx))
             .when(self.confirmation.is_some(), |root| {
                 root.child(self.confirmation_overlay(dark, cx))
             })

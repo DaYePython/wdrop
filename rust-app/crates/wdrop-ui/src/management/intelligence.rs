@@ -1,7 +1,8 @@
 use super::{
-    ManagementWindow, SettingsPage,
+    ManagementWindow, Section, SettingsPage,
     settings::{button, choice_button, icon_button, row, section, switch},
 };
+use crate::management_settings::controls;
 use gpui::{AnyElement, App, Context, Div, ElementId, Stateful, div, prelude::*, px};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -14,7 +15,7 @@ mod categories;
 mod classification;
 mod client;
 mod credentials;
-#[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
+#[cfg(all(test, feature = "native-smoke"))]
 pub(super) use credentials::in_fixture_process;
 mod db;
 mod models;
@@ -25,8 +26,12 @@ mod suggestions;
 
 use catalog::Catalog;
 pub(crate) use catalog::CatalogExt;
-use classification::Prompt;
+pub(super) use categories::delete_key as delete_category;
+pub(super) use classification::{
+    clear_automatic_categories, enqueue_plan as enqueue_classification,
+};
 use client::{Failure, Provider, Settings};
+pub(super) use db::Plan;
 use suggestions::Suggestions;
 
 type Cx<'a> = Context<'a, ManagementWindow>;
@@ -34,11 +39,11 @@ type Cx<'a> = Context<'a, ManagementWindow>;
 #[derive(Default)]
 pub(crate) struct Intelligence {
     models: [models::Model; 2],
+    model_picker: Option<models::Picker>,
     catalog: Catalog,
     advanced: bool,
     redirect: Option<(SettingsPage, SettingsPage, &'static str)>,
-    prompt: Option<Prompt>,
-    pending_delete: Option<(String, usize)>,
+    confirming_enable: bool,
     suggestions: Suggestions,
     preparing: bool,
     feedback: Option<String>,
@@ -47,31 +52,32 @@ pub(crate) struct Intelligence {
     revision: u64,
 }
 
+impl ManagementWindow {
+    pub(super) fn load_intelligence(&mut self, cx: &mut Cx) {
+        if self.writable {
+            client::migrate();
+        }
+        self.intelligence = Intelligence {
+            revision: self.intelligence.revision + 1,
+            models: [false, true]
+                .map(|general| models::Model::load(client::selected_provider(general), self, cx)),
+            catalog: Catalog::load(),
+            usage: db::usage(&self.database).ok(),
+            ..Intelligence::default()
+        };
+        cx.notify();
+    }
+}
+
 impl Intelligence {
     pub(super) fn leave_categories(&mut self) {
         self.suggestions = Suggestions::default();
-        self.pending_delete = None;
-    }
-
-    pub(super) fn apply(&mut self, database: &Path, writable: bool, cx: &mut Cx) {
-        if writable {
-            client::migrate();
-        }
-        *self = Self {
-            revision: self.revision + 1,
-            models: [false, true]
-                .map(|general| models::Model::load(client::selected_provider(general), writable)),
-            catalog: Catalog::load(),
-            usage: db::usage(database).ok(),
-            ..Self::default()
-        };
-        cx.notify();
     }
 
     fn changed(&mut self) {
         self.revision += 1;
         self.suggestions = Suggestions::default();
-        self.prompt = None;
+        self.confirming_enable = false;
         self.preparing = false;
         self.feedback = None;
         self.error = None;
@@ -199,6 +205,34 @@ impl Form<'_, '_> {
     }
     fn section(&self, key: &str, rows: Vec<AnyElement>) -> AnyElement {
         section(&self.t(key), rows, self.dark)
+    }
+
+    fn section_with(
+        &self,
+        key: &str,
+        rows: Vec<AnyElement>,
+        accessory: Option<AnyElement>,
+        footer: Option<AnyElement>,
+    ) -> AnyElement {
+        controls::group(&self.t(key), rows, accessory, footer, self.dark)
+    }
+
+    fn icon_row(
+        &self,
+        icon: &'static str,
+        title: &str,
+        description: Option<&str>,
+        control: impl IntoElement,
+    ) -> AnyElement {
+        controls::icon_row(icon, &self.t(title), description, control, self.dark)
+    }
+
+    fn footer(&self, text: impl Into<String>) -> AnyElement {
+        div().child(text.into()).into_any_element()
+    }
+
+    fn badge(&self, title: impl Into<String>, icon: &'static str, color: gpui::Rgba) -> Div {
+        controls::status_badge(title, icon, color, self.dark)
     }
     fn row(&self, key: &str, detail: Option<&str>, control: impl IntoElement) -> AnyElement {
         row(&self.t(key), detail, control, self.dark)

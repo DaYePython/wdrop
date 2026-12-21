@@ -54,6 +54,132 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[cfg(feature = "native-smoke")]
+    #[gpui::test]
+    fn ai_settings_inline_models_and_confirmations(cx: &mut TestAppContext) {
+        use super::super::{Platform, intelligence};
+        use crate::text_input::TextInput;
+        use wdrop_intelligence::Provider;
+
+        if !intelligence::in_fixture_process() {
+            return;
+        }
+        Platform::isolate_smoke_preferences();
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        DatabaseWriter::open(&database).unwrap();
+        cx.update(TextInput::bind_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(database, true, true, Destination::Settings, window, cx)
+        });
+        cx.simulate_resize(size(px(1040.), px(1080.)));
+        cx.run_until_parked();
+        click(cx, "nav-Settings(Classification)");
+        let collapsed = cx.debug_bounds("clear-all-auto").unwrap().top();
+        click(cx, "advanced");
+        assert!(cx.debug_bounds("cutoff-60").is_some());
+        assert!(cx.debug_bounds("clear-all-auto").unwrap().top() > collapsed);
+        click(cx, "advanced");
+        assert_eq!(cx.debug_bounds("clear-all-auto").unwrap().top(), collapsed);
+        click(cx, "clear-all-auto");
+        assert!(view.read_with(cx, |manager, _| manager.confirmation.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |manager, _| manager.confirmation.is_none()));
+        click(cx, "nav-Settings(Categories)");
+        assert!(cx.debug_bounds("add-category").is_some());
+        click(cx, "suggest-categories");
+        click(cx, "classification.responses");
+        click(cx, "server-0");
+        cx.simulate_input("https://fixture.invalid/v1");
+        click(cx, "edit-model-0");
+        cx.simulate_input("decision-model");
+        click(cx, "key-input-0");
+        cx.update(|_, app| {
+            app.write_to_clipboard(gpui::ClipboardItem::new_string("fixture-key".into()));
+        });
+        cx.simulate_keystrokes("secondary-v");
+        cx.run_until_parked();
+        click(cx, "save-key-0");
+        assert!(cx.debug_bounds("remove-key-0").is_some());
+        assert!(cx.debug_bounds("key-input-1").is_some());
+        assert_eq!(
+            Platform::preference_fields(Provider::ResponsesClassifier.fields()),
+            ("decision-model".into(), "https://fixture.invalid/v1".into())
+        );
+        click(cx, "api-key-0");
+        click(cx, "key-input-0");
+        cx.simulate_input("discarded");
+        click(cx, "cancel-key-0");
+        click(cx, "generalModel.responses");
+        click(cx, "key-input-1");
+        cx.simulate_input("general-key");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("remove-key-1").is_some());
+        click(cx, "edit-model-1");
+        cx.simulate_input("general-model");
+        click(cx, "generalModel.anthropic");
+        assert_eq!(
+            Platform::preference_fields(Provider::Responses.fields()).0,
+            "general-model"
+        );
+        click(cx, "generalModel.responses");
+        assert!(cx.debug_bounds("remove-key-1").is_some());
+        click(cx, "remove-key-0");
+        cx.simulate_resize(size(px(760.), px(480.)));
+        for chinese in [true, false] {
+            view.update(cx, |manager, cx| {
+                manager.chinese = chinese;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let form = cx.debug_bounds("settings-form").unwrap();
+            for (field, action) in [
+                ("key-input-0", "save-key-0"),
+                ("edit-model-0", "choose-0"),
+                ("edit-model-1", "choose-1"),
+            ] {
+                let input = cx.debug_bounds(field).unwrap();
+                let button = cx.debug_bounds(action).unwrap();
+                assert!(input.left() > form.left() && input.size.width >= px(70.));
+                assert!(input.right() <= button.left() && button.right() <= form.right());
+            }
+        }
+        cx.simulate_resize(size(px(1040.), px(1080.)));
+        cx.run_until_parked();
+        click(cx, "edit-model-1");
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("after-switch");
+        click(cx, "nav-Settings(AgentAccess)");
+        assert_eq!(
+            Platform::preference_fields(Provider::Responses.fields()).0,
+            "after-switch"
+        );
+        click(cx, "toggle-apps");
+        assert!(cx.debug_bounds("agent-add-app").is_some());
+        Platform::clear_smoke_preferences();
+    }
+
+    #[gpui::test]
+    fn read_only_models_have_no_editable_fields(cx: &mut TestAppContext) {
+        use super::super::SettingsPage;
+
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        DatabaseWriter::open(&database).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(database, false, false, Destination::Settings, window, cx)
+        });
+        view.update(cx, |manager, cx| {
+            manager.settings_page(SettingsPage::Models, cx)
+        });
+        cx.simulate_resize(size(px(760.), px(480.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("test-model-0").is_some());
+        assert!(cx.debug_bounds("edit-model-0").is_none());
+        assert!(cx.debug_bounds("key-input-0").is_none());
+    }
+
     #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     #[gpui::test]
     fn settings_routes_preserve_defaults_and_return_from_model_setup(cx: &mut TestAppContext) {

@@ -1,3 +1,4 @@
+use super::super::{Confirmation, ConfirmationAction};
 use super::*;
 use wdrop_domain::BUILT_IN;
 use wdrop_platform::CAPABILITIES;
@@ -5,33 +6,13 @@ use wdrop_platform::CAPABILITIES;
 pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     let state = &form.m.intelligence;
     let catalog = &state.catalog;
-    let mut custom = vec![form.row(
-        if catalog.custom.is_empty() {
-            "No custom categories yet"
-        } else {
-            "Your Categories"
-        },
-        Some(&form.t("After changing the list, use Recategorize in Smart Categories to update existing items.")),
-        form.button("add-category", "Add Category", catalog.can_add(), |m, cx| {
-            edit(m, None, cx)
-        }),
-    )];
+    let mut custom = Vec::new();
+    if catalog.custom.is_empty() {
+        custom.push(form.row("No custom categories yet", None, div()));
+    }
     for (i, category) in catalog.custom.iter().enumerate() {
         let key = &category.key;
         custom.push(entry(form, i, key, Some(&category.description), true));
-        if let Some((deleting, n)) = &state.pending_delete
-            && deleting == key
-        {
-            let detail = form
-                .t("%lld items lose this category. The items themselves aren't deleted.")
-                .replace("%lld", &n.to_string());
-            let actions = controls()
-                .child(form.button("keep-category", "Cancel", true, |m, _| {
-                    m.intelligence.pending_delete = None
-                }))
-                .child(form.button("confirm-delete-category", "Delete", true, delete));
-            custom.push(form.row("Delete This Category?", Some(&detail), actions));
-        }
     }
     let mut built_in = Vec::new();
     for (i, &(key, _, _)) in BUILT_IN.iter().enumerate() {
@@ -53,9 +34,24 @@ pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
             ));
         }
     }
+    let add = form
+        .button(
+            "add-category",
+            "Add Category",
+            catalog.can_add(),
+            |m, cx| edit(m, None, cx),
+        )
+        .into_any_element();
     vec![
         suggestions::section(form),
-        form.section("Your Categories", custom),
+        form.section_with(
+            "Your Categories",
+            custom,
+            Some(add),
+            Some(form.footer(form.t(
+                "After changing the list, use Recategorize in Smart Categories to update existing items.",
+            ))),
+        ),
         form.section("Built-In Categories", built_in),
     ]
 }
@@ -75,7 +71,16 @@ fn entry(form: &Form, index: usize, key: &str, detail: Option<&str>, custom: boo
             "Delete",
             true,
             move |m, _| match db::count(&m.database, Some(&delete_key)) {
-                Ok(count) => m.intelligence.pending_delete = Some((delete_key.clone(), count)),
+                Ok(count) => {
+                    m.confirmation = Some(Confirmation {
+                        title: m.t("Delete This Category?"),
+                        message: m
+                            .t("%lld items lose this category. The items themselves aren't deleted.")
+                            .replace("%lld", &count.to_string()),
+                        confirm_title: m.t("Delete"),
+                        action: ConfirmationAction::DeleteCategory(delete_key.clone()),
+                    });
+                }
                 Err(_) => m.intelligence.error = Some(Failure::Storage.message(m.chinese)),
             },
         ));
@@ -231,10 +236,7 @@ fn apply_category_edit(
     commit(m, cx);
 }
 
-fn delete(m: &mut ManagementWindow, cx: &mut Cx) {
-    let Some((key, _)) = m.intelligence.pending_delete.take() else {
-        return;
-    };
+pub(in crate::management) fn delete_key(m: &mut ManagementWindow, key: String, cx: &mut Cx) {
     if db::clear(&m.database, Some(&key)).is_err() {
         m.intelligence.error = Some(Failure::Storage.message(m.chinese));
         return;
@@ -245,7 +247,6 @@ fn delete(m: &mut ManagementWindow, cx: &mut Cx) {
 
 pub(super) fn commit(m: &mut ManagementWindow, cx: &mut Cx) {
     m.intelligence.catalog.save();
-    m.intelligence.pending_delete = None;
     m.intelligence.changed();
     queue::invalidate();
     m.refresh(cx);

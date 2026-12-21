@@ -455,7 +455,7 @@ fn parse_time(value: &str) -> Option<DateTime<Utc>> {
         .or_else(|| DateTime::from_timestamp_millis((value.parse::<f64>().ok()? * 1000.) as i64))
 }
 
-fn thumb_height(height: f32, content: f32) -> f32 {
+pub(super) fn thumb_height(height: f32, content: f32) -> f32 {
     (height * height / content).max(28.).min(height)
 }
 

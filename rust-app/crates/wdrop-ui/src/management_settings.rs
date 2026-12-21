@@ -176,13 +176,7 @@ impl Form<'_, '_> {
         description: Option<&str>,
         control: impl IntoElement,
     ) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(icons::tile(icon, self.dark))
-            .child(row(&self.t(title), description, control, self.dark))
-            .into_any_element()
+        controls::icon_row(icon, &self.t(title), description, control, self.dark)
     }
 
     fn action(
@@ -303,7 +297,7 @@ fn disabled(control: Stateful<Div>) -> Stateful<Div> {
     control.opacity(0.45).cursor_default()
 }
 
-fn menu_button(id: impl Into<ElementId>, label: String, dark: bool) -> Stateful<Div> {
+pub(crate) fn menu_button(id: impl Into<ElementId>, label: String, dark: bool) -> Stateful<Div> {
     button(id, label, dark)
         .flex_shrink_0()
         .min_w(px(90.))
