@@ -1,6 +1,7 @@
 use crate::{LoginItemStatus, backend};
 use gpui::Window;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use url::Url;
 
 mod clipboard;
 mod dialogs;
@@ -41,11 +42,11 @@ impl Platform {
     pub fn show_urls(urls: &[String], reveal: bool) -> bool {
         let mut opened = false;
         for url in urls {
-            let path = url.strip_prefix("file://").unwrap_or(url);
+            let path = to_path(url);
             let target = if reveal {
-                Path::new(path).parent().unwrap_or(Path::new(path))
+                path.parent().unwrap_or(&path)
             } else {
-                Path::new(path)
+                &path
             };
             if open::that(target).is_ok() {
                 opened = true;
@@ -70,6 +71,15 @@ impl Platform {
     pub fn launched_at_login() -> bool {
         false
     }
+}
+
+fn to_path(url: &str) -> PathBuf {
+    if let Ok(parsed) = Url::parse(url)
+        && let Ok(path) = parsed.to_file_path()
+    {
+        return path;
+    }
+    PathBuf::from(url.strip_prefix("file://").unwrap_or(url))
 }
 
 pub fn copy_item(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {

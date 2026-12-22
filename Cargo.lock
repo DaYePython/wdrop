@@ -7224,6 +7224,7 @@ dependencies = [
  "open",
  "serde_json",
  "sys-locale",
+ "url",
  "wdrop-domain",
  "wdrop-platform-api",
  "wdrop-platform-linux",
