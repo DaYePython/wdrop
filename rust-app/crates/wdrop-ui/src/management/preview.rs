@@ -1,5 +1,12 @@
 use super::*;
-use wdrop_persistence::PersistenceError;
+use crate::Runtime;
+use gpui::{
+    AnyElement, ClickEvent, ClipboardItem, HighlightStyle, KeyDownEvent, MouseMoveEvent,
+    MouseUpEvent, Rgba, ScrollDelta, ScrollWheelEvent, StyledText, TextLayout,
+};
+use std::ops::Range;
+use wdrop_persistence::{PersistenceError, Representation};
+use wdrop_platform::PasteRequest;
 
 impl ManagementWindow {
     pub(super) fn outbox(&self) -> PathBuf {
@@ -256,10 +263,8 @@ pub(crate) fn close_preview_window(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{Modifiers, TestAppContext};
     use std::time::Duration;
-    #[cfg(not(target_os = "macos"))]
-    use wdrop_persistence::Representation;
 
     #[gpui::test]
     #[ignore = "Scripts/test-rust-extraction.sh prepares a temporary Swift library"]
@@ -343,6 +348,43 @@ mod tests {
         assert_eq!(
             preview.read_with(cx, |p, _| p.data.text.clone()).unwrap(),
             "Orbit receipt"
+        );
+        let mut preview_cx = gpui::VisualTestContext::from_window(preview.into(), &cx);
+        preview_cx.run_until_parked();
+        let bounds = preview_cx
+            .debug_bounds("preview-text")
+            .expect("OCR text is rendered");
+        let start = bounds.origin + point(px(2.), px(10.));
+        let end = start + point(px(23.), px(0.));
+        preview_cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        preview_cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        preview_cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        preview_cx.simulate_keystrokes("cmd-c");
+        let partial = preview_cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap();
+        assert!(
+            !partial.is_empty()
+                && partial != "Orbit receipt"
+                && "Orbit receipt".starts_with(&partial),
+            "selected {partial:?}"
+        );
+        preview_cx.simulate_keystrokes("cmd-a cmd-c");
+        assert_eq!(
+            preview_cx
+                .read_from_clipboard()
+                .and_then(|c| c.text())
+                .as_deref(),
+            Some("Orbit receipt")
+        );
+        preview_cx.simulate_keystrokes("ctrl-a ctrl-c");
+        assert_eq!(
+            preview_cx
+                .read_from_clipboard()
+                .and_then(|c| c.text())
+                .as_deref(),
+            Some("Orbit receipt")
         );
     }
 
@@ -537,10 +579,80 @@ impl PreviewData {
     }
 }
 
+const PREVIEW_IMAGE_HEIGHT: f32 = 320.0;
+const MIN_ZOOM: f32 = 1.0;
+const MAX_ZOOM: f32 = 8.0;
+
+fn char_boundary_floor(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn char_boundary_ceil(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while index < text.len() && !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
+fn clamped_selection(text: &str, selection: &Range<usize>) -> Range<usize> {
+    let start = char_boundary_floor(text, selection.start);
+    let end = char_boundary_ceil(text, selection.end);
+    start..end.max(start)
+}
+
+fn preview_highlights(
+    text: &str,
+    base: Vec<(Range<usize>, HighlightStyle)>,
+    selection: &Range<usize>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let selection = clamped_selection(text, selection);
+    if selection.is_empty() {
+        return base;
+    }
+    let mut boundaries = vec![0, text.len(), selection.start, selection.end];
+    for (range, _) in &base {
+        boundaries.push(char_boundary_floor(text, range.start));
+        boundaries.push(char_boundary_ceil(text, range.end));
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut out = Vec::new();
+    for pair in boundaries.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end {
+            continue;
+        }
+        let base_style = base
+            .iter()
+            .find(|(range, _)| range.start <= start && end <= range.end)
+            .map(|(_, style)| style.clone());
+        let selected = selection.start <= start && end <= selection.end;
+        if base_style.is_none() && !selected {
+            continue;
+        }
+        let mut style = base_style.unwrap_or_default();
+        if selected {
+            style.background_color = Some(rgba(0x0a84ff60).into());
+        }
+        out.push((start..end, style));
+    }
+    out
+}
+
 struct Preview {
     focus: FocusHandle,
     data: PreviewData,
     chinese: bool,
+    zoom: f32,
+    offset: gpui::Point<gpui::Pixels>,
+    drag: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,
+    text_anchor: Option<usize>,
+    text_selection: Range<usize>,
     _observation: Task<()>,
 }
 
@@ -586,6 +698,11 @@ impl Preview {
                             }
                             data.set_title(window, chinese);
                             view.data = data;
+                            view.zoom = 1.0;
+                            view.offset = point(px(0.), px(0.));
+                            view.drag = None;
+                            view.text_anchor = None;
+                            view.text_selection = 0..0;
                             cx.notify();
                         }
                         Err(PersistenceError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => {
@@ -603,18 +720,261 @@ impl Preview {
             focus,
             data,
             chinese,
+            zoom: 1.0,
+            offset: point(px(0.), px(0.)),
+            drag: None,
+            text_anchor: None,
+            text_selection: 0..0,
             _observation: observation,
         }
     }
+
+    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        if self.zoom <= MIN_ZOOM {
+            self.offset = point(px(0.), px(0.));
+            self.drag = None;
+        }
+        cx.notify();
+    }
+
+    fn selectable_text(
+        &self,
+        text: &str,
+        base_highlights: Vec<(Range<usize>, HighlightStyle)>,
+        font_size: f32,
+        line_height: f32,
+        monospace: bool,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, TextLayout) {
+        let selection = clamped_selection(text, &self.text_selection);
+        let highlights = preview_highlights(text, base_highlights, &selection);
+        let styled = StyledText::new(text.to_owned()).with_highlights(highlights);
+        let layout = styled.layout().clone();
+        let down_layout = layout.clone();
+        let text_len = text.len();
+        let element = div()
+            .id("preview-text")
+            .debug_selector(|| "preview-text".into())
+            .w_full()
+            .cursor_text()
+            .text_size(px(font_size))
+            .line_height(px(line_height))
+            .when(monospace, |el| el.font_family("Consolas"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus);
+                    let start = down_layout
+                        .index_for_position(event.position)
+                        .unwrap_or_else(|index| index)
+                        .min(text_len);
+                    this.text_anchor = Some(start);
+                    this.text_selection = start..start;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
+                this.text_anchor = None;
+                if !this.text_selection.is_empty() {
+                    this.text_selection = 0..0;
+                    cx.notify();
+                }
+            }))
+            .child(div().child(styled));
+        (element.into_any_element(), layout)
+    }
+
+    fn copy_preview_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some(runtime) = cx.try_global::<Runtime>() {
+            let Ok(board) = runtime.0.read_with(cx, |sheet, _| sheet.pasteboard.clone()) else {
+                return;
+            };
+            if PasteRequest::prepare(board)
+                .write(&[Representation::plain_text(text)])
+                .is_err()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+            }
+        } else {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        }
+    }
+
+    fn image_section(
+        &self,
+        image: card_media::PreviewImage,
+        width: gpui::Pixels,
+        dark: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (natural_width, natural_height) = self.data.media.pixels.unwrap_or((4, 3));
+        let natural_width = natural_width.max(1) as f32;
+        let natural_height = natural_height.max(1) as f32;
+        let container_width = f32::from(width).max(120.0);
+        let fit = (container_width / natural_width).min(PREVIEW_IMAGE_HEIGHT / natural_height);
+        let zoom = self.zoom;
+        let shown_width = natural_width * fit * zoom;
+        let shown_height = natural_height * fit * zoom;
+        let left = (container_width - shown_width) / 2.0 + f32::from(self.offset.x);
+        let top = (PREVIEW_IMAGE_HEIGHT - shown_height) / 2.0 + f32::from(self.offset.y);
+        div()
+            .id("preview-image")
+            .relative()
+            .w_full()
+            .h(px(PREVIEW_IMAGE_HEIGHT))
+            .mb(px(12.))
+            .overflow_hidden()
+            .rounded(px(8.))
+            .bg(card_header_color(dark))
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _window, cx| {
+                if !event.modifiers.control && !event.modifiers.platform {
+                    return;
+                }
+                let delta = match event.delta {
+                    ScrollDelta::Lines(delta) => delta.y,
+                    ScrollDelta::Pixels(delta) => f32::from(delta.y) / 40.0,
+                };
+                if delta == 0.0 {
+                    return;
+                }
+                let factor = if delta > 0.0 { 1.1 } else { 1.0 / 1.1 };
+                this.set_zoom(this.zoom * factor, cx);
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    if this.zoom > MIN_ZOOM {
+                        this.drag = Some((event.position, this.offset));
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                if let Some((start, offset)) = this.drag {
+                    let x = f32::from(offset.x) + f32::from(event.position.x) - f32::from(start.x);
+                    let y = f32::from(offset.y) + f32::from(event.position.y) - f32::from(start.y);
+                    this.offset = point(px(x), px(y));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
+                    this.drag = None;
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(shown_width))
+                    .h(px(shown_height))
+                    .child(image),
+            )
+    }
 }
+
 impl Render for Preview {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
-        let title = &self.data.item.title;
-        div()
+        let item = &self.data.item;
+        let title = item.title.clone();
+        let kind = item.kind.clone();
+        let kind = kind.as_str();
+        let rich = self.data.media.rich.clone();
+        let image_width = window.viewport_size().width - px(40.);
+        let image_section = self.data.media.preview_image(false, true).map(|image| {
+            self.image_section(image, image_width, dark, cx)
+                .into_any_element()
+        });
+        let code = if rich.is_none() && matches!(kind, "text" | "link" | "color") {
+            code_syntax::highlight(&self.data.text, item.category.as_deref(), dark)
+        } else {
+            None
+        };
+        let mut selection_target: Option<(TextLayout, String)> = None;
+        let body: Option<AnyElement> = if let Some(rich) = rich {
+            let (element, layout) =
+                self.selectable_text(&rich.text, rich.styles, 14.0, 21.0, false, cx);
+            selection_target = Some((layout, rich.text));
+            Some(element)
+        } else if kind == "color" {
+            let hex = self.data.text.trim().to_owned();
+            let color = Rgba::try_from(hex.as_str()).unwrap_or(rgb(0));
+            let light = 0.299 * color.r + 0.587 * color.g + 0.114 * color.b > 0.6;
+            Some(
+                div()
+                    .mb(px(16.))
+                    .w_full()
+                    .h(px(180.))
+                    .rounded(px(10.))
+                    .bg(color)
+                    .flex()
+                    .items_end()
+                    .p(px(14.))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_family("Menlo")
+                    .text_color(if light { rgb(0x202124) } else { rgb(0xffffff) })
+                    .child(hex)
+                    .into_any_element(),
+            )
+        } else if kind == "link" {
+            let address = self.data.text.trim().to_owned();
+            let without_scheme = address
+                .split_once("://")
+                .map_or(address.clone(), |(_, rest)| rest.to_owned());
+            let host = address
+                .split_once("://")
+                .map_or(address.as_str(), |(_, rest)| rest)
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            let (element, layout) =
+                self.selectable_text(&without_scheme, Vec::new(), 14.0, 21.0, false, cx);
+            selection_target = Some((layout, without_scheme));
+            Some(
+                div()
+                    .child(
+                        div()
+                            .mb(px(12.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .text_color(secondary_text_color(dark))
+                            .child(tinted_symbol("link", secondary_text_color(dark), 11.))
+                            .child(host),
+                    )
+                    .child(element)
+                    .into_any_element(),
+            )
+        } else {
+            match code {
+                Some(highlights) => {
+                    let (element, layout) =
+                        self.selectable_text(&self.data.text, highlights, 13.0, 20.0, true, cx);
+                    selection_target = Some((layout, self.data.text.clone()));
+                    Some(element)
+                }
+                None => {
+                    let (element, layout) =
+                        self.selectable_text(&self.data.text, Vec::new(), 14.0, 21.0, false, cx);
+                    selection_target = Some((layout, self.data.text.clone()));
+                    Some(element)
+                }
+            }
+        };
+        let drag_layout = selection_target.as_ref().map(|(layout, _)| layout.clone());
+        let drag_text_len = selection_target.as_ref().map_or(0, |(_, text)| text.len());
+        let root = div()
             .id(self.data.item.id.unwrap())
             .size_full()
             .overflow_y_scroll()
@@ -622,16 +982,68 @@ impl Render for Preview {
             .p(px(20.))
             .bg(card_fill_color(dark))
             .text_color(primary_text_color(dark))
-            .on_key_down(|event, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "escape" | "space")
-                    || event.keystroke.modifiers.platform && event.keystroke.key == "w"
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if matches!(key, "escape" | "space")
+                    || event.keystroke.modifiers.platform && key == "w"
                 {
                     window.remove_window();
                     cx.stop_propagation();
+                    return;
                 }
-            })
+                let primary =
+                    event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+                if !primary || event.keystroke.modifiers.alt || event.keystroke.modifiers.shift {
+                    return;
+                }
+                match key {
+                    "a" => {
+                        if let Some((_, text)) = &selection_target {
+                            this.text_anchor = None;
+                            this.text_selection = 0..text.len();
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }
+                    "c" => {
+                        if let Some((_, text)) = &selection_target {
+                            let selection = clamped_selection(text, &this.text_selection);
+                            if !selection.is_empty()
+                                && let Some(selected) = text.get(selection)
+                            {
+                                this.copy_preview_text(selected, cx);
+                            }
+                        }
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                    if event.dragging()
+                        && let Some(anchor) = this.text_anchor
+                        && let Some(layout) = &drag_layout
+                    {
+                        let end = layout
+                            .index_for_position(event.position)
+                            .unwrap_or_else(|index| index)
+                            .min(drag_text_len);
+                        this.text_selection = anchor.min(end)..anchor.max(end);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    if this.text_anchor.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .when(
-                !title.is_empty() && !self.data.text.starts_with(title),
+                !title.is_empty() && !self.data.text.starts_with(title.as_str()),
                 |el| {
                     el.child(
                         div()
@@ -642,15 +1054,63 @@ impl Render for Preview {
                     )
                 },
             )
-            .when_some(self.data.media.preview_image(false, true), |el, image| {
-                el.child(div().w_full().h(px(320.)).child(image))
-            })
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .line_height(px(21.))
-                    .child(self.data.text.clone()),
+            .when_some(image_section, |el, section| el.child(section))
+            .when(
+                self.data.media.thumbnail.is_some() && self.data.media.pixels.is_some(),
+                |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .mb(px(14.))
+                            .text_size(px(12.))
+                            .text_color(secondary_text_color(dark))
+                            .child(
+                                div()
+                                    .id("preview-zoom-out")
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .bg(card_header_color(dark))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                        this.set_zoom(this.zoom / 1.25, cx);
+                                    }))
+                                    .child("−"),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(48.))
+                                    .child(format!("{}%", (self.zoom * 100.0).round() as i32)),
+                            )
+                            .child(
+                                div()
+                                    .id("preview-zoom-in")
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .bg(card_header_color(dark))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                        this.set_zoom(this.zoom * 1.25, cx);
+                                    }))
+                                    .child("+"),
+                            )
+                            .child(
+                                div()
+                                    .id("preview-zoom-reset")
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .bg(card_header_color(dark))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                        this.set_zoom(1.0, cx);
+                                    }))
+                                    .child(localized("Actual Size", self.chinese, false)),
+                            ),
+                    )
+                },
             )
+            .when_some(body, |el, body| el.child(body))
             .when(self.data.item.text_character_count > 20_000, |el| {
                 el.child(
                     div()
@@ -662,6 +1122,7 @@ impl Render for Preview {
                                 .replace("%@", &self.data.item.text_character_count.to_string()),
                         ),
                 )
-            })
+            });
+        root
     }
 }

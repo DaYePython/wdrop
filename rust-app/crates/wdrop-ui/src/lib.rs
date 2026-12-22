@@ -18,6 +18,7 @@ mod actions;
 #[cfg_attr(not(target_os = "macos"), path = "platform/desktop/card_media.rs")]
 mod card_media;
 mod cards;
+mod code_syntax;
 mod drag;
 mod drop_view;
 mod loading;

@@ -260,7 +260,9 @@ impl ManagementWindow {
                         }
                     }))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                        if !event.keystroke.modifiers.platform || this.confirmation.is_some() {
+                        let primary =
+                            event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+                        if !primary || this.confirmation.is_some() {
                             return;
                         }
                         let selection = &mut this.browser.inspector.text_selection;
