@@ -453,6 +453,12 @@ fn get_medium_with(data: &IDataObject, format: u16, index: i32, tymed: u32) -> O
         lindex: index,
         tymed,
     };
+    // Try GetData first to support apps that reject QueryGetData (e.g., WeChat)
+    let medium = unsafe { data.GetData(&descriptor).ok() };
+    if medium.is_some() {
+        return medium;
+    }
+    // Fall back to QueryGetData + GetData for backward compatibility
     let available = unsafe { data.QueryGetData(&descriptor) };
     if available != S_OK {
         return None;
