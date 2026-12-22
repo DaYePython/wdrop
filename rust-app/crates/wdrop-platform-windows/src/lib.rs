@@ -7,6 +7,7 @@ mod icons;
 mod instance;
 mod login;
 mod menu;
+mod paste;
 mod recognition;
 mod thumbnail;
 pub use recognition::TextRecognizer;
@@ -35,12 +36,14 @@ pub use icons::{source_application_icon, source_application_name};
 pub use instance::{acquire_instance, forward_send_to, install_send_to_entries};
 pub use login::{login_item_status, open_login_items_settings, set_login_item_enabled};
 pub use menu::{confirm_cut, large_file_choice, menu_anchor, popup, popup_above};
+pub use paste::send_paste;
 pub use thumbnail::image_thumbnail;
 pub use tray::Tray;
 use wdrop_platform_api::{ClipboardError, ClipboardSnapshot, MenuEntry, StatusAction};
 pub use wdrop_platform_api::{DropEvent, Hover, IncomingDrop, SendToRequest, Zone};
 pub use window::{
-    hide_sheet, native_hwnd, prepare_sheet, present_manager, present_startup_notice, show_sheet,
+    hide_sheet, native_hwnd, prepare_sheet, present_manager, present_startup_notice,
+    previous_foreground, restore_foreground, show_sheet,
 };
 
 pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
@@ -50,7 +53,7 @@ pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
         global_shortcuts: Native,
         login_item: Native,
         clipboard: Native,
-        automatic_paste: Fallback,
+        automatic_paste: Native,
         quick_preview: Fallback,
         drag_drop: Native,
         permission_guide: Unsupported,

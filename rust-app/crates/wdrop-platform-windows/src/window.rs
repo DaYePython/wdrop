@@ -1,17 +1,44 @@
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::ClientToScreen,
     UI::HiDpi::GetDpiForWindow,
     UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongW, GetWindowRect, HWND_TOPMOST,
-        ICON_BIG, ICON_SMALL, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetWindowLongW,
-        SetWindowPos, ShowWindow, WM_SETICON, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
-        WS_POPUP,
+        GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+        HWND_TOPMOST, ICON_BIG, ICON_SMALL, IsWindow, IsWindowVisible, SW_HIDE, SW_RESTORE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SendMessageW,
+        SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, WM_SETICON, WS_CAPTION,
+        WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
     },
 };
+
+/// Window that was foreground before the sheet took focus, so pasting and
+/// dismissing can hand focus back to it.
+static PREVIOUS_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+
+pub fn previous_foreground() -> Option<isize> {
+    let value = PREVIOUS_FOREGROUND.load(Ordering::Relaxed);
+    (value != 0).then_some(value)
+}
+
+pub fn restore_foreground() -> bool {
+    let value = PREVIOUS_FOREGROUND.swap(0, Ordering::Relaxed);
+    if value == 0 {
+        return false;
+    }
+    let hwnd = value as HWND;
+    unsafe {
+        if IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 {
+            return false;
+        }
+        if GetForegroundWindow() == hwnd {
+            return true;
+        }
+        SetForegroundWindow(hwnd) != 0
+    }
+}
 
 pub fn native_hwnd(window: &Window) -> Result<HWND, String> {
     let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
@@ -53,7 +80,15 @@ pub fn prepare_sheet(
         }
         position_popup(hwnd, height, None)?;
         if activate {
-            unsafe { SetForegroundWindow(hwnd) };
+            unsafe {
+                let foreground = GetForegroundWindow();
+                if !foreground.is_null() && foreground != hwnd {
+                    PREVIOUS_FOREGROUND.store(foreground as isize, Ordering::Relaxed);
+                }
+                SetForegroundWindow(hwnd);
+            }
+        } else {
+            PREVIOUS_FOREGROUND.store(0, Ordering::Relaxed);
         }
         Ok(())
     })
@@ -122,6 +157,12 @@ fn position_popup(hwnd: HWND, height: f32, fixed_width: Option<f32>) -> Result<(
 pub fn hide_sheet(window: &Window) -> Result<(), String> {
     let hwnd = native_hwnd(window)?;
     unsafe {
+        // Only hand focus back when the sheet itself is still foreground: when
+        // the sheet hides because the user activated another window, that
+        // window must keep focus.
+        if GetForegroundWindow() == hwnd {
+            restore_foreground();
+        }
         ShowWindow(hwnd, SW_HIDE);
     }
     Ok(())

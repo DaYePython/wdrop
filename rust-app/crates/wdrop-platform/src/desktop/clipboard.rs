@@ -86,11 +86,23 @@ pub fn write_to_pasteboard(
     write_clipboard(formats)
 }
 
-pub struct PasteRequest;
+pub struct PasteRequest {
+    #[cfg(windows)]
+    target: Option<isize>,
+}
 
 impl PasteRequest {
     pub fn prepare(_private_board: Option<Pasteboard>) -> Self {
-        Self
+        #[cfg(windows)]
+        {
+            Self {
+                target: crate::backend::previous_foreground(),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self {}
+        }
     }
 
     pub fn write(self, formats: &[Representation]) -> Result<Self, String> {
@@ -99,6 +111,12 @@ impl PasteRequest {
     }
 
     pub fn finish(self) -> PasteOutcome {
+        #[cfg(windows)]
+        if let Some(target) = self.target
+            && crate::backend::send_paste(target)
+        {
+            return PasteOutcome::Pasted;
+        }
         PasteOutcome::CopyOnly
     }
 
@@ -109,6 +127,12 @@ impl PasteRequest {
         _confirm: &str,
         _cancel: &str,
     ) -> PasteOutcome {
+        #[cfg(windows)]
+        if let Some(target) = self.target
+            && crate::backend::send_paste(target)
+        {
+            return PasteOutcome::Pasted;
+        }
         PasteOutcome::CopyOnly
     }
 }
