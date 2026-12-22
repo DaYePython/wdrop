@@ -5,7 +5,8 @@
 
 use super::*;
 use gpui::{
-    App, Context, HighlightStyle, IntoElement, RenderImage, RenderOnce, Rgba, Task, Window, img,
+    App, Context, FontStyle, FontWeight, HighlightStyle, IntoElement, RenderImage, RenderOnce,
+    Rgba, StrikethroughStyle, Task, UnderlineStyle, Window, img, px,
 };
 use image::{
     AnimationDecoder, Frame, Frames, ImageDecoder, ImageFormat, Limits, RgbaImage,
@@ -25,6 +26,7 @@ use wdrop_persistence::{DatabaseReader, ItemSummary};
 use wdrop_platform::Platform;
 
 const ANIMATION_EDGE: usize = 480;
+const PREVIEW_ANIMATION_EDGE: usize = 1600;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct CardMedia {
@@ -48,6 +50,7 @@ pub(crate) struct PreviewImage {
     poster: Arc<RenderImage>,
     animation: Option<Arc<AnimationSource>>,
     hover: bool,
+    edge: usize,
 }
 
 impl CardMedia {
@@ -56,6 +59,11 @@ impl CardMedia {
             poster: self.thumbnail.clone()?,
             animation: self.animation.clone().filter(|_| hovered || large),
             hover: !large,
+            edge: if large {
+                PREVIEW_ANIMATION_EDGE
+            } else {
+                ANIMATION_EDGE
+            },
         })
     }
 }
@@ -89,11 +97,15 @@ impl RenderOnce for PreviewImage {
             poster,
             animation,
             hover,
+            edge,
         } = self;
         let mut image = poster;
         if let Some(animation) = animation {
+            // The keyed state lives only while this element is rendered with an
+            // animation, so leaving the card (or closing the preview) drops the
+            // player and cancels its hover timer and decoder thread.
             let player = window.use_keyed_state(
-                ("animation", image.id.0),
+                ("animation", ((image.id.0 as u64) << 32) | edge as u64),
                 cx,
                 |_, cx: &mut Context<AnimationPlayer>| {
                     let weak = cx.weak_entity();
@@ -105,7 +117,7 @@ impl RenderOnce for PreviewImage {
                     .detach();
                     AnimationPlayer {
                         frame: None,
-                        _playback: play_animation(animation, hover, cx, move |image, cx| {
+                        _playback: play_animation(animation, hover, edge, cx, move |image, cx| {
                             weak.update(cx, |player, cx| {
                                 if let Some(old) = player.frame.take() {
                                     cx.drop_image(old, None);
@@ -129,6 +141,7 @@ impl RenderOnce for PreviewImage {
 fn play_animation(
     source: Arc<AnimationSource>,
     hover: bool,
+    edge: usize,
     cx: &mut Context<AnimationPlayer>,
     mut display: impl FnMut(Arc<RenderImage>, &mut gpui::AsyncApp) -> bool + 'static,
 ) -> Task<()> {
@@ -137,7 +150,7 @@ fn play_animation(
         if hover {
             executor.timer(Duration::from_secs(1)).await;
         }
-        let Some(frames) = start_animation(source, ANIMATION_EDGE) else {
+        let Some(frames) = start_animation(source, edge) else {
             return;
         };
         while let Ok(frame) = frames.recv().await {
@@ -308,8 +321,10 @@ pub(super) fn load_media(database: &Path, item: &ItemSummary, target: MediaTarge
     if item.is_file
         || item.is_stack
         || item.kind == "image"
-        || (matches!(target, MediaTarget::Sheet | MediaTarget::Grid(_))
-            && matches!(item.kind.as_str(), "link" | "richText"))
+        || (matches!(
+            target,
+            MediaTarget::Sheet | MediaTarget::Grid(_) | MediaTarget::Preview
+        ) && matches!(item.kind.as_str(), "link" | "richText"))
     {
         read_preview(database, item, &mut media, target);
     }
@@ -392,19 +407,49 @@ fn read_preview(
         }
         media.thumbnail = decode(bytes, edge).map(|(image, _)| image);
     } else if item.kind == "richText" {
-        let data: Vec<u8> = tx
-            .query_row(
-                "SELECT data FROM representation WHERE itemRowID=?1 AND type='public.rtf' AND (SELECT COUNT(DISTINCT itemIndex) FROM representation WHERE itemRowID=?1 AND type IN ('public.utf8-plain-text','public.utf16-plain-text','public.utf16-external-plain-text','public.plain-text','public.url','public.rtf','com.apple.flat-rtfd','public.html'))=1 ORDER BY itemIndex,position LIMIT 1",
-                [item.row_id],
-                |row| row.get(0),
+        let mut statement = tx
+            .prepare(
+                "SELECT type, data FROM representation WHERE itemRowID=?1 AND type IN ('public.rtf','com.apple.flat-rtfd','public.html') AND (SELECT COUNT(DISTINCT itemIndex) FROM representation WHERE itemRowID=?1 AND type IN ('public.utf8-plain-text','public.utf16-plain-text','public.utf16-external-plain-text','public.plain-text','public.url','public.rtf','com.apple.flat-rtfd','public.html'))=1 ORDER BY CASE type WHEN 'public.rtf' THEN 0 WHEN 'com.apple.flat-rtfd' THEN 1 ELSE 2 END, itemIndex, position",
             )
             .ok()?;
-        let text = String::from_utf8_lossy(&data);
-        if !text.trim_start().starts_with("{\\rtf") {
-            media.rich = Some(RichText {
-                text: text.into_owned(),
-                styles: Vec::new(),
-            });
+        let rows = statement
+            .query_map([item.row_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .ok()?;
+        let mut rtf: Option<Vec<u8>> = None;
+        let mut html: Option<Vec<u8>> = None;
+        for row in rows.flatten() {
+            match row.0.as_str() {
+                "public.html" => {
+                    if html.is_none() {
+                        html = Some(row.1);
+                    }
+                }
+                _ => {
+                    if rtf.is_none() {
+                        rtf = Some(row.1);
+                    }
+                }
+            }
+        }
+        let limit = if target == MediaTarget::Preview {
+            20_000
+        } else {
+            2_000
+        };
+        if let Some(rich) = rich_text(rtf.as_deref(), html.as_deref(), limit) {
+            media.rich = Some(rich);
+        } else if let Some(data) = rtf.as_deref() {
+            // Some sources store plain text under the RTF type; show it verbatim
+            // rather than dropping the card content.
+            let text = String::from_utf8_lossy(data);
+            if !text.trim_start().starts_with("{\\rtf") && !text.trim().is_empty() {
+                media.rich = Some(RichText {
+                    text: truncate_chars(text.trim(), limit),
+                    styles: Vec::new(),
+                });
+            }
         }
     } else if item.kind == "link" {
         let url = gpui::http_client::Url::parse(&item.search_text).ok()?;
@@ -458,9 +503,469 @@ fn read_preview(
     Some(())
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct RunStyle {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+}
+
+fn run_highlight(style: RunStyle) -> HighlightStyle {
+    HighlightStyle {
+        font_weight: style.bold.then_some(FontWeight::SEMIBOLD),
+        font_style: style.italic.then_some(FontStyle::Italic),
+        underline: style.underline.then_some(UnderlineStyle {
+            thickness: px(1.),
+            color: None,
+            wavy: false,
+        }),
+        strikethrough: style.strike.then_some(StrikethroughStyle {
+            thickness: px(1.),
+            color: None,
+        }),
+        ..Default::default()
+    }
+}
+
+fn truncate_chars(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+fn rich_text(rtf: Option<&[u8]>, html: Option<&[u8]>, limit: usize) -> Option<RichText> {
+    if let Some(data) = rtf
+        && let Some(rich) = rtf_rich_text(data, limit)
+    {
+        return Some(rich);
+    }
+    html.and_then(|data| html_rich_text(data, limit))
+}
+
+fn build_rich(chars: Vec<(char, RunStyle)>, limit: usize) -> Option<RichText> {
+    let start = chars.iter().position(|(ch, _)| !ch.is_whitespace())?;
+    let end = chars.iter().rposition(|(ch, _)| !ch.is_whitespace())? + 1;
+    let mut text = String::new();
+    let mut styles = Vec::new();
+    let mut run_start = 0usize;
+    let mut run_style = chars[start].1;
+    for (ch, style) in chars[start..end].iter().take(limit) {
+        if *style != run_style {
+            push_run(&mut styles, run_start..text.len(), run_style);
+            run_start = text.len();
+            run_style = *style;
+        }
+        text.push(*ch);
+    }
+    push_run(&mut styles, run_start..text.len(), run_style);
+    Some(RichText { text, styles })
+}
+
+fn push_run(
+    styles: &mut Vec<(Range<usize>, HighlightStyle)>,
+    range: Range<usize>,
+    style: RunStyle,
+) {
+    if range.is_empty() || style == RunStyle::default() {
+        return;
+    }
+    styles.push((range, run_highlight(style)));
+}
+
+const RTF_SKIP_DESTINATIONS: &[&str] = &[
+    "fonttbl",
+    "colortbl",
+    "stylesheet",
+    "info",
+    "pict",
+    "object",
+    "header",
+    "headerl",
+    "headerr",
+    "headerf",
+    "footer",
+    "footerl",
+    "footerr",
+    "footerf",
+    "footnote",
+    "annotation",
+    "listtable",
+    "listoverridetable",
+    "rsidtbl",
+    "generator",
+    "xmlnstbl",
+    "themedata",
+    "colorschememapping",
+    "latentstyles",
+    "datastore",
+    "fldinst",
+    "filetbl",
+    "revtbl",
+    "pgdsctbl",
+    "bkmkstart",
+    "bkmkend",
+    "shppict",
+    "nonshppict",
+    "pntext",
+    "pntxta",
+    "pntxtb",
+];
+
+fn cp1252(byte: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    if (0x80..0xA0).contains(&byte) {
+        HIGH[(byte - 0x80) as usize]
+    } else {
+        byte as char
+    }
+}
+
+fn utf8_width(byte: u8) -> usize {
+    match byte {
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => 1,
+    }
+}
+
+struct RtfParser<'a> {
+    data: &'a [u8],
+    pos: usize,
+    out: Vec<(char, RunStyle)>,
+    style: RunStyle,
+    skip: bool,
+    uc: usize,
+    skip_chars: usize,
+    stack: Vec<(RunStyle, bool, usize)>,
+    cap: usize,
+}
+
+fn rtf_rich_text(data: &[u8], limit: usize) -> Option<RichText> {
+    let data = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);
+    if !data.starts_with(b"{\\rtf") {
+        return None;
+    }
+    let mut parser = RtfParser {
+        data,
+        pos: 0,
+        out: Vec::new(),
+        style: RunStyle::default(),
+        skip: false,
+        uc: 1,
+        skip_chars: 0,
+        stack: Vec::new(),
+        cap: limit.saturating_add(8_192),
+    };
+    parser.run();
+    build_rich(parser.out, limit)
+}
+
+impl RtfParser<'_> {
+    fn run(&mut self) {
+        while self.pos < self.data.len() && self.out.len() < self.cap {
+            let byte = self.data[self.pos];
+            match byte {
+                b'{' => {
+                    self.stack.push((self.style, self.skip, self.uc));
+                    self.pos += 1;
+                }
+                b'}' => {
+                    if let Some((style, skip, uc)) = self.stack.pop() {
+                        self.style = style;
+                        self.skip = skip;
+                        self.uc = uc;
+                    }
+                    self.pos += 1;
+                }
+                b'\\' => self.control(),
+                b'\r' | b'\n' => self.pos += 1,
+                _ if byte < 0x80 => {
+                    self.pos += 1;
+                    self.push(byte as char);
+                }
+                _ => {
+                    let width = utf8_width(byte);
+                    if width > 1
+                        && self.pos + width <= self.data.len()
+                        && let Ok(value) =
+                            std::str::from_utf8(&self.data[self.pos..self.pos + width])
+                        && let Some(ch) = value.chars().next()
+                    {
+                        self.pos += width;
+                        self.push(ch);
+                        continue;
+                    }
+                    self.pos += 1;
+                    self.push(cp1252(byte));
+                }
+            }
+        }
+    }
+
+    fn push(&mut self, ch: char) {
+        if self.skip {
+            return;
+        }
+        if self.skip_chars > 0 {
+            self.skip_chars -= 1;
+            return;
+        }
+        if self.out.len() < self.cap {
+            self.out.push((ch, self.style));
+        }
+    }
+
+    fn control(&mut self) {
+        self.pos += 1;
+        if self.pos >= self.data.len() {
+            return;
+        }
+        let byte = self.data[self.pos];
+        if byte == b'*' {
+            self.skip = true;
+            self.pos += 1;
+            return;
+        }
+        if !byte.is_ascii_alphabetic() {
+            self.pos += 1;
+            match byte {
+                b'\\' | b'{' | b'}' => self.push(byte as char),
+                b'~' => self.push('\u{a0}'),
+                b'_' => self.push('-'),
+                b'\'' => {
+                    let start = self.pos;
+                    let end = (start + 2).min(self.data.len());
+                    let hex = std::str::from_utf8(&self.data[start..end])
+                        .ok()
+                        .and_then(|value| u8::from_str_radix(value, 16).ok());
+                    self.pos = end;
+                    if let Some(value) = hex {
+                        self.push(cp1252(value));
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let start = self.pos;
+        while self.pos < self.data.len() && self.data[self.pos].is_ascii_alphabetic() {
+            self.pos += 1;
+        }
+        let word = std::str::from_utf8(&self.data[start..self.pos]).unwrap_or("");
+        let mut negative = false;
+        if self.pos < self.data.len() && self.data[self.pos] == b'-' {
+            negative = true;
+            self.pos += 1;
+        }
+        let param_start = self.pos;
+        while self.pos < self.data.len() && self.data[self.pos].is_ascii_digit() {
+            self.pos += 1;
+        }
+        let has_param = self.pos > param_start || negative;
+        let param = if self.pos > param_start {
+            let value: i32 = std::str::from_utf8(&self.data[param_start..self.pos])
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+            if negative { -value } else { value }
+        } else if negative {
+            -1
+        } else {
+            0
+        };
+        if self.pos < self.data.len() && self.data[self.pos] == b' ' {
+            self.pos += 1;
+        }
+        match word {
+            "par" | "line" | "page" | "sect" => self.push('\n'),
+            "tab" => self.push('\t'),
+            "b" => self.style.bold = !has_param || param != 0,
+            "i" => self.style.italic = !has_param || param != 0,
+            "ul" => self.style.underline = !has_param || param != 0,
+            "ulnone" => self.style.underline = false,
+            "strike" => self.style.strike = !has_param || param != 0,
+            "plain" => self.style = RunStyle::default(),
+            "uc" => self.uc = param.max(0) as usize,
+            "u" if has_param => {
+                let code = if param < 0 { param + 65_536 } else { param };
+                if let Some(ch) = char::from_u32(code as u32) {
+                    self.push(ch);
+                }
+                self.skip_chars = self.uc;
+            }
+            word if RTF_SKIP_DESTINATIONS.contains(&word) => self.skip = true,
+            _ => {}
+        }
+    }
+}
+
+fn decode_entity(entity: &str) -> Option<char> {
+    match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some('\u{a0}'),
+        "mdash" => Some('—'),
+        "ndash" => Some('–'),
+        "hellip" => Some('…'),
+        "copy" => Some('©'),
+        "reg" => Some('®'),
+        "trade" => Some('™'),
+        "lsquo" => Some('‘'),
+        "rsquo" => Some('’'),
+        "ldquo" => Some('“'),
+        "rdquo" => Some('”'),
+        "bull" => Some('•'),
+        _ => {
+            let numeric = entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .or_else(|| {
+                    entity
+                        .strip_prefix('#')
+                        .and_then(|digits| digits.parse::<u32>().ok())
+                });
+            numeric.and_then(char::from_u32)
+        }
+    }
+}
+
+fn html_rich_text(data: &[u8], limit: usize) -> Option<RichText> {
+    let html = String::from_utf8_lossy(data);
+    let bytes = html.as_bytes();
+    let mut out: Vec<(char, RunStyle)> = Vec::new();
+    let mut style = RunStyle::default();
+    let mut stack: Vec<(String, RunStyle)> = Vec::new();
+    let mut skipping = 0usize;
+    let mut pos = 0usize;
+    let cap = limit.saturating_add(8_192);
+    while pos < bytes.len() && out.len() < cap {
+        let byte = bytes[pos];
+        if byte == b'<' {
+            let Some(close) = html[pos + 1..].find('>') else {
+                break;
+            };
+            let tag = &html[pos + 1..pos + 1 + close];
+            pos += close + 2;
+            let trimmed = tag.trim();
+            let closing = trimmed.starts_with('/');
+            let name: String = trimmed
+                .trim_start_matches('/')
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphanumeric())
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if skipping > 0 {
+                if closing && matches!(name.as_str(), "script" | "style" | "head" | "title") {
+                    skipping -= 1;
+                }
+                continue;
+            }
+            match name.as_str() {
+                "script" | "style" | "head" | "title" if !closing => skipping += 1,
+                "br" => {
+                    out.push(('\n', style));
+                }
+                "p" | "div" | "li" | "tr" | "blockquote" | "pre" | "h1" | "h2" | "h3" | "h4"
+                | "h5" | "h6" => {
+                    if (closing || name == "li") && out.last().is_some_and(|(ch, _)| *ch != '\n') {
+                        out.push(('\n', style));
+                    }
+                }
+                "b" | "strong" | "i" | "em" | "u" | "ins" | "s" | "strike" | "del" => {
+                    if closing {
+                        if let Some(index) = stack.iter().rposition(|(tag, _)| *tag == name) {
+                            style = stack[index].1;
+                            stack.truncate(index);
+                        }
+                    } else {
+                        stack.push((name.clone(), style));
+                        match name.as_str() {
+                            "b" | "strong" => style.bold = true,
+                            "i" | "em" => style.italic = true,
+                            "u" | "ins" => style.underline = true,
+                            _ => style.strike = true,
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else if byte == b'&' {
+            let end = (pos + 12).min(bytes.len());
+            let mut terminator = None;
+            for (offset, &candidate) in bytes[pos + 1..end].iter().enumerate() {
+                if candidate == b';' {
+                    terminator = Some(pos + 1 + offset);
+                    break;
+                }
+                if matches!(candidate, b'<' | b'&' | b' ') {
+                    break;
+                }
+            }
+            if skipping > 0 {
+                pos = terminator.map_or(pos + 1, |end| end + 1);
+                continue;
+            }
+            if let Some(end) = terminator
+                && let Some(ch) = decode_entity(&html[pos + 1..end])
+            {
+                pos = end + 1;
+                if ch == '\u{a0}' {
+                    out.push((ch, style));
+                } else if ch.is_whitespace() {
+                    if out
+                        .last()
+                        .is_some_and(|(last, _)| !matches!(last, '\n' | ' '))
+                    {
+                        out.push((' ', style));
+                    }
+                } else {
+                    out.push((ch, style));
+                }
+                continue;
+            }
+            pos += 1;
+            if !out
+                .last()
+                .is_some_and(|(last, _)| matches!(last, '\n' | ' '))
+            {
+                out.push(('&', style));
+            }
+        } else {
+            let Some(ch) = html[pos..].chars().next() else {
+                break;
+            };
+            pos += ch.len_utf8();
+            if skipping > 0 {
+                continue;
+            }
+            if ch == '\u{a0}' {
+                out.push((ch, style));
+            } else if ch.is_whitespace() {
+                if out
+                    .last()
+                    .is_some_and(|(last, _)| !matches!(last, '\n' | ' '))
+                {
+                    out.push((' ', style));
+                }
+            } else {
+                out.push((ch, style));
+            }
+        }
+    }
+    build_rich(out, limit)
+}
+
 fn is_animated_image(data: &[u8]) -> bool {
     match image::guess_format(data).ok() {
-        Some(ImageFormat::Gif) => true,
+        Some(ImageFormat::Gif) => gif_is_animated(data),
         Some(ImageFormat::Png) => PngDecoder::new(Cursor::new(data))
             .ok()
             .and_then(|decoder| decoder.is_apng().ok())
@@ -470,6 +975,67 @@ fn is_animated_image(data: &[u8]) -> bool {
             .is_some_and(|decoder| decoder.has_animation()),
         _ => false,
     }
+}
+
+/// Walks the GIF block structure without decoding pixels and reports whether a
+/// second image descriptor is present.
+fn gif_is_animated(data: &[u8]) -> bool {
+    if data.len() < 13 || !(data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a")) {
+        return false;
+    }
+    let packed = data[10];
+    let mut offset = 13usize;
+    if packed & 0x80 != 0 {
+        offset = offset.saturating_add(3 * (1usize << ((packed & 0x07) + 1)));
+    }
+    let skip_sub_blocks = |offset: &mut usize| -> bool {
+        loop {
+            let Some(&length) = data.get(*offset) else {
+                return false;
+            };
+            *offset += 1;
+            if length == 0 {
+                return true;
+            }
+            let next = *offset + length as usize;
+            if next > data.len() {
+                return false;
+            }
+            *offset = next;
+        }
+    };
+    let mut frames = 0usize;
+    while offset < data.len() {
+        match data[offset] {
+            0x3B => break,
+            0x21 => {
+                offset += 2;
+                if !skip_sub_blocks(&mut offset) {
+                    break;
+                }
+            }
+            0x2C => {
+                if offset + 10 > data.len() {
+                    break;
+                }
+                let image_packed = data[offset + 9];
+                offset += 10;
+                if image_packed & 0x80 != 0 {
+                    offset = offset.saturating_add(3 * (1usize << ((image_packed & 0x07) + 1)));
+                }
+                offset += 1;
+                if offset > data.len() || !skip_sub_blocks(&mut offset) {
+                    break;
+                }
+                frames += 1;
+                if frames >= 2 {
+                    return true;
+                }
+            }
+            _ => break,
+        }
+    }
+    false
 }
 
 pub(super) fn decode(data: Vec<u8>, edge: usize) -> Option<(Arc<RenderImage>, (usize, usize))> {
@@ -496,6 +1062,7 @@ pub(super) fn decode(data: Vec<u8>, edge: usize) -> Option<(Arc<RenderImage>, (u
 #[cfg(test)]
 mod tests {
     use super::{load, start_animation};
+    use gpui::{FontStyle, FontWeight, HighlightStyle};
     use image::codecs::gif::GifEncoder;
     use image::{Delay, Frame, Rgba, RgbaImage};
     use std::fs;
@@ -516,6 +1083,25 @@ mod tests {
         });
         GifEncoder::new(&mut bytes).encode_frames(frames).unwrap();
         bytes
+    }
+
+    fn single_frame_gif() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let frame = Frame::from_parts(
+            RgbaImage::from_pixel(16, 8, Rgba([10, 20, 30, 255])),
+            0,
+            0,
+            Delay::from_numer_denom_ms(100, 1),
+        );
+        GifEncoder::new(&mut bytes).encode_frames([frame]).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn single_frame_gif_is_not_treated_as_animated() {
+        assert!(super::is_animated_image(&gif()));
+        assert!(!super::is_animated_image(&single_frame_gif()));
+        assert!(!super::is_animated_image(b"not an image"));
     }
 
     #[test]
@@ -564,5 +1150,76 @@ mod tests {
             assert_eq!(second.image.as_bytes(0).unwrap()[..4], [255, 0, 0, 255]);
             assert_eq!(repeated.image.as_bytes(0).unwrap()[..4], [0, 0, 255, 255]);
         }
+    }
+
+    fn assert_sorted(rich: &super::RichText) {
+        let mut end = 0;
+        for (range, _) in &rich.styles {
+            assert!(
+                range.start >= end,
+                "runs must be ascending and non-overlapping"
+            );
+            assert!(range.start < range.end, "runs must not be empty");
+            assert!(rich.text.is_char_boundary(range.start));
+            assert!(rich.text.is_char_boundary(range.end));
+            end = range.end;
+        }
+    }
+
+    #[test]
+    fn rtf_rich_text_parses_bold_italic_underline_and_unicode() {
+        let rtf = br"{\rtf1\ansi{\fonttbl{\f0 Helvetica;}}\f0\b Bold\b0  plain \i italic\i0  \ul under\ulnone  \u26085?\par second line}";
+        let rich = super::rich_text(Some(rtf), None, 2_000).expect("rtf parses");
+        assert_eq!(rich.text, "Bold plain italic under 日\nsecond line");
+        assert_sorted(&rich);
+        let styled: Vec<(&str, HighlightStyle)> = rich
+            .styles
+            .iter()
+            .map(|(range, style)| (&rich.text[range.clone()], *style))
+            .collect();
+        let bold = styled.iter().find(|(text, _)| *text == "Bold").unwrap();
+        assert_eq!(bold.1.font_weight, Some(FontWeight::SEMIBOLD));
+        let italic = styled.iter().find(|(text, _)| *text == "italic").unwrap();
+        assert_eq!(italic.1.font_style, Some(FontStyle::Italic));
+        let underline = styled.iter().find(|(text, _)| *text == "under").unwrap();
+        assert!(underline.1.underline.is_some());
+        assert!(styled.iter().all(|(text, _)| *text != "plain"));
+    }
+
+    #[test]
+    fn html_rich_text_keeps_emphasis_and_drops_markup() {
+        let html = br"<p>Hello <b>bold</b> and <i>italic</i> &amp; <u>under</u> <s>gone</s></p><script>bad()</script>";
+        let rich = super::rich_text(None, Some(html), 2_000).expect("html parses");
+        assert_eq!(rich.text, "Hello bold and italic & under gone");
+        assert_sorted(&rich);
+        let style_of = |needle: &str| {
+            rich.styles
+                .iter()
+                .find(|(range, _)| &rich.text[range.clone()] == needle)
+                .map(|(_, style)| *style)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing {needle:?} in {:?}",
+                        rich.styles
+                            .iter()
+                            .map(|(range, _)| &rich.text[range.clone()])
+                            .collect::<Vec<_>>()
+                    )
+                })
+        };
+        assert_eq!(style_of("bold").font_weight, Some(FontWeight::SEMIBOLD));
+        assert_eq!(style_of("italic").font_style, Some(FontStyle::Italic));
+        assert!(style_of("under").underline.is_some());
+        assert!(style_of("gone").strikethrough.is_some());
+    }
+
+    #[test]
+    fn rich_text_limits_output_and_rejects_non_rich_data() {
+        let rtf = br"{\rtf1\ansi\b bold}";
+        let rich = super::rich_text(Some(rtf), None, 2).unwrap();
+        assert_eq!(rich.text, "bo");
+        assert_sorted(&rich);
+        assert!(super::rich_text(Some(b"not rtf"), None, 2_000).is_none());
+        assert!(super::rich_text(Some(br"{\rtf1}"), None, 2_000).is_none());
     }
 }
