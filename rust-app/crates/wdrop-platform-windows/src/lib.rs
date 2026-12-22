@@ -15,7 +15,9 @@ mod tray;
 mod window;
 
 pub use agent::WindowsAgentAuthorizer;
-pub use clipboard::{ClipboardReader, write_clipboard_media};
+pub use clipboard::{
+    ClipboardReader, mark_clipboard_written, write_clipboard_media, write_clipboard_rich,
+};
 
 pub fn drag_source() -> Option<(String, String)> {
     clipboard::drag_source()

@@ -62,11 +62,21 @@ pub fn write_clipboard(formats: &[Representation]) -> Result<(), ClipboardError>
         #[cfg(target_os = "linux")]
         return Err(ClipboardError::ItemCreation);
     };
+    #[cfg(windows)]
+    if formats
+        .iter()
+        .any(|format| matches!(format.type_id.as_str(), "public.html" | "public.rtf"))
+    {
+        return crate::backend::write_clipboard_rich(formats);
+    }
     let mut clipboard =
         Clipboard::new().map_err(|error| ClipboardError::Unavailable(error.to_string()))?;
     clipboard
         .set_text(text)
-        .map_err(|error| ClipboardError::Unavailable(error.to_string()))
+        .map_err(|error| ClipboardError::Unavailable(error.to_string()))?;
+    #[cfg(windows)]
+    crate::backend::mark_clipboard_written();
+    Ok(())
 }
 
 pub fn write_to_pasteboard(
