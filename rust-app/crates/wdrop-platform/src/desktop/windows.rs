@@ -1,12 +1,18 @@
 use super::Platform;
-use crate::{MenuEntry, StatusAction, backend};
+use crate::{
+    DropCollection, DropEvent, Hover, IncomingDrop, MenuEntry, SendToRequest, StatusAction, backend,
+};
 use gpui::{Keystroke, Window};
-use std::time::Duration;
+use std::{cell::RefCell, time::Duration};
 
 pub use backend::MenuAnchor;
 pub(super) use backend::{hide_sheet, show_sheet};
 
 impl Platform {
+    pub fn drag_source() -> Option<(String, String)> {
+        backend::drag_source()
+    }
+
     pub fn install_application_icon() {
         backend::install_application_icon();
     }
@@ -64,6 +70,7 @@ const SHORTCUT_PREFERENCES: [&str; 3] = [
 
 pub struct StatusItem {
     tray: backend::Tray,
+    drop: RefCell<Option<backend::DropRegistration>>,
 }
 
 impl StatusItem {
@@ -77,8 +84,10 @@ impl StatusItem {
             let default = if index == 0 { "ctrl-shift-v" } else { "" };
             Platform::preference_string(SHORTCUT_PREFERENCES[index], default)
         });
-        backend::Tray::install(chinese, can_record, visible, shortcuts, callback)
-            .map(|tray| Self { tray })
+        backend::Tray::install(chinese, can_record, visible, shortcuts, callback).map(|tray| Self {
+            tray,
+            drop: RefCell::default(),
+        })
     }
 
     pub fn set_visible(&self, visible: bool) {
@@ -128,5 +137,57 @@ impl StatusItem {
 
     pub fn set_recording(&self, enabled: bool) {
         self.tray.set_recording(enabled);
+    }
+
+    pub fn offer_cut_undo(&self, undo: impl FnOnce() + Send + 'static) {
+        self.tray.offer_cut_undo(undo);
+    }
+
+    pub fn set_import_cancel(&self, cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {
+        self.tray.set_import_cancel(cancel);
+    }
+
+    pub fn install_imports(
+        &mut self,
+        import: impl Fn(IncomingDrop) -> bool + Send + Sync + 'static,
+    ) {
+        self.tray.set_import_handler(import);
+    }
+
+    pub fn attach_drop_receiver(
+        &self,
+        window: &Window,
+        collections: impl Fn() -> Vec<DropCollection> + 'static,
+    ) -> Result<(), String> {
+        if self.drop.borrow().is_some() {
+            return Ok(());
+        }
+        let hwnd = backend::native_hwnd(window)?;
+        let registration = backend::DropRegistration::new(
+            hwnd,
+            self.tray.import_handler(),
+            self.tray.drop_updates(),
+            collections,
+        )?;
+        self.drop.replace(Some(registration));
+        Ok(())
+    }
+
+    pub fn watch_shakes(&self, notify: impl Fn(Option<Hover>) + Send + Sync + 'static) {
+        self.tray.watch_shakes(notify);
+    }
+
+    pub fn watch_drop_updates(&self, notify: impl Fn(DropEvent) + Send + Sync + 'static) {
+        self.tray.watch_drops(notify);
+    }
+
+    pub fn set_send_to_handler(&self, handler: impl Fn(SendToRequest) + Send + Sync + 'static) {
+        self.tray.set_send_to_handler(handler);
+    }
+}
+
+impl Drop for StatusItem {
+    fn drop(&mut self) {
+        self.drop.get_mut().take();
     }
 }

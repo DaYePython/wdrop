@@ -6,9 +6,12 @@ use gpui::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
-use wdrop_domain::{SearchHighlight, SheetCardSize, Zone};
+use wdrop_domain::{SearchHighlight, SheetCardSize, StorageMode, Zone};
 use wdrop_persistence::{AppPaths, CollectionSummary, ItemFacets, ItemSummary};
-use wdrop_platform::{CAPABILITIES, Platform};
+use wdrop_platform::{
+    CAPABILITIES, DropCollection, DropEvent, DropLayout, DropSelection, DropTarget, Hover,
+    Platform, SendToRequest,
+};
 
 mod actions;
 #[cfg_attr(target_os = "macos", path = "platform/macos/card_media/mod.rs")]
@@ -16,6 +19,7 @@ mod actions;
 mod card_media;
 mod cards;
 mod drag;
+mod drop_view;
 mod loading;
 mod management;
 mod management_settings;
@@ -43,6 +47,14 @@ include!(concat!(env!("OUT_DIR"), "/strings.rs"));
 struct Runtime(gpui::WindowHandle<SheetWindow>);
 impl Global for Runtime {}
 
+#[derive(Clone, Debug)]
+struct DropSession {
+    hover: Hover,
+    selection: DropSelection,
+    collections: Vec<DropCollection>,
+    shaken: bool,
+}
+
 fn prepare_store(
     explicit_root: Option<PathBuf>,
 ) -> Result<(AppPaths, bool), Box<dyn std::error::Error>> {
@@ -63,6 +75,7 @@ fn prepare_store(
 pub struct LaunchOptions {
     pub data_directory: Option<PathBuf>,
     pub autostart: bool,
+    pub send_to: Option<SendToRequest>,
 }
 
 pub fn run(options: LaunchOptions) {
@@ -126,7 +139,7 @@ pub fn run(options: LaunchOptions) {
         );
         match panel {
             Some(handle) => {
-                services::start(handle, writable, autostart, cx);
+                services::start(handle, writable, autostart, options.send_to.clone(), cx);
                 #[cfg(windows)]
                 let _ = handle.update(cx, |sheet, _, cx| platform::show_startup_notice(sheet, cx));
                 if let Some(destination) = destination {
@@ -190,6 +203,7 @@ fn open_sheet(
                         && this.shown
                         && !this.save_prompt_open
                         && !this.drag.active
+                        && this.drop_session.is_none()
                         && this.dialog_task.is_none()
                         && !(CAPABILITIES.quick_preview
                             == wdrop_platform::CapabilitySupport::Fallback
@@ -214,7 +228,7 @@ fn open_sheet(
         .map_err(|error| eprintln!("Failed to open Sheet: {error}"))
         .ok()?;
     if initially_shown {
-        let _ = handle.update(cx, |sheet, window, _| sheet.present(window));
+        let _ = handle.update(cx, |sheet, window, cx| sheet.present(window, true, cx));
     }
     Some(handle)
 }
@@ -276,6 +290,7 @@ struct SheetWindow {
     #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     paste_fixture: Option<std::rc::Rc<wdrop_platform::PasteFixture>>,
     pasteboard: Option<wdrop_platform::Pasteboard>,
+    drop_session: Option<DropSession>,
 }
 
 impl SheetWindow {
@@ -386,6 +401,7 @@ impl SheetWindow {
             #[cfg(all(feature = "native-smoke", target_os = "macos"))]
             paste_fixture: None,
             pasteboard: None,
+            drop_session: None,
         };
         if shown {
             sheet.refresh(false, cx);
@@ -398,16 +414,51 @@ impl SheetWindow {
         localized(key, self.chinese, false)
     }
 
-    fn present(&mut self, window: &Window) {
-        if self.native
-            && let Err(error) = Platform::show_sheet(window, self.layout.window_height())
-        {
+    fn present(&mut self, window: &Window, activate: bool, cx: &mut Context<Self>) {
+        if !self.native {
+            return;
+        }
+        #[cfg(windows)]
+        let result =
+            Platform::prepare_sheet(window, self.layout.window_height(), activate).map(|show| {
+                cx.spawn(async move |weak, cx| {
+                    if let Err(error) = show() {
+                        eprintln!("无法显示底部栏：{error}");
+                        let _ = weak.update(cx, |sheet, cx| {
+                            sheet.shown = false;
+                            sheet.drop_session = None;
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            });
+        #[cfg(not(windows))]
+        let result = {
+            let _ = (activate, cx);
+            Platform::show_sheet(window, self.layout.window_height())
+        };
+        if let Err(error) = result {
             self.shown = false;
             eprintln!("Cannot present Sheet: {error}");
         }
     }
 
     fn show(&mut self, tab: Zone, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_with_activation(tab, true, window, cx);
+    }
+
+    fn show_for_drop(&mut self, tab: Zone, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_with_activation(tab, false, window, cx);
+    }
+
+    fn show_with_activation(
+        &mut self,
+        tab: Zone,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.shown {
             return;
         }
@@ -420,13 +471,16 @@ impl SheetWindow {
             self.layout = self.size.into();
         }
         self.paste_task = None;
+        self.drop_session = None;
         self.shown = true;
         self.search_input
             .update(cx, |input, cx| input.set_text(&self.query, cx));
-        window.focus(&self.focus_handle);
+        if activate {
+            window.focus(&self.focus_handle);
+        }
         self.refresh(false, cx);
         self.observe_database(cx);
-        self.present(window);
+        self.present(window, activate, cx);
     }
 
     fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -440,6 +494,7 @@ impl SheetWindow {
             }
             Platform::remember_sheet_tab(self.browse.scope.zone());
         }
+        Platform::end_sheet_drop(window);
         self.shown = false;
         if !self.drag.active {
             self.drag = drag::CardGesture::default();
@@ -459,6 +514,7 @@ impl SheetWindow {
         self.header_colors.clear();
         self.previews.clear();
         self.selection.reset(0);
+        self.drop_session = None;
         window.focus(&self.focus_handle);
         cx.notify();
     }
@@ -558,5 +614,71 @@ impl SheetWindow {
             return;
         }
         cx.stop_propagation();
+    }
+
+    fn begin_shake_drop(&mut self, hover: Hover, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown {
+            return;
+        }
+        self.show_for_drop(Platform::opening_sheet_tab(), window, cx);
+        if !self.shown {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let (app, name) = Platform::drag_source().unzip();
+            self.drop_session = Some(DropSession {
+                hover: Hover {
+                    app,
+                    name,
+                    ..hover.clone()
+                },
+                selection: DropSelection::default(),
+                collections: services::drop_collections(self.database.clone())(),
+                shaken: true,
+            });
+        }
+        Platform::begin_shake_drop(window, hover);
+        cx.notify();
+    }
+
+    fn update_drop_event(&mut self, event: DropEvent, cx: &mut Context<Self>) {
+        if !self.shown {
+            return;
+        }
+        match event {
+            DropEvent::Entered {
+                hover,
+                collections,
+                selection,
+            } => {
+                let shaken = self
+                    .drop_session
+                    .as_ref()
+                    .is_some_and(|session| session.shaken);
+                self.drop_session = Some(DropSession {
+                    hover,
+                    collections,
+                    selection,
+                    shaken,
+                });
+            }
+            DropEvent::Updated(selection) => {
+                if let Some(session) = &mut self.drop_session {
+                    session.selection = selection;
+                }
+            }
+            DropEvent::Exited => {
+                if let Some(session) = &mut self.drop_session
+                    && session.shaken
+                {
+                    session.selection = DropSelection::default();
+                } else {
+                    self.drop_session = None;
+                }
+            }
+            DropEvent::Dropped => self.drop_session = None,
+        }
+        cx.notify();
     }
 }

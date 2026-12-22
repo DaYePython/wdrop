@@ -63,6 +63,7 @@ pub(super) fn start(
     handle: WindowHandle<SheetWindow>,
     writable: bool,
     autostart: bool,
+    send_to: Option<wdrop_platform::SendToRequest>,
     cx: &mut App,
 ) {
     let (sender, actions) = async_channel::unbounded();
@@ -86,7 +87,7 @@ pub(super) fn start(
         && CAPABILITIES.drag_drop.available()
         && let Some(status) = &mut installed
     {
-        drop_mode::start(status, handle, database.clone(), chinese, cx);
+        drop_mode::start(status, handle, database.clone(), chinese, send_to, cx);
     }
     if CAPABILITIES.updates.available()
         && let Some(changes) = Platform::start_updates(&database, writable, installed.as_ref())

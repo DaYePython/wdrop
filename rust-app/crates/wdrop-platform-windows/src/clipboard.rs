@@ -279,6 +279,10 @@ fn clipboard_source() -> Option<(String, String)> {
     })
 }
 
+pub(super) fn drag_source() -> Option<(String, String)> {
+    source_process(unsafe { GetForegroundWindow() })
+}
+
 fn source_process(window: HWND) -> Option<(String, String)> {
     if window.is_null() {
         return None;

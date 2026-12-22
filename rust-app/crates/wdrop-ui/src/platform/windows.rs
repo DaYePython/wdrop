@@ -129,6 +129,7 @@ fn windows_symbol_glyph(name: &str) -> char {
         "menubar.rectangle" | "menubar.dock.rectangle" => 0xe90e,
         "doc.on.clipboard" => 0xe77f,
         "tray" => 0xe7b8,
+        "tray.and.arrow.down" => 0xe896,
         "tray.full" => 0xe8f1,
         "internaldrive" => 0xe8f1,
         "externaldrive" => 0xe88e,

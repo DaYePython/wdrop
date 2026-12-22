@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use std::{ffi::OsString, path::PathBuf};
+use wdrop_domain::Zone;
+use wdrop_platform::SendToRequest;
 use wdrop_ui::LaunchOptions;
 
 fn launch_options(
@@ -24,6 +26,18 @@ fn launch_options_for(
             positional = true;
         } else if !positional && bytes == b"--autostart" {
             options.autostart = true;
+        } else if !positional && bytes == b"--send-to" {
+            let Some(zone) = iter.next() else { continue };
+            let zone = match zone.as_encoded_bytes() {
+                b"library" => Zone::Library,
+                b"shelf" => Zone::Shelf,
+                _ => continue,
+            };
+            let paths = iter.map(PathBuf::from).collect::<Vec<_>>();
+            if !paths.is_empty() {
+                options.send_to = Some(SendToRequest { zone, paths });
+            }
+            break;
         } else if !positional && bytes.starts_with(b"--") {
             continue;
         } else if !positional && macos && bytes.starts_with(b"-") && bytes.len() > 1 {
@@ -45,10 +59,17 @@ fn launch_options_for(
 }
 
 fn main() {
-    wdrop_ui::run(launch_options(
+    let options = launch_options(
         std::env::args_os().skip(1),
         std::env::var_os("WDROP_DATA_DIRECTORY"),
-    ));
+    );
+    #[cfg(windows)]
+    if let Some(request) = &options.send_to {
+        if wdrop_platform::forward_send_to(request) {
+            return;
+        }
+    }
+    wdrop_ui::run(options);
 }
 
 #[cfg(test)]
@@ -61,6 +82,17 @@ mod tests {
         assert!(options.autostart);
         assert!(options.data_directory.is_none());
         assert!(!launch_options([], None).autostart);
+    }
+
+    #[test]
+    fn send_to_parses_zone_and_all_paths() {
+        let options = launch_options(
+            ["--send-to", "library", "C:\\one.txt", "C:\\two.txt"].map(OsString::from),
+            None,
+        );
+        let request = options.send_to.unwrap();
+        assert_eq!(request.zone, Zone::Library);
+        assert_eq!(request.paths.len(), 2);
     }
 
     #[test]

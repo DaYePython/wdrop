@@ -7078,6 +7078,8 @@ name = "wdrop"
 version = "1.4.3"
 dependencies = [
  "image",
+ "wdrop-domain",
+ "wdrop-platform",
  "wdrop-ui",
 ]
 
@@ -7283,17 +7285,20 @@ name = "wdrop-platform-windows"
 version = "1.4.3"
 dependencies = [
  "arboard",
+ "async-channel 2.5.0",
  "chrono",
  "gpui",
  "image",
  "open",
  "raw-window-handle",
  "sysinfo 0.33.1",
+ "tempfile",
  "wdrop-agent",
  "wdrop-agent-ipc",
  "wdrop-domain",
  "wdrop-platform-api",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "winreg",
 ]

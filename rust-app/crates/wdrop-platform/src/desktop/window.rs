@@ -1,5 +1,5 @@
 use super::{Platform, native};
-use crate::{ClipboardError, DragResult, Hover, Representation};
+use crate::{ClipboardError, DragResult, Hover, Representation, backend};
 use gpui::Window;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -53,6 +53,24 @@ impl Platform {
     pub fn show_sheet(window: &Window, height: f32) -> Result<(), String> {
         SHEET_PRESENTATION.fetch_add(1, Ordering::Relaxed);
         native::show_sheet(window, height)
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_sheet(
+        window: &Window,
+        height: f32,
+        activate: bool,
+    ) -> Result<impl FnOnce() -> Result<(), String> + use<>, String> {
+        let show = backend::prepare_sheet(window, height, activate)?;
+        let presentation = SHEET_PRESENTATION
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        Ok(move || {
+            if presentation != Self::sheet_presentation() {
+                return Ok(());
+            }
+            show()
+        })
     }
 
     pub fn hide_sheet(window: &Window) -> Result<(), String> {
@@ -123,11 +141,22 @@ impl Platform {
 
     pub fn select_next_menu_item(_direction: i32) {}
 
-    pub fn begin_shake_drop(_window: &Window, _hover: Hover) {}
+    pub fn begin_shake_drop(_window: &Window, _hover: Hover) {
+        #[cfg(windows)]
+        backend::begin_shake_drop();
+    }
 
     pub fn shake_drop_accepted(_window: &Window) -> Option<bool> {
+        #[cfg(windows)]
+        {
+            return backend::shake_drop_accepted();
+        }
+        #[cfg(not(windows))]
         None
     }
 
-    pub fn end_sheet_drop(_window: &Window) {}
+    pub fn end_sheet_drop(_window: &Window) {
+        #[cfg(windows)]
+        backend::end_shake_drop();
+    }
 }

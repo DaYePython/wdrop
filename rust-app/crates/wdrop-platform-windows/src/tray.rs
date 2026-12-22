@@ -1,4 +1,5 @@
-use super::{StatusAction, icons};
+use super::instance::TRAY_CLASS_NAME;
+use super::{DropEvent, Hover, IncomingDrop, SendToRequest, StatusAction, Zone, icons};
 use chrono::{DateTime, Local};
 use gpui::Keystroke;
 use std::{
@@ -7,6 +8,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -22,21 +24,24 @@ use windows_sys::Win32::{
             Shell_NotifyIconW,
         },
         WindowsAndMessaging::{
-            AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-            DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, MF_GRAYED, MF_SEPARATOR,
-            MF_STRING, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
-            RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_RETURNCMD,
-            TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_DESTROY, WM_HOTKEY,
-            WM_LBUTTONUP, WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+            AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+            DestroyMenu, DestroyWindow, DispatchMessageW, GUI_INMENUMODE, GUI_INMOVESIZE,
+            GUITHREADINFO, GetCursorPos, GetGUIThreadInfo, GetMessageW, HC_ACTION, MF_GRAYED,
+            MF_SEPARATOR, MF_STRING, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostMessageW,
+            PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+            SetWindowsHookExW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+            UnhookWindowsHookEx, WH_MOUSE_LL, WM_APP, WM_COPYDATA, WM_DESTROY, WM_HOTKEY,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_USER, WNDCLASSW,
+            WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
 };
 
+use super::drop::{DropUpdateSlot, ImportHandlerSlot};
+use super::shake::ShakeDetector;
+
 const TRAY_CALLBACK: u32 = WM_USER + 41;
 const WAKE_MESSAGE: u32 = WM_APP + 41;
-const CLASS_NAME: &[u16] = &[
-    87, 100, 114, 111, 112, 78, 97, 116, 105, 118, 101, 84, 114, 97, 121, 0,
-];
 const MENU_OPEN_SHEET: u32 = 100;
 const MENU_OPEN_SHELF: u32 = 101;
 const MENU_OPEN_LIBRARY: u32 = 102;
@@ -46,6 +51,8 @@ const MENU_PAUSE_HOUR: u32 = 111;
 const MENU_PAUSE_INDEFINITELY: u32 = 112;
 const MENU_RESUME: u32 = 113;
 const MENU_RETRY_SAVING: u32 = 114;
+const MENU_CANCEL_IMPORT: u32 = 115;
+const MENU_UNDO_CUT: u32 = 116;
 const MENU_DISABLE_AGENT: u32 = 120;
 const MENU_QUIT: u32 = 130;
 const MENU_CHECK_UPDATES: u32 = 140;
@@ -59,6 +66,11 @@ thread_local! {
     static ACTIVE_STATE: RefCell<Option<Arc<Mutex<TrayState>>>> = const { RefCell::new(None) };
     static ACTIVE_CALLBACK: RefCell<Option<Box<dyn Fn(StatusAction) + Send>>> = const { RefCell::new(None) };
     static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static SHAKE_HANDLER_SLOT: RefCell<Option<ShakeHandlerSlot>> = const { RefCell::new(None) };
+    static ACTIVE_SEND_TO: RefCell<Option<SendToHandlerSlot>> = const { RefCell::new(None) };
+    static LEFT_BUTTON_DOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DRAG_SCALE: std::cell::Cell<f64> = const { std::cell::Cell::new(1.) };
+    static SHAKE_DETECTOR: RefCell<ShakeDetector> = const { RefCell::new(ShakeDetector::new()) };
 }
 
 #[derive(Clone)]
@@ -85,6 +97,8 @@ struct TrayState {
     classification: Option<String>,
     agent: Option<String>,
     notice: Option<String>,
+    undo_cut: Option<Box<dyn FnOnce() + Send>>,
+    cancel_import: Option<Arc<AtomicBool>>,
     pause_until: Option<DateTime<Local>>,
     update: Option<(fn() -> bool, fn() -> bool)>,
     bindings: [Option<HotkeyBinding>; 3],
@@ -108,7 +122,16 @@ pub struct Tray {
     commands: Sender<TrayCommand>,
     window: usize,
     worker: Option<JoinHandle<()>>,
+    import_handler: ImportHandlerSlot,
+    drop_updates: DropUpdateSlot,
+    shake_handler: ShakeHandlerSlot,
+    send_to_handler: SendToHandlerSlot,
 }
+
+type ShakeHandler = Arc<dyn Fn(Option<Hover>) + Send + Sync>;
+type ShakeHandlerSlot = Arc<Mutex<Option<ShakeHandler>>>;
+type SendToHandler = Arc<dyn Fn(SendToRequest) + Send + Sync>;
+type SendToHandlerSlot = Arc<Mutex<Option<SendToHandler>>>;
 
 impl HotkeySpec {
     fn parse(key: &Keystroke) -> Result<Self, String> {
@@ -172,10 +195,26 @@ impl Tray {
         });
         let (commands, receiver) = mpsc::channel();
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
+        let import_handler = Arc::new(Mutex::new(None));
+        let drop_updates = Arc::new(Mutex::new(None));
+        let shake_handler = Arc::new(Mutex::new(None));
+        let send_to_handler = Arc::new(Mutex::new(None));
         let thread_state = state.clone();
+        let thread_shake_handler = shake_handler.clone();
+        let thread_send_to_handler = send_to_handler.clone();
         let worker = thread::Builder::new()
             .name("wdrop-windows-tray".into())
-            .spawn(move || run_tray(thread_state, receiver, ready_sender, callback, initial))
+            .spawn(move || {
+                run_tray(
+                    thread_state,
+                    receiver,
+                    ready_sender,
+                    callback,
+                    initial,
+                    thread_shake_handler,
+                    thread_send_to_handler,
+                )
+            })
             .map_err(|error| error.to_string())?;
         let window = match ready_receiver.recv().map_err(|error| error.to_string())? {
             Ok(window) => window,
@@ -189,7 +228,55 @@ impl Tray {
             commands,
             window,
             worker: Some(worker),
+            import_handler,
+            drop_updates,
+            shake_handler,
+            send_to_handler,
         })
+    }
+
+    pub fn set_import_handler<F>(&self, handler: F)
+    where
+        F: Fn(IncomingDrop) -> bool + Send + Sync + 'static,
+    {
+        if let Ok(mut slot) = self.import_handler.lock() {
+            *slot = Some(Arc::new(handler));
+        }
+    }
+
+    pub fn import_handler(&self) -> ImportHandlerSlot {
+        self.import_handler.clone()
+    }
+
+    pub fn drop_updates(&self) -> DropUpdateSlot {
+        self.drop_updates.clone()
+    }
+
+    pub fn watch_drops<F>(&self, notify: F)
+    where
+        F: Fn(DropEvent) + Send + Sync + 'static,
+    {
+        if let Ok(mut slot) = self.drop_updates.lock() {
+            *slot = Some(Arc::new(notify));
+        }
+    }
+
+    pub fn watch_shakes<F>(&self, notify: F)
+    where
+        F: Fn(Option<Hover>) + Send + Sync + 'static,
+    {
+        if let Ok(mut slot) = self.shake_handler.lock() {
+            *slot = Some(Arc::new(notify));
+        }
+    }
+
+    pub fn set_send_to_handler<F>(&self, handler: F)
+    where
+        F: Fn(SendToRequest) + Send + Sync + 'static,
+    {
+        if let Ok(mut slot) = self.send_to_handler.lock() {
+            *slot = Some(Arc::new(handler));
+        }
     }
 
     pub fn set_shortcut(&self, index: usize, key: Option<&Keystroke>) -> Result<(), String> {
@@ -273,6 +360,18 @@ impl Tray {
     pub fn set_notice(&self, notice: Option<String>) {
         if let Ok(mut state) = self.state.lock() {
             state.notice = notice;
+        }
+    }
+
+    pub fn offer_cut_undo(&self, undo: impl FnOnce() + Send + 'static) {
+        if let Ok(mut state) = self.state.lock() {
+            state.undo_cut = Some(Box::new(undo));
+        }
+    }
+
+    pub fn set_import_cancel(&self, cancel: Option<Arc<AtomicBool>>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.cancel_import = cancel;
         }
     }
 }
@@ -378,6 +477,8 @@ fn run_tray(
     ready: SyncSender<Result<usize, String>>,
     callback: impl Fn(StatusAction) + Send + 'static,
     initial: [Option<Result<HotkeySpec, String>>; 3],
+    shake_handler: ShakeHandlerSlot,
+    send_to_handler: SendToHandlerSlot,
 ) {
     unsafe {
         let mut message: MSG = zeroed();
@@ -385,6 +486,8 @@ fn run_tray(
     }
     ACTIVE_STATE.with(|active| *active.borrow_mut() = Some(state.clone()));
     ACTIVE_CALLBACK.with(|active| *active.borrow_mut() = Some(Box::new(callback)));
+    SHAKE_HANDLER_SLOT.with(|active| *active.borrow_mut() = Some(shake_handler));
+    ACTIVE_SEND_TO.with(|active| *active.borrow_mut() = Some(send_to_handler));
     let taskbar_created_name: Vec<u16> = "TaskbarCreated"
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -399,10 +502,11 @@ fn run_tray(
         clear_thread_state();
         return;
     }
+    super::instance::install_send_to_entries();
     let class = WNDCLASSW {
         lpfnWndProc: Some(window_proc),
         hInstance: instance,
-        lpszClassName: CLASS_NAME.as_ptr(),
+        lpszClassName: TRAY_CLASS_NAME.as_ptr(),
         ..unsafe { zeroed() }
     };
     if unsafe { RegisterClassW(&class) } == 0 && unsafe { GetLastError() } != 1410 {
@@ -413,7 +517,7 @@ fn run_tray(
     let window = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW,
-            CLASS_NAME.as_ptr(),
+            TRAY_CLASS_NAME.as_ptr(),
             null(),
             WS_POPUP,
             0,
@@ -431,6 +535,8 @@ fn run_tray(
         clear_thread_state();
         return;
     }
+    let mouse_hook =
+        unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), instance, 0) };
 
     let mut registry = Registry::new();
     let mut hotkey_api = Win32HotkeyApi(window);
@@ -468,6 +574,9 @@ fn run_tray(
     }
 
     tray_icon(window, NIM_DELETE);
+    if !mouse_hook.is_null() {
+        unsafe { UnhookWindowsHookEx(mouse_hook) };
+    }
     for binding in registry.slots.iter().flatten() {
         let _ = hotkey_api.unregister(binding.id);
     }
@@ -475,6 +584,73 @@ fn run_tray(
         DestroyWindow(window);
     }
     clear_thread_state();
+    SHAKE_HANDLER_SLOT.with(|active| *active.borrow_mut() = None);
+    ACTIVE_SEND_TO.with(|active| *active.borrow_mut() = None);
+}
+
+unsafe extern "system" fn low_level_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> isize {
+    if code == HC_ACTION as i32 {
+        let event = unsafe { (lparam as *const MSLLHOOKSTRUCT).as_ref() };
+        if let Some(event) = event {
+            let time = event.time as f64 / 1_000.;
+            match wparam as u32 {
+                WM_LBUTTONDOWN => {
+                    LEFT_BUTTON_DOWN.with(|down| down.set(true));
+                    let dpi = unsafe {
+                        windows_sys::Win32::UI::HiDpi::GetDpiForWindow(
+                            windows_sys::Win32::UI::WindowsAndMessaging::WindowFromPoint(event.pt),
+                        )
+                    };
+                    DRAG_SCALE.set(dpi.max(96) as f64 / 96.);
+                    SHAKE_DETECTOR.with(|detector| detector.borrow_mut().down());
+                }
+                WM_MOUSEMOVE if LEFT_BUTTON_DOWN.with(std::cell::Cell::get) => {
+                    let shaken = SHAKE_DETECTOR.with(|detector| {
+                        detector
+                            .borrow_mut()
+                            .drag(event.pt.x as f64 / DRAG_SCALE.get(), time)
+                    });
+                    if shaken && drag_can_open_sheet() {
+                        SHAKE_HANDLER_SLOT.with(|slot| {
+                            let handler = slot.borrow().as_ref().and_then(|slot| {
+                                slot.lock().ok().and_then(|handler| handler.clone())
+                            });
+                            if let Some(handler) = handler {
+                                handler(Some(Hover::default()));
+                            }
+                        });
+                    }
+                }
+                WM_LBUTTONUP => {
+                    LEFT_BUTTON_DOWN.with(|down| down.set(false));
+                    let shaken = SHAKE_DETECTOR.with(|detector| detector.borrow_mut().up());
+                    if shaken {
+                        SHAKE_HANDLER_SLOT.with(|slot| {
+                            let handler = slot.borrow().as_ref().and_then(|slot| {
+                                slot.lock().ok().and_then(|handler| handler.clone())
+                            });
+                            if let Some(handler) = handler {
+                                handler(None);
+                            }
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+fn drag_can_open_sheet() -> bool {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(0, &mut info) } == 0 {
+        return true;
+    }
+    info.flags & (GUI_INMOVESIZE | GUI_INMENUMODE) == 0
 }
 
 fn process_commands(
@@ -570,6 +746,10 @@ unsafe extern "system" fn window_proc(
         }
         return 0;
     }
+    if message == WM_COPYDATA {
+        let accepted = unsafe { receive_send_to(lparam) };
+        return accepted as isize;
+    }
     let taskbar_created = TASKBAR_CREATED.with(std::cell::Cell::get);
     if taskbar_created != 0 && message == taskbar_created {
         let visible = ACTIVE_STATE.with(|active| {
@@ -595,6 +775,49 @@ unsafe extern "system" fn window_proc(
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
+unsafe fn receive_send_to(lparam: LPARAM) -> bool {
+    let Some(data) = (unsafe {
+        (lparam as *const windows_sys::Win32::System::DataExchange::COPYDATASTRUCT).as_ref()
+    }) else {
+        return false;
+    };
+    if data.dwData != 0x5744_524f || data.lpData.is_null() || data.cbData < 4 {
+        return false;
+    }
+    let units =
+        unsafe { std::slice::from_raw_parts(data.lpData.cast::<u16>(), data.cbData as usize / 2) };
+    let mut parts = units.split(|unit| *unit == 0);
+    let Some(zone) = parts.next().map(String::from_utf16_lossy) else {
+        return false;
+    };
+    let paths = parts
+        .filter(|part| !part.is_empty())
+        .map(|part| std::path::PathBuf::from(String::from_utf16_lossy(part)))
+        .collect::<Vec<_>>();
+    if paths.is_empty() {
+        return false;
+    }
+    let request = SendToRequest {
+        zone: if zone == "library" {
+            Zone::Library
+        } else {
+            Zone::Shelf
+        },
+        paths,
+    };
+    let handler = ACTIVE_SEND_TO.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|slot| slot.lock().ok().and_then(|handler| handler.clone()))
+    });
+    if let Some(handler) = handler {
+        handler(request);
+        true
+    } else {
+        false
+    }
+}
+
 fn dispatch_action(action: StatusAction) {
     ACTIVE_CALLBACK.with(|callback| {
         if let Some(callback) = callback.borrow().as_ref() {
@@ -604,10 +827,10 @@ fn dispatch_action(action: StatusAction) {
 }
 
 fn show_context_menu(window: HWND) {
-    let Some(state) = ACTIVE_STATE.with(|active| active.borrow().clone()) else {
+    let Some(state_arc) = ACTIVE_STATE.with(|active| active.borrow().clone()) else {
         return;
     };
-    let Ok(state) = state.lock() else {
+    let Ok(state) = state_arc.lock() else {
         return;
     };
     let menu = unsafe { CreatePopupMenu() };
@@ -621,6 +844,22 @@ fn show_context_menu(window: HWND) {
         open_sheet.push_str(&binding.spec.label);
     }
     append(menu, MENU_OPEN_SHEET, &open_sheet, false);
+    if state.cancel_import.is_some() {
+        append(
+            menu,
+            MENU_CANCEL_IMPORT,
+            &menu_label("Cancel Import", "取消导入", state.chinese),
+            false,
+        );
+    }
+    if state.undo_cut.is_some() {
+        append(
+            menu,
+            MENU_UNDO_CUT,
+            &menu_label("Undo Move", "撤销剪切", state.chinese),
+            false,
+        );
+    }
     if let Some(binding) = &state.bindings[1] {
         let mut label = menu_label("Open Shelf", "打开暂存区", state.chinese);
         label.push('\t');
@@ -772,7 +1011,21 @@ fn show_context_menu(window: HWND) {
         DestroyMenu(menu);
         PostMessageW(window, 0, 0, 0);
     }
-    if let Some(action) = menu_action(selected as u32) {
+    if selected as u32 == MENU_CANCEL_IMPORT {
+        if let Ok(state) = state_arc.lock()
+            && let Some(cancel) = state.cancel_import.as_ref()
+        {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    } else if selected as u32 == MENU_UNDO_CUT {
+        let undo = state_arc
+            .lock()
+            .ok()
+            .and_then(|mut state| state.undo_cut.take());
+        if let Some(undo) = undo {
+            undo();
+        }
+    } else if let Some(action) = menu_action(selected as u32) {
         dispatch_action(action);
     } else if selected as u32 == MENU_CHECK_UPDATES
         && let Some((_, check)) = update_check

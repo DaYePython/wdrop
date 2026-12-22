@@ -1,17 +1,19 @@
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::ClientToScreen,
     UI::HiDpi::GetDpiForWindow,
     UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, HWND_TOPMOST, ICON_BIG, ICON_SMALL, SW_HIDE,
-        SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow,
-        SetWindowLongW, SetWindowPos, ShowWindow, WM_SETICON, WS_CAPTION, WS_EX_NOACTIVATE,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongW, GetWindowRect, HWND_TOPMOST,
+        ICON_BIG, ICON_SMALL, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetWindowLongW,
+        SetWindowPos, ShowWindow, WM_SETICON, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+        WS_POPUP,
     },
 };
 
-fn hwnd(window: &Window) -> Result<HWND, String> {
+pub fn native_hwnd(window: &Window) -> Result<HWND, String> {
     let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
     match handle.as_raw() {
         RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get() as HWND),
@@ -20,7 +22,7 @@ fn hwnd(window: &Window) -> Result<HWND, String> {
 }
 
 fn show(window: &Window, command: i32) -> Result<(), String> {
-    let hwnd = hwnd(window)?;
+    let hwnd = native_hwnd(window)?;
     let icon = super::icons::application_icon();
     unsafe {
         SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
@@ -32,22 +34,33 @@ fn show(window: &Window, command: i32) -> Result<(), String> {
 }
 
 pub fn show_sheet(window: &Window, height: f32) -> Result<(), String> {
-    let hwnd = hwnd(window)?;
-    let icon = super::icons::application_icon();
-    unsafe {
-        SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
-        SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icon as isize);
-    }
-    position_popup(hwnd, std::ptr::null_mut(), height, None)?;
-    unsafe {
-        ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
-    }
-    Ok(())
+    prepare_sheet(window, height, true)?()
+}
+
+pub fn prepare_sheet(
+    window: &Window,
+    height: f32,
+    activate: bool,
+) -> Result<impl FnOnce() -> Result<(), String> + use<>, String> {
+    let hwnd = native_hwnd(window)?;
+    Ok(move || {
+        let icon = super::icons::application_icon();
+        unsafe {
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            SetWindowLongW(hwnd, GWL_STYLE, ((style & !WS_CAPTION) | WS_POPUP) as i32);
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icon as isize);
+        }
+        position_popup(hwnd, height, None)?;
+        if activate {
+            unsafe { SetForegroundWindow(hwnd) };
+        }
+        Ok(())
+    })
 }
 
 pub fn present_startup_notice(window: &Window, width: f32, height: f32) -> Result<(), String> {
-    let hwnd = hwnd(window)?;
+    let hwnd = native_hwnd(window)?;
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         SetWindowLongW(hwnd, GWL_STYLE, ((style & !WS_CAPTION) | WS_POPUP) as i32);
@@ -58,30 +71,38 @@ pub fn present_startup_notice(window: &Window, width: f32, height: f32) -> Resul
             (style | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) as i32,
         );
     }
-    position_popup(hwnd, HWND_TOPMOST, height, Some(width))
+    position_popup(hwnd, height, Some(width))
 }
 
-fn position_popup(
-    hwnd: HWND,
-    insert_after: HWND,
-    height: f32,
-    fixed_width: Option<f32>,
-) -> Result<(), String> {
+fn position_popup(hwnd: HWND, height: f32, fixed_width: Option<f32>) -> Result<(), String> {
     let position = |dpi| {
-        let (left, top, screen_width, height) = super::menu::sheet_monitor(height, dpi)?;
+        let (left, top, screen_width, height) =
+            super::menu::sheet_monitor(height, dpi, fixed_width.is_some())?;
         let width = fixed_width.map_or(screen_width, |width| {
             (width * dpi as f32 / 96.).round() as i32
         });
+        let mut outer = RECT::default();
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        if unsafe { GetWindowRect(hwnd, &mut outer) } == 0
+            || unsafe { GetClientRect(hwnd, &mut client) } == 0
+            || unsafe { ClientToScreen(hwnd, &mut origin) } == 0
+        {
+            return Err(format!(
+                "无法读取窗口位置：{}",
+                std::io::Error::last_os_error()
+            ));
+        }
         let left = left + (screen_width - width) / 2;
         if unsafe {
             SetWindowPos(
                 hwnd,
-                insert_after,
-                left,
-                top,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                HWND_TOPMOST,
+                left - (origin.x - outer.left),
+                top - (origin.y - outer.top),
+                width + (outer.right - outer.left - client.right),
+                height + (outer.bottom - outer.top - client.bottom),
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
             )
         } == 0
         {
@@ -99,7 +120,7 @@ fn position_popup(
 }
 
 pub fn hide_sheet(window: &Window) -> Result<(), String> {
-    let hwnd = hwnd(window)?;
+    let hwnd = native_hwnd(window)?;
     unsafe {
         ShowWindow(hwnd, SW_HIDE);
     }
@@ -109,5 +130,61 @@ pub fn hide_sheet(window: &Window) -> Result<(), String> {
 pub fn present_manager(window: &Window) {
     if let Err(error) = show(window, SW_RESTORE) {
         eprintln!("Could not present management window: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext, Application, Empty, WindowKind, WindowOptions};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WS_EX_TOPMOST};
+
+    #[test]
+    #[ignore = "需要交互式 Windows 桌面和 GPU"]
+    fn drop_sheet_fills_the_monitor_above_other_windows_without_activation() {
+        let (results, received) = std::sync::mpsc::channel();
+        Application::new().run(move |cx| {
+            let handle = cx.open_window(WindowOptions {
+                kind: WindowKind::PopUp, titlebar: None, show: false, focus: false,
+                is_movable: false, is_resizable: false, is_minimizable: false,
+                ..Default::default()
+            }, |_, cx| cx.new(|_| Empty)).unwrap();
+            cx.spawn(async move |cx| {
+                for height in [316., 280., 362.] {
+                    let foreground = unsafe { GetForegroundWindow() };
+                    let show = handle.update(cx, |_, window, _| prepare_sheet(window, height, false).unwrap()).unwrap();
+                    show().unwrap();
+                    cx.background_executor().timer(std::time::Duration::from_millis(160)).await;
+                    handle.update(cx, |_, window, _| {
+                        let hwnd = native_hwnd(window).unwrap();
+                        let dpi = unsafe { GetDpiForWindow(hwnd) };
+                        let expected = crate::menu::sheet_monitor(height, dpi, false).unwrap();
+                        let mut rect = RECT::default();
+                        let mut origin = POINT::default();
+                        unsafe {
+                            GetClientRect(hwnd, &mut rect);
+                            ClientToScreen(hwnd, &mut origin);
+                        }
+                        let topmost = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0;
+                        let kept_focus = foreground == unsafe { GetForegroundWindow() };
+                        let viewport = window.viewport_size();
+                        let scale = window.scale_factor();
+                        let rendered = ((f32::from(viewport.width) * scale).round() as i32, (f32::from(viewport.height) * scale).round() as i32);
+                        let client = (origin.x, origin.y, rect.right, rect.bottom);
+                        println!("dpi={dpi} client={client:?} expected={expected:?} rendered={rendered:?} topmost={topmost} focus={kept_focus}");
+                        results.send((client, expected, rendered, topmost, kept_focus)).unwrap();
+                        hide_sheet(window).unwrap();
+                    }).unwrap();
+                }
+                cx.update(|cx| cx.quit()).unwrap();
+            }).detach();
+        });
+        let measurements: Vec<_> = received.try_iter().collect();
+        assert_eq!(measurements.len(), 3);
+        for (client, expected, rendered, topmost, kept_focus) in measurements {
+            assert_eq!(client, expected);
+            assert_eq!(rendered, (expected.2, expected.3));
+            assert!(topmost && kept_focus);
+        }
     }
 }

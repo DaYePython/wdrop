@@ -27,9 +27,9 @@ cargo +stable-x86_64-pc-windows-gnu test --workspace --tests --no-fail-fast
 
 ## 仍是 stub 的原生机能
 
-- 系统托盘、托盘菜单、托盘拖放和全局热键注册。
+- 系统托盘、托盘菜单和全局热键注册已接入，仍需真机回归。
 - Quick Look；非 macOS 的 `toggle_preview` 当前不显示预览。
 - 登录启动、更新检查、应用图标安装、权限引导和部分原生弹窗/菜单。
 - Finder 式原生拖出、状态项投放和窗口级平台操作。
 
-Windows 应用可以编译并通过现有测试，但这些 stub 会影响真实桌面体验。发布前仍需按 [验收矩阵](acceptance.md) 在 Windows 11 x64 真机执行 P0/P1，并完成 MSIX 打包、签名和安装/升级验证。
+Windows 已接入 OLE 文件投放、全局鼠标晃动唤出和 SendTo 入口。发布前仍需按 [验收矩阵](acceptance.md) 在 Windows 11 x64 真机执行 P0/P1，并完成 MSIX 打包、签名和安装/升级验证。

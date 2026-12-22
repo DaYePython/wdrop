@@ -34,7 +34,7 @@ Windows 的 `PopUp` 使用 `WS_EX_TOOLWINDOW`，未设 `WS_EX_NOACTIVATE`。创�
 
 **多屏**　GPUI 可枚举屏幕，默认选主屏。边界取整屏 `rcMonitor`，工作区另见 `rcWork`，副屏坐标可为负。后端处理缩放变化与拔屏。工作区已启用 `windows-manifest`，仍需核对成品的逐屏 DPI 感知。 `Cargo.toml:26` [选屏](https://docs.rs/crate/gpui/0.2.2/source/src/platform/windows/window.rs#414) · [边界](https://docs.rs/crate/gpui/0.2.2/source/src/platform/windows/display.rs#35) · [工作区](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-monitorinfo) · [跨屏处理](https://docs.rs/crate/gpui/0.2.2/source/src/platform/windows/events.rs#775) · [清单开关](https://docs.rs/crate/gpui/0.2.2/source/build.rs#257) · [逐屏声明](https://docs.rs/crate/gpui/0.2.2/source/resources/windows/gpui.manifest.xml#5) · [DPI 条件](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged)
 
-**拖放**　GPUI 窗口从 `CF_HDROP` 提取已有文件路径并返回 `DROPEFFECT_COPY`。此路径未覆盖纯文本、虚拟文件、全局摇动和托盘投放。状态项投放依赖 AppKit。跨应用拖出还需数据对象和拖动源。 `rust-app/crates/wdrop-platform-macos/src/status/drop_mode.rs:448-474` [拖入](https://docs.rs/crate/gpui/0.2.2/source/src/platform/windows/window.rs#880) · [文件格式](https://learn.microsoft.com/en-us/windows/win32/shell/clipboard) · [拖出](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-dodragdrop)
+**拖放**　Windows 平台层接收 CF_HDROP、Unicode 文本、URL、HTML、DIB 图片和虚拟文件，并把投放内容交给统一导入队列。全局左键晃动检测在满足水平折返阈值后唤出 Sheet，资源管理器 SendTo 入口通过单实例消息转发文件路径。跨应用拖出仍需数据对象和拖动源。 [文件格式](https://learn.microsoft.com/en-us/windows/win32/shell/clipboard) · [拖出](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-dodragdrop)
 
 ## Windows 11 x64 实机待验
 

@@ -49,9 +49,11 @@ pub(super) fn start(
     handle: WindowHandle<SheetWindow>,
     database: PathBuf,
     chinese: bool,
+    send_to: Option<wdrop_platform::SendToRequest>,
     cx: &mut App,
 ) {
     let send = start_imports(handle, database.clone(), chinese, cx);
+    let drop_import = send.clone();
     status.install_imports(move |incoming| {
         let request = Import {
             copy: incoming.copy,
@@ -60,13 +62,43 @@ pub(super) fn start(
             collection: incoming.collection.map(uuid::Uuid::from_bytes),
             maximum: max_item_bytes(&Platform::clipboard_preferences()),
         };
-        send.try_send((
-            request,
-            incoming.pending,
-            incoming.from_sheet,
+        drop_import
+            .try_send((
+                request,
+                incoming.pending,
+                incoming.from_sheet,
+                Platform::sheet_presentation(),
+            ))
+            .is_ok()
+    });
+    let send_to_import = send.clone();
+    status.set_send_to_handler(move |request| {
+        let mode = if request.zone == Zone::Library {
+            StorageMode::Copy
+        } else {
+            StorageMode::Reference
+        };
+        let _ = send_to_import.try_send((
+            Import {
+                copy: wdrop_platform::ClipboardSnapshot {
+                    formats: Vec::new(),
+                    file_paths: request.paths,
+                    source_app: Some("explorer.exe".into()),
+                    source_app_name: Some("File Explorer".into()),
+                },
+                zone: request.zone,
+                mode,
+                collection: None,
+                maximum: max_item_bytes(&Platform::clipboard_preferences()),
+            },
+            None,
+            false,
             Platform::sheet_presentation(),
-        ))
-        .is_ok()
+        ));
+    });
+    let (drop_events, drop_updates) = async_channel::unbounded();
+    status.watch_drop_updates(move |event| {
+        let _ = drop_events.try_send(event);
     });
     let _ = handle.update(cx, |_, window, _| {
         if let Err(error) = status.attach_drop_receiver(window, super::drop_collections(database)) {
@@ -77,43 +109,103 @@ pub(super) fn start(
     status.watch_shakes(move |hover| {
         let _ = events.try_send(hover);
     });
+    if let Some(request) = send_to {
+        let mode = if request.zone == Zone::Library {
+            StorageMode::Copy
+        } else {
+            StorageMode::Reference
+        };
+        let _ = send.try_send((
+            Import {
+                copy: wdrop_platform::ClipboardSnapshot {
+                    formats: Vec::new(),
+                    file_paths: request.paths,
+                    source_app: Some("explorer.exe".into()),
+                    source_app_name: Some("File Explorer".into()),
+                },
+                zone: request.zone,
+                mode,
+                collection: None,
+                maximum: max_item_bytes(&Platform::clipboard_preferences()),
+            },
+            None,
+            false,
+            Platform::sheet_presentation(),
+        ));
+    }
     cx.spawn(async move |cx| {
+        while let Ok(event) = drop_updates.recv().await {
+            let _ = handle.update(cx, |sheet, _, cx| {
+                sheet.update_drop_event(event, cx);
+            });
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        let mut opened = None;
         while let Ok(event) = shakes.recv().await {
             if let Some(hover) = event {
-                let _ = handle.update(cx, |sheet, window, cx| {
-                    if !sheet.shown {
-                        sheet.show(Platform::opening_sheet_tab(), window, cx);
-                        Platform::begin_shake_drop(window, hover);
-                    }
-                });
+                if !Platform::preference_bool(PreferenceKey::SHEET_SHAKE_TO_DROP_ENABLED, true) {
+                    continue;
+                }
+                opened = handle
+                    .update(cx, |sheet, window, cx| {
+                        if sheet.shown {
+                            return None;
+                        }
+                        sheet.begin_shake_drop(hover, window, cx);
+                        sheet.shown.then(Platform::sheet_presentation)
+                    })
+                    .ok()
+                    .flatten();
                 continue;
             }
-            // AppKit can send the mouse-up before performDragOperation:.
-            let presentation = Platform::sheet_presentation();
-            cx.background_executor()
-                .timer(Duration::from_millis(300))
-                .await;
-            let accepted = handle
-                .update(cx, |_, window, _| Platform::shake_drop_accepted(window))
-                .ok()
-                .flatten();
-            let Some(accepted) = accepted else { continue };
-            if accepted {
+            let Some(presentation) = opened.take() else {
+                continue;
+            };
+            cx.spawn(async move |cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(700))
+                    .timer(Duration::from_millis(300))
                     .await;
-            }
-            let _ = handle.update(cx, |sheet, window, cx| {
                 if presentation != Platform::sheet_presentation() {
                     return;
                 }
-                Platform::end_sheet_drop(window);
-                if !accepted
-                    || Platform::preference_bool(PreferenceKey::SHEET_HIDES_AFTER_SHAKE_DROP, true)
-                {
-                    sheet.hide(window, cx);
+                let accepted = handle
+                    .update(cx, |_, window, _| Platform::shake_drop_accepted(window))
+                    .ok()
+                    .flatten();
+                let Some(accepted) = accepted else { return };
+                if accepted {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(700))
+                        .await;
                 }
-            });
+                let _ = handle.update(cx, |sheet, window, cx| {
+                    if presentation != Platform::sheet_presentation() {
+                        return;
+                    }
+                    Platform::end_sheet_drop(window);
+                    if sheet
+                        .drop_session
+                        .as_ref()
+                        .is_some_and(|session| !session.shaken)
+                    {
+                        return;
+                    }
+                    sheet.drop_session = None;
+                    if !accepted
+                        || Platform::preference_bool(
+                            PreferenceKey::SHEET_HIDES_AFTER_SHAKE_DROP,
+                            true,
+                        )
+                    {
+                        sheet.hide(window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
     })
     .detach();

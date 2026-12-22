@@ -317,7 +317,7 @@ impl SheetWindow {
             let _=weak.update_in(cx,|s,w,cx|{
                 s.dialog_task=None;
                 if !s.shown || !s.writable{return;}
-                s.present(w);
+                s.present(w, true, cx);
                 if error{s.show_notice("Unavailable",cx);}else if !ids.is_empty(){s.run_mutation(message,apply(ids,copies),cx);}
             });
         }));
@@ -431,7 +431,7 @@ impl SheetWindow {
                 if !s.shown {
                     return;
                 }
-                s.present(w);
+                s.present(w, true, cx);
                 if let Some((name, _)) = reply
                     && !name.is_empty()
                 {

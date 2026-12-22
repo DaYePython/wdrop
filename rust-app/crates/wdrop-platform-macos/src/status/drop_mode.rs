@@ -2,7 +2,7 @@ mod monitor;
 mod promises;
 mod sheet;
 use promises::PromiseBatch;
-pub use wdrop_platform_api::{Hover, IncomingDrop, PromiseDelivery};
+pub use wdrop_platform_api::{DropEvent, Hover, IncomingDrop, PromiseDelivery, SendToRequest};
 #[test]
 fn shake_only_once_after_drag_board_changes() {
     let mut shake = DragShake::default();
@@ -559,6 +559,9 @@ impl DropState {
 }
 
 impl StatusItem {
+    pub fn watch_drop_updates(&self, _notify: impl Fn(DropEvent) + 'static) {}
+    pub fn set_send_to_handler(&self, _handler: impl Fn(SendToRequest) + 'static) {}
+
     pub fn watch_shakes(&self, notify: impl Fn(Option<Hover>) + 'static) {
         if let Some(target) = &self.destination {
             target

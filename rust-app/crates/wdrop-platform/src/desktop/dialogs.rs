@@ -1,5 +1,7 @@
 use super::Platform;
-use crate::{GuideOutcome, LargeFileChoice};
+use crate::GuideOutcome;
+#[cfg(not(windows))]
+use crate::LargeFileChoice;
 use gpui::BackgroundExecutor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,10 +91,28 @@ impl Platform {
     }
 }
 
+#[cfg(windows)]
+pub use crate::backend::large_file_choice;
+
+#[cfg(not(windows))]
 pub fn large_file_choice(_chinese: bool, _bytes: i64) -> LargeFileChoice {
     LargeFileChoice::Cancel
 }
 
+#[cfg(windows)]
+pub fn confirm_cut(chinese: bool) -> bool {
+    use wdrop_domain::PreferenceKey;
+    if Platform::preference_bool(PreferenceKey::HAS_EXPLAINED_CUT, false) {
+        return true;
+    }
+    let confirmed = crate::backend::confirm_cut(chinese);
+    if confirmed {
+        Platform::set_preference_bool(PreferenceKey::HAS_EXPLAINED_CUT, true);
+    }
+    confirmed
+}
+
+#[cfg(not(windows))]
 pub fn confirm_cut(_chinese: bool) -> bool {
     false
 }

@@ -248,7 +248,7 @@ impl SheetWindow {
                 if !sheet.shown || !sheet.writable {
                     return;
                 }
-                sheet.present(window);
+                sheet.present(window, true, cx);
                 let Ok(expected) = loaded else {
                     sheet.show_notice("Unavailable", cx);
                     return;

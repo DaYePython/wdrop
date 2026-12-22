@@ -1,5 +1,5 @@
 use std::{path::PathBuf, time::Duration};
-use wdrop_domain::Zone;
+pub use wdrop_domain::Zone;
 pub use wdrop_domain::{ClipboardSnapshot, Representation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +85,102 @@ pub struct Hover {
     pub name: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropTarget {
+    Shelf,
+    Library,
+    Collection([u8; 16]),
+}
+
+pub struct DropLayout {
+    pub width: f32,
+    pub height: f32,
+    pub library_height: f32,
+    pub collection_width: f32,
+}
+
+impl DropLayout {
+    pub const LEFT: f32 = 28.;
+    pub const TOP: f32 = 72.;
+    pub const BOTTOM: f32 = 62.;
+    pub const GAP: f32 = 14.;
+    pub const COLLECTION_GAP: f32 = 8.;
+    pub const COLLECTION_HEIGHT: f32 = 30.;
+
+    pub fn new(width: f32, height: f32, count: usize) -> Self {
+        let width = ((width - 2. * Self::LEFT - Self::GAP) / 2.).max(0.);
+        let height = (height - Self::TOP - Self::BOTTOM).max(0.);
+        let library_height = if count == 0 {
+            height
+        } else {
+            (height - Self::COLLECTION_GAP - Self::COLLECTION_HEIGHT).max(0.)
+        };
+        let stride = (width + Self::COLLECTION_GAP) / count.max(1) as f32;
+        Self {
+            width,
+            height,
+            library_height,
+            collection_width: (stride - Self::COLLECTION_GAP).clamp(0., 180.),
+        }
+    }
+
+    pub fn target_at(
+        &self,
+        left: f32,
+        top: f32,
+        collections: &[DropCollection],
+    ) -> Option<DropTarget> {
+        let vertical = top - Self::TOP;
+        if !(0. ..self.height).contains(&vertical) {
+            return None;
+        }
+        let horizontal = left - Self::LEFT;
+        if (0. ..self.width).contains(&horizontal) {
+            return Some(DropTarget::Shelf);
+        }
+        let right = horizontal - self.width - Self::GAP;
+        if !(0. ..self.width).contains(&right) {
+            return None;
+        }
+        if vertical < self.library_height {
+            return Some(DropTarget::Library);
+        }
+        if vertical < self.library_height + Self::COLLECTION_GAP {
+            return None;
+        }
+        let stride = self.collection_width + Self::COLLECTION_GAP;
+        let start = (self.width + Self::COLLECTION_GAP - stride * collections.len() as f32) / 2.;
+        collections
+            .iter()
+            .enumerate()
+            .find_map(|(index, (id, _, _))| {
+                let offset = right - start - index as f32 * stride;
+                (0. ..self.collection_width)
+                    .contains(&offset)
+                    .then_some(DropTarget::Collection(*id))
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DropSelection {
+    pub target: Option<DropTarget>,
+    pub storage: Option<wdrop_domain::StorageMode>,
+    pub shortcut: Option<wdrop_domain::StorageMode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropEvent {
+    Entered {
+        hover: Hover,
+        collections: Vec<DropCollection>,
+        selection: DropSelection,
+    },
+    Updated(DropSelection),
+    Exited,
+    Dropped,
+}
+
 pub struct IncomingDrop {
     pub copy: ClipboardSnapshot,
     pub zone: Zone,
@@ -95,6 +191,12 @@ pub struct IncomingDrop {
         std::sync::Arc<tempfile::TempDir>,
     )>,
     pub from_sheet: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendToRequest {
+    pub zone: Zone,
+    pub paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

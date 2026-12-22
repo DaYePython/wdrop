@@ -2,6 +2,7 @@
 
 mod agent;
 mod clipboard;
+mod drop;
 mod icons;
 mod instance;
 mod login;
@@ -9,24 +10,36 @@ mod menu;
 mod recognition;
 mod thumbnail;
 pub use recognition::TextRecognizer;
+mod shake;
 mod tray;
 mod window;
 
 pub use agent::WindowsAgentAuthorizer;
 pub use clipboard::{ClipboardReader, write_clipboard_media};
 
+pub fn drag_source() -> Option<(String, String)> {
+    clipboard::drag_source()
+}
+
 pub fn agent_authorizer()
 -> std::sync::Arc<dyn wdrop_agent_ipc::PeerAuthorizer<wdrop_agent::PeerIdentity>> {
     std::sync::Arc::new(WindowsAgentAuthorizer::default())
 }
+pub use drop::{
+    DropRegistration, DropUpdateHandler, DropUpdateSlot, ImportHandler, ImportHandlerSlot,
+};
+pub use drop::{begin_shake_drop, end_shake_drop, shake_drop_accepted};
 pub use icons::{source_application_icon, source_application_name};
-pub use instance::acquire_instance;
+pub use instance::{acquire_instance, forward_send_to, install_send_to_entries};
 pub use login::{login_item_status, open_login_items_settings, set_login_item_enabled};
-pub use menu::{menu_anchor, popup, popup_above};
+pub use menu::{confirm_cut, large_file_choice, menu_anchor, popup, popup_above};
 pub use thumbnail::image_thumbnail;
 pub use tray::Tray;
 use wdrop_platform_api::{ClipboardError, ClipboardSnapshot, MenuEntry, StatusAction};
-pub use window::{hide_sheet, present_manager, present_startup_notice, show_sheet};
+pub use wdrop_platform_api::{DropEvent, Hover, IncomingDrop, SendToRequest, Zone};
+pub use window::{
+    hide_sheet, native_hwnd, prepare_sheet, present_manager, present_startup_notice, show_sheet,
+};
 
 pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
     use wdrop_platform_api::CapabilitySupport::*;
@@ -37,7 +50,7 @@ pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
         clipboard: Native,
         automatic_paste: Fallback,
         quick_preview: Fallback,
-        drag_drop: Unsupported,
+        drag_drop: Native,
         permission_guide: Unsupported,
         updates: Unsupported,
         agent_access: Native,

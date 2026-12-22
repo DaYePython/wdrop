@@ -8,6 +8,8 @@ default-run = "wdrop"
 
 [dependencies]
 wdrop-ui = { path = "../crates/wdrop-ui" }
+wdrop-domain = { path = "../crates/wdrop-domain" }
+wdrop-platform = { path = "../crates/wdrop-platform" }
 
 [build-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }

@@ -23,11 +23,21 @@ impl Render for SheetWindow {
             return root;
         }
         self.follow_preview(window, cx);
+        let panel = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .rounded_tl(px(24.))
+            .rounded_tr(px(24.))
+            .bg(sheet_surface_color(dark))
+            .shadow_lg()
+            .pt(px(14.))
+            .px(px(16.));
+        if let Some(session) = &self.drop_session {
+            return root.child(panel.child(self.drop_view(session, dark, window)));
+        }
         root.child(
-            div()
-                .flex()
-                .flex_col()
-                .size_full()
+            panel
                 .track_focus(&self.focus_handle)
                 .on_key_down(cx.listener(Self::on_key_down))
                 .capture_any_mouse_down(cx.listener(|sheet, _, _, _| sheet.drag.pressed = None))
@@ -47,12 +57,6 @@ impl Render for SheetWindow {
                         cx.notify();
                     }),
                 )
-                .rounded_tl(px(24.))
-                .rounded_tr(px(24.))
-                .bg(sheet_surface_color(dark))
-                .shadow_lg()
-                .pt(px(14.))
-                .px(px(16.))
                 .child(self.top_bar(focused, dark, cx))
                 .child(self.card_strip(dark, window, cx))
                 .children(self.popup_element(dark, cx)),

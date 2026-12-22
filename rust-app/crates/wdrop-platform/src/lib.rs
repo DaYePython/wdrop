@@ -16,7 +16,7 @@ pub use backend::image_thumbnail;
 #[cfg(any(windows, target_os = "linux"))]
 pub use backend::{TextRecognizer, agent_authorizer};
 #[cfg(windows)]
-pub use backend::{acquire_instance, present_startup_notice};
+pub use backend::{acquire_instance, forward_send_to, present_startup_notice};
 #[cfg(any(windows, target_os = "linux"))]
 pub use desktop::*;
 

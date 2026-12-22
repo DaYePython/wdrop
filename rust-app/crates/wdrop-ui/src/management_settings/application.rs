@@ -193,18 +193,25 @@ impl Form<'_, '_> {
                 self.dark,
             ));
         }
-        sections.push(self.section(
-            "Behavior & Appearance",
-            vec![
-                self.labeled("macwindow", "Open to", None, self.open_to()),
-                self.labeled(
-                    "arrow.up.left.and.arrow.down.right",
-                    "Card size",
-                    None,
-                    self.card_sizes(),
-                ),
-            ],
-        ));
+        let mut behavior = vec![
+            self.labeled("macwindow", "Open to", None, self.open_to()),
+            self.labeled(
+                "arrow.up.left.and.arrow.down.right",
+                "Card size",
+                None,
+                self.card_sizes(),
+            ),
+        ];
+        if CAPABILITIES.drag_drop.available() {
+            behavior.push(self.toggle(
+                "cursorarrow.motionlines",
+                "Shake to drop",
+                Some("Shake the mouse while dragging files to stash or pin them."),
+                Pref::SHEET_SHAKE_TO_DROP_ENABLED,
+                true,
+            ));
+        }
+        sections.push(self.section("Behavior & Appearance", behavior));
         if CAPABILITIES.drag_drop.available() {
             sections.push(self.section(
                 "When Closing",

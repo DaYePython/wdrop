@@ -18,7 +18,25 @@ open = "5"
 sysinfo = "0.33"
 winreg = "0.56"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
-windows = { version = "0.62.2", features = ["Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Globalization"] }
+async-channel = "2"
+tempfile = "3"
+windows = { version = "0.62.2", features = [
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.62.2"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Storage_Packaging_Appx",

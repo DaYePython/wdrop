@@ -55,6 +55,54 @@ fn encoded(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+pub fn confirm_cut(chinese: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_TOPMOST, MB_YESNO, MessageBoxW,
+    };
+    let prompt = encoded(if chinese {
+        "剪切会把原文件移入 wdrop 库，可从托盘菜单撤销。今后剪切时将直接移动。继续吗？"
+    } else {
+        "Cut moves the original files into the wdrop library. You can undo this from the tray menu. Future cuts will move files without asking. Continue?"
+    });
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            prompt.as_ptr(),
+            encoded("wdrop").as_ptr(),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_TOPMOST,
+        ) == IDYES
+    }
+}
+
+pub fn large_file_choice(chinese: bool, bytes: i64) -> wdrop_platform_api::LargeFileChoice {
+    use wdrop_platform_api::LargeFileChoice;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDNO, IDYES, MB_ICONQUESTION, MB_TOPMOST, MB_YESNOCANCEL, MessageBoxW,
+    };
+    let size = bytes as f64 / 1_048_576.;
+    let prompt = if chinese {
+        format!(
+            "将这些文件（{size:.1} MB）复制到库吗？选择“否”只保留引用。删除原文件或断开磁盘后，引用将无法打开。"
+        )
+    } else {
+        format!(
+            "Copy these files ({size:.1} MB) into the library? Choose No to keep a reference. References stop working if the original is deleted or its disk is disconnected."
+        )
+    };
+    match unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            encoded(&prompt).as_ptr(),
+            encoded("wdrop").as_ptr(),
+            MB_YESNOCANCEL | MB_ICONQUESTION | MB_TOPMOST,
+        )
+    } {
+        IDYES => LargeFileChoice::Copy,
+        IDNO => LargeFileChoice::Reference,
+        _ => LargeFileChoice::Cancel,
+    }
+}
+
 fn append<T>(
     menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
     entry: MenuEntry<T>,
@@ -199,7 +247,11 @@ pub fn menu_anchor(window: &Window, position: gpui::Point<gpui::Pixels>) -> Opti
     })
 }
 
-pub(super) fn sheet_monitor(logical_height: f32, dpi: u32) -> Result<(i32, i32, i32, i32), String> {
+pub(super) fn sheet_monitor(
+    logical_height: f32,
+    dpi: u32,
+    above_taskbar: bool,
+) -> Result<(i32, i32, i32, i32), String> {
     let mut cursor = POINT { x: 0, y: 0 };
     if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) } == 0 {
         return Err(last_error());
@@ -216,8 +268,12 @@ pub(super) fn sheet_monitor(logical_height: f32, dpi: u32) -> Result<(i32, i32, 
         return Err(last_error());
     }
     let width = info.rcMonitor.right.saturating_sub(info.rcMonitor.left);
-    let bottom = work_bottom(&info);
-    let height = sheet_height_pixels(logical_height, dpi, bottom - info.rcWork.top);
+    let (top, bottom) = if above_taskbar {
+        (info.rcWork.top, work_bottom(&info))
+    } else {
+        (info.rcMonitor.top, info.rcMonitor.bottom)
+    };
+    let height = sheet_height_pixels(logical_height, dpi, bottom - top);
     Ok((info.rcMonitor.left, bottom - height, width, height))
 }
 

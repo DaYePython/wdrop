@@ -41,6 +41,8 @@ fn open<'a>(
     dir: &TempDir,
     cx: &'a mut TestAppContext,
 ) -> (Entity<SheetWindow>, &'a mut VisualTestContext) {
+    #[cfg(all(windows, feature = "native-smoke"))]
+    Platform::isolate_smoke_preferences();
     cx.update(TextInput::bind_keys);
     let (view, cx) = cx.add_window_view(|window, cx| {
         SheetWindow::new(
@@ -128,6 +130,133 @@ fn replace_search(view: &Entity<SheetWindow>, cx: &mut VisualTestContext, value:
         });
     });
     cx.run_until_parked();
+}
+
+#[cfg(all(windows, feature = "native-smoke"))]
+#[test]
+#[ignore = "需要交互式 Windows 桌面和 GPU"]
+fn shake_drop_uses_the_active_display_without_activating_the_sheet() {
+    Platform::isolate_smoke_preferences();
+    let directory = tempfile::tempdir().unwrap();
+    let paths = AppPaths {
+        root: directory.path().to_owned(),
+    };
+    wdrop_persistence::DatabaseWriter::open(&paths.database())
+        .unwrap()
+        .create_collection("资料")
+        .unwrap();
+    let (send, received) = std::sync::mpsc::channel();
+    Application::new().run(move |cx| {
+        TextInput::bind_keys(cx);
+        let handle =
+            open_sheet(paths, Zone::Shelf, SheetCardSize::Medium, true, false, cx).unwrap();
+        cx.set_global(Runtime(handle));
+        handle
+            .update(cx, |sheet, window, cx| {
+                sheet.begin_shake_drop(Hover::default(), window, cx);
+            })
+            .unwrap();
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            handle
+                .update(cx, |sheet, window, cx| {
+                    let display = window.display(cx).unwrap().bounds().size;
+                    let viewport = window.viewport_size();
+                    let active = window.is_window_active();
+                    let shaken = sheet.shown
+                        && sheet.drop_session.as_ref().is_some_and(|session| {
+                            session.shaken && session.collections.len() == 1
+                        });
+                    send.send((display, viewport, active, shaken)).unwrap();
+                    sheet.hide(window, cx);
+                })
+                .unwrap();
+            cx.update(|cx| cx.quit()).unwrap();
+        })
+        .detach();
+    });
+    let (display, viewport, active, shaken) = received.try_recv().unwrap();
+    println!("屏幕={display:?} 视图={viewport:?} 激活={active} 投放态={shaken}");
+    assert!((f32::from(viewport.width - display.width)).abs() < 1.);
+    assert!(shaken && !active);
+}
+
+#[gpui::test]
+fn drop_targets_match_the_rendered_sheet_and_restore_cards_on_exit(cx: &mut TestAppContext) {
+    let dir = fixture();
+    let (view, cx) = open(&dir, cx);
+    let collections: Vec<_> = (1..=6)
+        .map(|index| ([index; 16], "资料".repeat(20), "blue".to_owned()))
+        .collect();
+    let entered = DropEvent::Entered {
+        hover: Hover {
+            files: 1,
+            supported: true,
+            ..Default::default()
+        },
+        collections: collections.clone(),
+        selection: DropSelection::default(),
+    };
+    view.update(cx, |sheet, cx| sheet.update_drop_event(entered.clone(), cx));
+    for (width, height) in [(1440., 316.), (900., 280.), (2560., 362.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let layout = DropLayout::new(width, height, collections.len());
+        let hit = |position: gpui::Point<gpui::Pixels>| {
+            layout.target_at(position.x.into(), position.y.into(), &collections)
+        };
+        let shelf = cx.debug_bounds("drop-shelf").unwrap();
+        let library = cx.debug_bounds("drop-library").unwrap();
+        let footer = cx.debug_bounds("drop-indicator").unwrap();
+        assert_eq!(shelf.left(), px(28.));
+        assert_eq!(library.right(), px(width - 28.));
+        assert_eq!(library.left() - shelf.right(), px(14.));
+        assert_eq!(footer.size.width, px(width - 56.));
+        assert_eq!(shelf.top(), px(DropLayout::TOP));
+        assert_eq!(shelf.bottom(), px(height - DropLayout::BOTTOM));
+        assert_eq!(footer.bottom(), px(height - 16.));
+        assert_eq!(hit(shelf.center()), Some(DropTarget::Shelf));
+        assert_eq!(hit(library.center()), Some(DropTarget::Library));
+        assert_eq!(hit(footer.center()), None);
+        assert_eq!(hit(point(px(width / 2.), shelf.center().y)), None);
+        assert_eq!(hit(point(shelf.center().x, px(50.))), None);
+        for (index, selector) in [
+            (1, "drop-folder-0"),
+            (3, "drop-folder-2"),
+            (6, "drop-folder-5"),
+        ] {
+            let folder = cx.debug_bounds(selector).unwrap();
+            assert_eq!(
+                hit(folder.center()),
+                Some(DropTarget::Collection([index; 16]))
+            );
+        }
+    }
+    view.update(cx, |sheet, cx| {
+        sheet.update_drop_event(DropEvent::Exited, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sheet-tabs").is_some());
+    view.update(cx, |sheet, cx| {
+        sheet.update_drop_event(entered, cx);
+        let session = sheet.drop_session.as_mut().unwrap();
+        session.shaken = true;
+        session.selection.target = Some(DropTarget::Shelf);
+        sheet.update_drop_event(DropEvent::Exited, cx);
+        assert_eq!(
+            sheet.drop_session.as_ref().unwrap().selection,
+            DropSelection::default()
+        );
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("drop-shelf").is_some());
+    view.update(cx, |sheet, cx| {
+        sheet.update_drop_event(DropEvent::Dropped, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sheet-tabs").is_some());
 }
 
 #[gpui::test]
