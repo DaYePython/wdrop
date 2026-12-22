@@ -2,6 +2,7 @@
 
 mod agent;
 mod clipboard;
+mod dialogs;
 mod drop;
 mod icons;
 mod instance;
@@ -28,6 +29,9 @@ pub fn agent_authorizer()
 -> std::sync::Arc<dyn wdrop_agent_ipc::PeerAuthorizer<wdrop_agent::PeerIdentity>> {
     std::sync::Arc::new(WindowsAgentAuthorizer::default())
 }
+pub use dialogs::{
+    choose_apps, confirm_dialog, confirm_file_copy, edit_dialog, edit_text, prompt_text,
+};
 pub use drop::{
     DropRegistration, DropUpdateHandler, DropUpdateSlot, ImportHandler, ImportHandlerSlot,
 };
@@ -59,7 +63,7 @@ pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
         permission_guide: Unsupported,
         updates: Unsupported,
         agent_access: Native,
-        native_dialogs: Unsupported,
+        native_dialogs: Native,
         text_recognition: Native,
     }
 };

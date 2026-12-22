@@ -32,54 +32,157 @@ impl GuidedPermission {
 
 pub struct SheetDialog;
 
+#[cfg(windows)]
+async fn on_dialog_thread<T: Send + 'static>(
+    show: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = sender.try_send(show());
+    });
+    receiver.recv().await.ok()
+}
+
 impl SheetDialog {
-    pub async fn confirm(_title: &str, _message: &str, _confirm: &str, _cancel: &str) -> bool {
-        false
+    pub async fn confirm(title: &str, message: &str, confirm: &str, cancel: &str) -> bool {
+        #[cfg(windows)]
+        {
+            let (title, message, confirm, cancel) = (
+                title.to_owned(),
+                message.to_owned(),
+                confirm.to_owned(),
+                cancel.to_owned(),
+            );
+            return on_dialog_thread(move || {
+                crate::backend::confirm_dialog(&title, &message, &confirm, &cancel)
+            })
+            .await
+            .unwrap_or(false);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (title, message, confirm, cancel);
+            false
+        }
     }
 
     pub async fn edit(
-        _title: &str,
-        _confirm: &str,
-        _cancel: &str,
-        _placeholder: &str,
-        _name: &str,
-        _text: Option<&str>,
-        _warning: Option<&str>,
+        title: &str,
+        confirm: &str,
+        cancel: &str,
+        placeholder: &str,
+        name: &str,
+        text: Option<&str>,
+        warning: Option<&str>,
     ) -> Option<(String, Option<String>)> {
-        None
+        #[cfg(windows)]
+        {
+            let (title, confirm, cancel, placeholder, name, warning) = (
+                title.to_owned(),
+                confirm.to_owned(),
+                cancel.to_owned(),
+                placeholder.to_owned(),
+                name.to_owned(),
+                warning.map(str::to_owned),
+            );
+            let text = text.map(str::to_owned);
+            return on_dialog_thread(move || {
+                crate::backend::edit_dialog(
+                    &title,
+                    &confirm,
+                    &cancel,
+                    &placeholder,
+                    &name,
+                    text.as_deref(),
+                    warning.as_deref(),
+                )
+            })
+            .await
+            .flatten();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (title, confirm, cancel, placeholder, name, text, warning);
+            None
+        }
     }
 }
 
 impl Platform {
     pub async fn confirm_file_copy(
-        _title: String,
-        _message: String,
-        _copy: String,
-        _keep: String,
-        _cancel: String,
+        title: String,
+        message: String,
+        copy: String,
+        keep: String,
+        cancel: String,
     ) -> Option<bool> {
-        None
+        #[cfg(windows)]
+        {
+            return on_dialog_thread(move || {
+                crate::backend::confirm_file_copy(&title, &message, &copy, &keep, &cancel)
+            })
+            .await
+            .flatten();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (title, message, copy, keep, cancel);
+            None
+        }
     }
 
-    pub async fn edit_text(_title: String, _initial: String, _chinese: bool) -> Option<String> {
-        None
+    pub async fn edit_text(title: String, initial: String, chinese: bool) -> Option<String> {
+        #[cfg(windows)]
+        {
+            return on_dialog_thread(move || crate::backend::edit_text(&title, &initial, chinese))
+                .await
+                .flatten();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (title, initial, chinese);
+            None
+        }
     }
 
     pub async fn prompt_text(
-        _title: &str,
-        _initial: &str,
-        _secure: bool,
-        _chinese: bool,
+        title: &str,
+        initial: &str,
+        secure: bool,
+        chinese: bool,
     ) -> Option<String> {
-        None
+        #[cfg(windows)]
+        {
+            let (title, initial) = (title.to_owned(), initial.to_owned());
+            return on_dialog_thread(move || {
+                crate::backend::prompt_text(&title, &initial, secure, chinese)
+            })
+            .await
+            .flatten();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (title, initial, secure, chinese);
+            None
+        }
     }
 
-    pub async fn choose_apps(_chinese: bool) -> Vec<String> {
-        Vec::new()
+    pub async fn choose_apps(chinese: bool) -> Vec<String> {
+        #[cfg(windows)]
+        {
+            return on_dialog_thread(move || crate::backend::choose_apps(chinese))
+                .await
+                .unwrap_or_default();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = chinese;
+            Vec::new()
+        }
     }
 
     pub fn accessibility_is_trusted() -> bool {
-        false
+        cfg!(windows)
     }
 
     pub async fn permission_guide(
