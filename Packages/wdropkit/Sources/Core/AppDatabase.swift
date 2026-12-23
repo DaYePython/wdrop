@@ -186,6 +186,30 @@ public struct AppDatabase: Sendable {
         migrator.registerMigration("v19") { db in
             try optimizePerformanceSchema(db)
         }
+        // SE-07：修正 OCR 在中文字符之间插入空格的问题；更新条目时由现有 FTS 触发器同步索引。
+        migrator.registerMigration("v20") { db in
+            var lastRowID: Int64 = 0
+            while true {
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                        SELECT rowID, recognizedText FROM item
+                        WHERE rowID > ? AND recognizedText IS NOT NULL
+                        ORDER BY rowID LIMIT 1_000
+                        """,
+                    arguments: [lastRowID])
+                guard !rows.isEmpty else { break }
+                for row in rows {
+                    let rowID: Int64 = row["rowID"]
+                    let text: String = row["recognizedText"]
+                    lastRowID = rowID
+                    let normalized = normalizeRecognizedText(text)
+                    guard normalized != text else { continue }
+                    try db.execute(
+                        sql: "UPDATE item SET recognizedText = ? WHERE rowID = ?", arguments: [normalized, rowID])
+                }
+            }
+        }
         return migrator
     }
 

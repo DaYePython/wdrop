@@ -335,7 +335,34 @@ struct AppDatabaseTests {
         #expect(!saved.isSensitive)
     }
 
-    /// v19：从带数据的 v18 数据库升级时正确回填 `itemRepSize`、保持触发器一致性，且元数据更新不触发无效 FTS 重建。
+    /// v20：已有 OCR 文字中的中文间隔被清理，并同步更新全文索引。
+    @Test func v20MigrationCompactsChineseOCRWhitespace() throws {
+        let queue = try DatabaseQueue()
+        try AppDatabase.migrator.migrate(queue, upTo: "v19")
+        let id = UUID()
+        try queue.write { db in
+            try db.execute(
+                sql: """
+                    INSERT INTO item (
+                        id, zone, storage, kind, title, searchText, isSensitive, isPreviewOnly,
+                        createdAt, lastUsedAt, useCount, syncVersion, recognizedText, recognizedAt
+                    ) VALUES (?, 'clipboard', 'copy', 'image', '收入图', '', 0, 0,
+                        '2026-10-28 00:00:00', '2026-10-28 00:00:00', 0, 0, ?, '2026-10-28 00:00:00')
+                    """,
+                arguments: [id, "年 人 百 万 的 高 收 人 家 庭"])
+        }
+
+        let database = try AppDatabase(queue)
+        let item = try #require(try database.item(id: id))
+        #expect(item.recognizedText == "年人百万的高收入家庭")
+        let indexed = try database.writer.read {
+            try Int.fetchOne(
+                $0, sql: "SELECT COUNT(*) FROM item_fts WHERE item_fts MATCH ?", arguments: ["\"年人百万\""])
+        }
+        #expect(indexed == 1)
+    }
+
+    /// v19：从带数据的 v18 数据库升级时正确回填 itemRepSize、保持触发器一致性，且元数据更新不触发无效 FTS 重建。
     @Test func v19MigrationBackfillsItemRepSizeAndPreservesFTSIntegrity() throws {
         let queue = try DatabaseQueue()
         try AppDatabase.migrator.migrate(queue, upTo: "v18")

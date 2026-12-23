@@ -68,6 +68,14 @@ struct RecognitionRecordsTests {
         #expect(try database.itemsNeedingRecognition(limit: 10).isEmpty)
     }
 
+    @Test func recognitionCompactsCJKSpacesAndKeepsEnglishSpacingAndLineBreaks() throws {
+        let image = try insert("收入图")
+
+        try database.saveRecognition("年 人 百 万 of high income\n家庭 收 入", for: image.id)
+
+        #expect(try saved(image).recognizedText == "年人百万 of high income\n家庭收入")
+    }
+
     /// 没有文字时只记下识别过；已经识别过、已删除的条目不再写入。
     @Test func savesOnlyOnce() throws {
         let blank = try insert("空白图片")

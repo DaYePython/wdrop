@@ -36,6 +36,15 @@ struct ItemSearchTests {
         #expect(try titles("套餐限额") == ["截图"])
     }
 
+    @Test func imageRecognitionIgnoresSpacesBetweenChineseCharacters() throws {
+        let image = try database.insert(Item(zone: .clipboard, kind: .image, title: "收入图"))
+        try database.saveRecognition("年 人 百 万 的 高 收 人 家 庭", for: image.id)
+
+        #expect(try database.item(id: image.id)?.recognizedText == "年人百万的高收入家庭")
+        #expect(try titles("百万") == ["收入图"])
+        #expect(try titles("高收入") == ["收入图"])
+    }
+
     @Test func blankQueryIsNotASearch() {
         #expect(ItemSearch("  ", in: .zone(.clipboard), limit: 50) == nil)
     }
@@ -59,6 +68,16 @@ struct ItemSearchTests {
         #expect(try titles("boarding") == ["截屏"])
         #expect(try titles("座位") == ["截屏"])
         #expect(try titles("32") == ["截屏"])
+    }
+
+    /// 本地引用图片保存的 OCR 文字参与和副本图片相同的搜索。
+    @Test func findsReferencedImagesByRecognizedText() throws {
+        let image = try database.insert(
+            Item(zone: .library, storage: .reference, kind: .image, title: "本地引用图"))
+        try database.saveRecognition("年 人 百 万", for: image.id)
+
+        #expect(try titles("百万", in: .zone(.library)) == ["本地引用图"])
+        #expect(try titles("年人百万", in: .zone(.library)) == ["本地引用图"])
     }
 
     /// SE-02、ST-05：堆中文件的正文摘录命中整个堆，子条目不单独出现；长词和短词都一样。

@@ -4,6 +4,41 @@ import GRDB
 /// 图片文字识别的后台补写（SE-07）。识别出的文字只用于搜索：单独保存在 `recognizedText`，
 /// 不写进 `searchText`，不算正文摘录（`Item.excerpt`），所以不会发送给分类服务。全文索引由触发器同步更新。
 extension AppDatabase {
+    /// OCR 常把中文字符之间的间隔误识别为空格。搜索索引中去掉这类间隔，保留英文词之间的空格。
+    static func normalizeRecognizedText(_ text: String) -> String {
+        var result = ""
+        var previous: Character?
+        var pendingSpace: Character?
+        for character in text {
+            if character.isWhitespace {
+                if character.isNewline || pendingSpace == nil {
+                    pendingSpace = character.isNewline ? "\n" : " "
+                }
+                continue
+            }
+            let betweenCJK = pendingSpace == " " && previous.map(Self.isCJK) == true && Self.isCJK(character)
+            if let separator = pendingSpace, !result.isEmpty, !betweenCJK {
+                result.append(separator)
+            }
+            pendingSpace = nil
+            result.append(character)
+            previous = character
+        }
+        return result
+    }
+
+    private static func isCJK(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FA1F,
+                0x30000...0x323AF:
+                true
+            default:
+                false
+            }
+        }
+    }
+
     /// 等待识别的条目：没有删除的图片，包括剪贴板中的图片和暂存、库中的图片文件。堆本身没有内容，不算。
     private static let needsRecognition = SQL(
         sql: "recognizedAt IS NULL AND deletedAt IS NULL AND isStack = 0 AND kind = 'image'")
@@ -49,7 +84,7 @@ extension AppDatabase {
                 else { return }
             }
             // SE-07：升级后的补识别可能碰到暂时读不了的图片，不清掉之前仍能用于搜索的文字。
-            let updatedText = text ?? item.recognizedText
+            let updatedText = text.map(Self.normalizeRecognizedText) ?? item.recognizedText
             try Item.filter(Item.Columns.id == id).updateAll(
                 db, Item.Columns.recognizedText.set(to: updatedText),
                 Item.Columns.recognizedAt.set(to: date))

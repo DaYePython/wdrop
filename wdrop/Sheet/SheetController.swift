@@ -30,6 +30,8 @@ final class SheetController: NSObject, NSWindowDelegate {
     private static let pasteDelay: Duration = .milliseconds(40)
     /// 确认卡片移除后等待多久再发送 ⌘V：让密码框所在的窗口重新成为 key window。用户刚确认完，不用抢时间。
     private static let confirmedPasteDelay: Duration = .milliseconds(100)
+    /// 直接输入后，紧接着的回车留给搜索框，避免把当前选择粘贴出去。
+    private static let searchReturnGracePeriod: TimeInterval = 0.2
 
     let model = SheetModel()
     let cards: SheetCards
@@ -60,6 +62,7 @@ final class SheetController: NSObject, NSWindowDelegate {
     var didDropSinceShown = false
     private var pasteGeneration = 0
     private var pasteTask: Task<Void, Never>?
+    private var lastSearchInputTimestamp: TimeInterval?
     /// 按下鼠标的卡片和位置，移动超过阈值后开始拖出（PRD-01 §6.4）。
     var pendingDrag: (Item, CGPoint)?
     /// SH-28：单击（不按修饰键）的卡片，紧接着再按一次时粘贴它。
@@ -180,6 +183,7 @@ final class SheetController: NSObject, NSWindowDelegate {
     /// `content` 是晃动时正在拖的内容，有内容时直接以投放态升起（SH-03）。
     private func show(opening tab: SheetModel.Tab, dropping content: DropModel.Content? = nil) {
         cancelPendingPaste()
+        lastSearchInputTimestamp = nil
         isShownForDrop = false
         guard !isShown else { return }
         didDropSinceShown = false
@@ -270,6 +274,7 @@ final class SheetController: NSObject, NSWindowDelegate {
     func hide(completion: (() -> Void)? = nil) {
         guard isShown else { return }
         let start = ContinuousClock.now
+        lastSearchInputTimestamp = nil
         isShownForDrop = false
         isTuckedForDrag = false
         presentationGeneration += 1
@@ -452,6 +457,11 @@ final class SheetController: NSObject, NSWindowDelegate {
         // 方向键的事件自带 .function 和 .numericPad，所以只比较 ⌘⇧⌥⌃ 四个修饰键
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = event.charactersIgnoringModifiers?.lowercased()
+        if Self.isTextInput(event) {
+            lastSearchInputTimestamp = event.timestamp
+        } else if event.keyCode != 36, event.keyCode != 76 {
+            lastSearchInputTimestamp = nil
+        }
         // D-24：非激活面板也要把编辑快捷键送到当前文本框。⌘C 没有文字选区时仍复制卡片。
         if let editor, key != "c" || editor.selectedRange().length > 0,
             TextEditingKeys.perform(event, in: panel)
@@ -487,6 +497,11 @@ final class SheetController: NSObject, NSWindowDelegate {
             return true
 
         case (36, []), (76, []), (36, .shift), (76, .shift):  // ↩ / ⇧↩（CB-21、CB-22、CB-25）
+            let elapsed = lastSearchInputTimestamp.map { event.timestamp - $0 }
+            lastSearchInputTimestamp = nil
+            if let elapsed, elapsed >= 0, elapsed < Self.searchReturnGracePeriod {
+                return false
+            }
             let selection = cards.selectedItems
             if !selection.isEmpty {
                 perform(.paste(selection, plainText: modifiers == .shift))

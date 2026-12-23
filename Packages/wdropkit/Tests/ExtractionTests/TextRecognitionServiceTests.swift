@@ -147,6 +147,20 @@ final class TextRecognitionServiceTests {
         #expect(recognizer.sources.isEmpty)
     }
 
+    /// PRD-02 §12：本地可读的引用图片应读取原文件并保存 OCR 文字。
+    @Test func readableReferenceImagesAreRecognized() async throws {
+        let reference = try library.addFiles([try file("引用.png")], to: .library, as: .reference)
+        let recognizer = Recognizer()
+
+        await service(recognizer).processBacklog()
+
+        #expect(try saved(reference).storage == .reference)
+        #expect(try saved(reference).recognizedText == "文件中的文字引用.png")
+        #expect(try saved(reference).recognizedAt != nil)
+        #expect(recognizer.sources.count == 1)
+        #expect(try library.database.itemsNeedingRecognition(limit: 10).isEmpty)
+    }
+
     /// 识别到一半 App 退出或任务被取消：不能记成「没有文字」，下次继续识别。
     @Test(.timeLimit(.minutes(1)))
     func cancellationLeavesTheImageQueued() async throws {

@@ -6,7 +6,7 @@ use wdrop_persistence::{DatabaseReader, PersistenceError, QueryScope};
 
 pub(super) fn reader(path: &Path) -> Result<DatabaseReader, PersistenceError> {
     let reader = DatabaseReader::open(path)?;
-    reader.ensure_supported_schema(19)?;
+    reader.ensure_supported_schema(20)?;
     Ok(reader)
 }
 

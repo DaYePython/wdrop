@@ -135,7 +135,7 @@ public struct ItemSearch: Sendable, Equatable {
         let offset = agentConstraints?.offset ?? 0
         if fullTextPattern != nil && sort == nil {
             let scoreExpr = """
-                bm25(item_fts, 5.0, 1.0, 1.0)
+                bm25(item_fts, 5.0, 1.0, 1.0, 2.0)
                     / (1.0 + (julianday('now') - julianday(item.createdAt)) / 30.0)
                 """
             if agentConstraints != nil {
@@ -182,7 +182,7 @@ public struct ItemSearch: Sendable, Equatable {
                 // bm25 越小越相关（负数）；除以随时间增大的系数，30 天前的条目权重减半（SE-04）
                 let tieBreak = agentConstraints == nil ? "" : ", item.createdAt DESC, item.rowID DESC"
                 return """
-                    bm25(item_fts, 5.0, 1.0, 1.0)
+                    bm25(item_fts, 5.0, 1.0, 1.0, 2.0)
                         / (1.0 + (julianday('now') - julianday(item.createdAt)) / 30.0)\(tieBreak)
                     """
             }

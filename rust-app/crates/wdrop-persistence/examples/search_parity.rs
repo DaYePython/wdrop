@@ -32,7 +32,7 @@ struct Case {
 fn main() -> Result<(), Box<dyn Error>> {
     let path = PathBuf::from(std::env::args_os().nth(1).ok_or("missing fixture path")?);
     let reader = DatabaseReader::open(&path)?;
-    reader.ensure_supported_schema(19)?;
+    reader.ensure_supported_schema(20)?;
     let mut checked = 0;
     for line in io::stdin().lines() {
         let case: Case = serde_json::from_str(&line?)?;

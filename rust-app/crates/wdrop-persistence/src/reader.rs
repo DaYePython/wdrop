@@ -178,7 +178,11 @@ impl QuerySchema {
     pub(super) fn fts_weights(&self) -> String {
         self.fts_columns
             .iter()
-            .map(|column| if column == "title" { "5.0" } else { "1.0" })
+            .map(|column| match column.as_str() {
+                "title" => "5.0",
+                "recognizedText" => "2.0",
+                _ => "1.0",
+            })
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -532,7 +536,7 @@ mod tests {
         let inspection = reader.inspect().unwrap();
         assert_eq!(inspection.applied_migrations, ["v19"]);
         assert!(inspection.tables.contains("item"));
-        reader.ensure_supported_schema(19).unwrap();
+        reader.ensure_supported_schema(20).unwrap();
         assert!(matches!(
             reader.ensure_supported_schema(18),
             Err(PersistenceError::NewerDatabase {
@@ -559,7 +563,7 @@ mod tests {
         for version in [11, 18] {
             let (_directory, path) = legacy_fixture(version);
             let reader = DatabaseReader::open(&path).unwrap();
-            reader.ensure_supported_schema(19).unwrap();
+            reader.ensure_supported_schema(20).unwrap();
             assert_eq!(
                 reader.query_schema.has_item_column("recognizedText"),
                 version >= 12
@@ -569,7 +573,7 @@ mod tests {
                 if version == 11 {
                     "5.0, 1.0, 1.0"
                 } else {
-                    "5.0, 1.0, 1.0, 1.0"
+                    "5.0, 1.0, 1.0, 2.0"
                 }
             );
 

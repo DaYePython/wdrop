@@ -104,7 +104,7 @@ impl DatabaseWriter {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(|value| {
-                value
+                normalize_recognized_text(value)
                     .graphemes(true)
                     .take(DEFAULT_EXCERPT_LIMIT)
                     .collect::<String>()
@@ -125,6 +125,77 @@ impl DatabaseWriter {
         transaction.commit()?;
         Ok(updated.is_some())
     }
+}
+
+fn normalize_recognized_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut previous = None;
+    let mut pending_space = None;
+    for character in text.chars() {
+        if character.is_whitespace() {
+            if matches!(
+                character,
+                '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+            ) {
+                pending_space = Some('\n');
+            } else if pending_space.is_none() {
+                pending_space = Some(' ');
+            }
+            continue;
+        }
+        let between_cjk =
+            pending_space == Some(' ') && previous.is_some_and(is_cjk) && is_cjk(character);
+        if let Some(separator) = pending_space.take()
+            && !output.is_empty()
+            && !between_cjk
+        {
+            output.push(separator);
+        }
+        output.push(character);
+        previous = Some(character);
+    }
+    output
+}
+
+pub(crate) fn normalize_legacy_ocr(db: &rusqlite::Connection) -> Result<(), PersistenceError> {
+    let mut last_row_id = 0_i64;
+    loop {
+        let rows = {
+            let mut query = db.prepare(
+                "SELECT rowID, recognizedText FROM item
+                 WHERE rowID > ? AND recognizedText IS NOT NULL ORDER BY rowID LIMIT 1_000",
+            )?;
+            query
+                .query_map([last_row_id], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for (row_id, text) in rows {
+            last_row_id = row_id;
+            let normalized = normalize_recognized_text(&text);
+            if normalized != text {
+                db.execute(
+                    "UPDATE item SET recognizedText=? WHERE rowID=?",
+                    params![normalized, row_id],
+                )?;
+            }
+        }
+    }
+}
+
+fn is_cjk(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2FA1F
+            | 0x30000..=0x323AF
+    )
 }
 
 #[cfg(test)]
@@ -234,5 +305,38 @@ mod tests {
             )
             .unwrap();
         assert_eq!(value, "prior");
+    }
+
+    #[test]
+    fn recognized_cjk_text_ignores_ocr_spaces_and_keeps_line_breaks() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+        let row = insert_image(&writer);
+        let snapshot = writer.images_needing_recognition(1).unwrap().remove(0);
+
+        assert!(
+            writer
+                .save_recognition(&snapshot, Some("年 人 百 万 of high income\n家庭 收 入"))
+                .unwrap()
+        );
+        let recognized: String = writer
+            .connection
+            .query_row(
+                "SELECT recognizedText FROM item WHERE rowID=?",
+                [row],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let matches: i64 = writer
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM item_fts WHERE item_fts MATCH ?",
+                ["\"年人百万\""],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        assert_eq!(recognized, "年人百万 of high income\n家庭收入");
+        assert_eq!(matches, 1);
     }
 }

@@ -227,7 +227,7 @@ fn killed_migration_retries_from_v18_with_a_readable_backup() {
     for _ in 0..2 {
         DatabaseWriter::open(&path).unwrap();
         let after = DatabaseReader::open(&path).unwrap();
-        assert_eq!(after.inspect().unwrap().applied_migrations.len(), 19);
+        assert_eq!(after.inspect().unwrap().applied_migrations.len(), 20);
         assert_eq!(after.representations(1).unwrap()[0].data, b"Saved");
     }
     assert!(!backups.join("wdrop-stale.sqlite.partial").exists());

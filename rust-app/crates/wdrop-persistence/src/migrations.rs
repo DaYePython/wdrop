@@ -10,7 +10,7 @@ use std::{
 };
 use wdrop_domain::sha256_hex;
 
-const LATEST: u32 = 19;
+const LATEST: u32 = 20;
 
 fn current_version(db: &Connection) -> Result<u32, PersistenceError> {
     if !db.table_exists(None, "grdb_migrations")? {
@@ -90,6 +90,9 @@ fn apply(db: &Connection, current: u32, target: u32) -> Result<(), PersistenceEr
         }
         if version == 18 {
             migrate_agent_sources(db)?;
+        }
+        if version == 20 {
+            crate::recognition::normalize_legacy_ocr(db)?;
         }
         db.execute(
             "INSERT INTO grdb_migrations(identifier) VALUES (?)",
@@ -247,7 +250,7 @@ mod tests {
         let path = dir.path().join("wdrop.sqlite");
         let db = legacy(&path);
         let writer = DatabaseWriter::open(&path).unwrap();
-        assert_eq!(current_version(&db).unwrap(), 19);
+        assert_eq!(current_version(&db).unwrap(), 20);
         assert_eq!(
             db.query_row(
                 "SELECT totalBytes FROM itemRepSize WHERE itemRowID=1",
@@ -283,6 +286,36 @@ mod tests {
     }
 
     #[test]
+    fn v20_normalizes_legacy_ocr_and_refreshes_the_full_text_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wdrop.sqlite");
+        let db = legacy(&path);
+        db.execute(
+            "UPDATE item SET kind='image', recognizedText=? WHERE rowID=1",
+            ["年 人 百 万"],
+        )
+        .unwrap();
+
+        let writer = DatabaseWriter::open(&path).unwrap();
+        assert_eq!(current_version(&db).unwrap(), 20);
+        let text: String = db
+            .query_row("SELECT recognizedText FROM item WHERE rowID=1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let matches: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM item_fts WHERE item_fts MATCH ?",
+                ["\"年人百万\""],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(text, "年人百万");
+        assert_eq!(matches, 1);
+        drop(writer);
+    }
+
+    #[test]
     fn late_migration_failure_rolls_back_schema_and_rows_and_can_retry() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wdrop.sqlite");
@@ -305,7 +338,7 @@ mod tests {
             1
         );
         drop(DatabaseWriter::open(&path).unwrap());
-        assert_eq!(current_version(&db).unwrap(), 19);
+        assert_eq!(current_version(&db).unwrap(), 20);
         assert_eq!(
             reader.representations(1).unwrap(),
             [Representation::plain_text("Before")]
@@ -314,7 +347,7 @@ mod tests {
 
     #[test]
     fn writer_rejects_future_or_incomplete_histories_before_changing_anything() {
-        for version in ["v20", "v17a", "v0"] {
+        for version in ["v21", "v17a", "v0"] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("wdrop.sqlite");
             let db = legacy(&path);
@@ -323,7 +356,7 @@ mod tests {
             let reader = DatabaseReader::open(&path).unwrap();
             let before = reader.data_version().unwrap();
             match (version, DatabaseWriter::open(&path)) {
-                ("v20", Err(PersistenceError::NewerDatabase { found: 20, .. })) => {}
+                ("v21", Err(PersistenceError::NewerDatabase { found: 21, .. })) => {}
                 ("v17a" | "v0", Err(PersistenceError::UnrecognizedSchema)) => {}
                 _ => panic!("unexpected result for {version}"),
             }

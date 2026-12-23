@@ -252,8 +252,18 @@ enum PasteInteractionTests {
         await waitUntilHidden(panel)
         expect(!sheet.isShown, "搜索框收起后再按 Esc 必须收起 Sheet")
 
-        // 正常路径必须仍然发送一次，并使用操作开始时的目标进程。
-        panel = await prepare(sheet)
+        // 直接输入后立即回车只交给搜索框，不能粘贴当前选择。
+        panel = await prepare(sheet, waitAfterTyping: 0)
+        pressReturn(panel)
+        await sleep(120)
+        expect(
+            FakeAutoPaste.sentTargets.isEmpty && sheet.isShown,
+            "直接输入后立即回车不能粘贴当前选择")
+        sheet.hide()
+        await waitUntilHidden(panel)
+
+        // 停顿超过输入窗口后，第一次回车必须正常粘贴。
+        panel = await prepare(sheet, waitAfterTyping: 250)
         let target = FakeAutoPaste.otherApp
         pressReturn(panel)
         // D-68：按下回车就交出键盘焦点，面板留在屏幕上继续滑出；滑完之前就发送 ⌘V
@@ -1065,7 +1075,9 @@ enum PasteInteractionTests {
         .init(systemImage: "lock", title: "Test", message: "Test", confirmTitle: "Paste")
     }
 
-    private static func prepare(_ sheet: SheetController, secure: Bool = false) async -> NSWindow {
+    private static func prepare(
+        _ sheet: SheetController, secure: Bool = false, waitAfterTyping: Int = 250
+    ) async -> NSWindow {
         FakeAutoPaste.reset()
         FakeAutoPaste.isSecureInputEnabled = secure
         // 每项粘贴用例从空搜索开始；SH-11 的同标签保留行为在 verifyFilters 单独验证。
@@ -1082,7 +1094,7 @@ enum PasteInteractionTests {
         sendKey(panel, code: 13, characters: "w")
         sendKey(panel, code: 0, characters: "a")
         // 等搜索结果更新到卡片区
-        await sleep(250)
+        await sleep(waitAfterTyping)
         guard let editor = panel.firstResponder as? NSTextView, editor.string == "wa" else {
             fail("直接打字必须展开搜索框并按顺序输入")
         }

@@ -195,3 +195,6 @@ CREATE INDEX representation_on_itemRowID_type
     ON representation(itemRowID, type, itemIndex, position);
 CREATE INDEX collectionItem_on_itemRowID_addedAt
     ON collectionItem(itemRowID, addedAt DESC, collectionRowID DESC);
+
+-- v20
+SELECT 1;

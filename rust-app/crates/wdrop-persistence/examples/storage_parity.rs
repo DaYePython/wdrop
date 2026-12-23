@@ -51,10 +51,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             StorageMode::Copy,
             Some(collection),
         )?;
-        println!("Rust wrote v19, rich text, file references, a collection and two blobs");
+        println!("Rust wrote v20, rich text, file references, a collection and two blobs");
     } else if mode == "verify" {
         let reader = DatabaseReader::open(&path)?;
-        reader.ensure_supported_schema(19)?;
+        reader.ensure_supported_schema(20)?;
         let rows = reader.recent_items("clipboard", 10)?;
         assert_eq!(rows.len(), 3);
         let swift = rows
