@@ -320,7 +320,10 @@ impl SheetWindow {
         if shown {
             window.focus(&focus_handle);
         }
-        let search_input = cx.new(|cx| TextInput::new(cx, localized("Search", chinese, false)));
+        let search_input = cx.new(|cx| {
+            TextInput::new(cx, localized("Search", chinese, false))
+                .with_ime_focus_parent(focus_handle.clone())
+        });
         let search_focus = search_input.read(cx).focus_handle().clone();
         cx.on_focus(&search_focus, window, |_, _, cx| cx.notify())
             .detach();
@@ -606,6 +609,13 @@ impl SheetWindow {
                 "left" | "right" if !focused => {
                     self.step(if key == "left" { -1 } else { 1 }, mods.shift, cx)
                 }
+                #[cfg(windows)]
+                "space" if !focused => {
+                    // 空格属于搜索文字，空搜索时也先聚焦搜索框。
+                    self.focus_search(window, cx);
+                    return;
+                }
+                #[cfg(not(windows))]
                 "space" if !mods.shift && (!focused || self.query.is_empty()) => {
                     self.toggle_preview(cx)
                 }

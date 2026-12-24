@@ -58,6 +58,7 @@ pub struct TextNavigation {
 
 pub struct TextInput {
     focus: FocusHandle,
+    ime_focus_parent: Option<FocusHandle>,
     content: SharedString,
     placeholder: SharedString,
     scroll_x: Pixels,
@@ -84,6 +85,7 @@ impl TextInput {
     ) -> Self {
         Self {
             focus: cx.focus_handle(),
+            ime_focus_parent: None,
             content: SharedString::default(),
             placeholder,
             scroll_x: px(0.),
@@ -101,6 +103,11 @@ impl TextInput {
 
     pub fn with_tab_stop(mut self) -> Self {
         self.focus = self.focus.tab_stop(true);
+        self
+    }
+
+    pub fn with_ime_focus_parent(mut self, parent: FocusHandle) -> Self {
+        self.ime_focus_parent = Some(parent);
         self
     }
 
@@ -692,10 +699,21 @@ impl EntityInputHandler for TextInput {
 
     fn selected_text_range(
         &mut self,
-        _: bool,
-        _: &mut Window,
-        _: &mut Context<Self>,
+        ignore_disabled_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        // Windows 输入法在 WM_IME_STARTCOMPOSITION 时以 false 查询插入点。
+        // 面板拥有焦点时先把焦点交给搜索框，候选词提交前就能接收预编辑文本。
+        if cfg!(windows)
+            && !ignore_disabled_input
+            && self
+                .ime_focus_parent
+                .as_ref()
+                .is_some_and(|parent| parent.is_focused(window))
+        {
+            self.begin_input(window, cx);
+        }
         Some(UTF16Selection {
             range: range_to_utf16(self.text(), &self.selected_range),
             reversed: self.selection_reversed,

@@ -342,6 +342,67 @@ fn direct_typing_editing_and_reopening_use_the_panel_input_handler(cx: &mut Test
     view.read_with(cx, |sheet, _| assert!(!sheet.shown));
 }
 
+#[cfg(windows)]
+#[gpui::test]
+fn ime_start_without_key_down_focuses_search_before_candidate_selection(cx: &mut TestAppContext) {
+    let dir = fixture();
+    let (view, cx) = open(&dir, cx);
+    let search = view.read_with(cx, |sheet, _| sheet.search_input.clone());
+    cx.update(|window, cx| {
+        search.update(cx, |input, cx| {
+            input.selected_text_range(true, window, cx).unwrap();
+            assert!(!input.focus_handle().is_focused(window));
+            input.selected_text_range(false, window, cx).unwrap();
+            assert!(input.focus_handle().is_focused(window));
+            assert!(input.text().is_empty());
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("search").unwrap().size.width, px(280.));
+    cx.update(|window, cx| {
+        search.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
+            assert_eq!(input.marked_text_range(window, cx), Some(0..2));
+        });
+    });
+    for key in ["space", "enter"] {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: false,
+        });
+    }
+    cx.update(|_, cx| {
+        let sheet = view.read(cx);
+        assert!(sheet.search_input.read(cx).is_composing());
+        assert!(sheet.quick_look.is_none() && sheet.export_task.is_none());
+        assert_eq!(sheet.query, "ni");
+    });
+    cx.update(|window, cx| {
+        search.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "你", window, cx);
+            assert!(!input.is_composing());
+        });
+    });
+    view.read_with(cx, |sheet, _| assert_eq!(sheet.query, "你"));
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn space_starts_search_and_is_preserved_in_an_empty_field(cx: &mut TestAppContext) {
+    let dir = fixture();
+    let (view, cx) = open(&dir, cx);
+    cx.simulate_keystrokes("space w space");
+    view.read_with(cx, |sheet, _| {
+        assert_eq!(sheet.query, " w ");
+        assert!(sheet.quick_look.is_none());
+    });
+    cx.simulate_keystrokes("escape cmd-f space");
+    view.read_with(cx, |sheet, _| {
+        assert_eq!(sheet.query, " ");
+        assert!(sheet.quick_look.is_none());
+    });
+}
+
 #[gpui::test]
 fn marked_text_and_emoji_are_committed_once(cx: &mut TestAppContext) {
     let dir = fixture();
