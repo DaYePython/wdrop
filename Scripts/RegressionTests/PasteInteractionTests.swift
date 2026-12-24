@@ -217,31 +217,25 @@ enum PasteInteractionTests {
         expect(abs(toastWindow.frame.minY - aboveDock) < 0.5, "Sheet 收起后提示在 Dock 上方")
         sheet.toast.dismiss()
 
-        // SH-12：空格打开快速查看后主动聚焦独立窗口，Esc 在预览窗口内关闭它。
+        // 空格直接进入搜索框，不能触发选中卡片的快速查看。
         panel = await prepare(sheet)
-        let previousApp = NSWorkspace.shared.frontmostApplication
         sendKey(panel, code: 53, characters: "\u{1B}")
-        await sleep(100)
-        sendKey(panel, code: 49, characters: " ")
-        await sleep(300)
-        expect(
-            sheet.quickLook.isShown && sheet.quickLook.window?.isKeyWindow == true && !sheet.isShown,
-            "空格必须打开并聚焦快速查看，底部栏随焦点转移收起")
-        sendKey(sheet.quickLook.window!, code: 53, characters: "\u{1B}")
-        await sleep(300)
-        expect(!sheet.quickLook.isShown && !sheet.isShown, "预览窗口获得的 Esc 关闭预览")
-        sheet.hide()
-        await waitUntilHidden(panel)
-        // SH-08、SH-12：由生产关闭路径交还焦点，不能在测试里手动切回原 App。
-        await waitUntil {
-            NSWorkspace.shared.frontmostApplication?.processIdentifier == previousApp?.processIdentifier
-                && !NSApp.isActive && NSApp.keyWindow == nil
+        await sleep(60)
+        expect(sheet.isShown && !(panel.firstResponder is NSTextView), "测试空格前先收起搜索框")
+        let spacePanel = panel
+        sendKey(spacePanel, code: 49, characters: " ")
+        await sleep(120)
+        guard let spaceEditor = spacePanel.firstResponder as? NSTextView else {
+            fail("空格应展开搜索框并输入文字")
         }
-        expect(
-            NSWorkspace.shared.frontmostApplication?.processIdentifier == previousApp?.processIdentifier
-                && previousApp?.processIdentifier != ProcessInfo.processInfo.processIdentifier
-                && NSApp.keyWindow == nil,
-            "关闭快速查看后自动恢复原 App，后续粘贴继续交给原窗口")
+        expect(spaceEditor.string == " ", "空搜索时空格必须作为搜索文字输入")
+        expect(!sheet.quickLook.isShown && FakeAutoPaste.sentTargets.isEmpty, "空格不能触发卡片动作")
+        sendKey(spacePanel, code: 13, characters: "w")
+        await sleep(120)
+        expect(spaceEditor.string == " w", "搜索框获得焦点后应保留空格并继续输入")
+        expect(!sheet.quickLook.isShown && FakeAutoPaste.sentTargets.isEmpty, "查询中的空格不能打开快速查看")
+        sheet.hide()
+        await waitUntilHidden(spacePanel)
 
         // D-24：第一次 Esc 只清空并收起搜索，再按一次才收起 Sheet。
         panel = await prepare(sheet)

@@ -519,17 +519,6 @@ final class SheetController: NSObject, NSWindowDelegate {
             }
             return true
 
-        case (49, []) where !(model.isSearchFocused && !model.query.isEmpty):
-            // 空格：打开或关闭快速查看；搜索框里已有搜索词时作为输入（PRD-01 §6.1）
-            if quickLook.isMiniaturized {
-                quickLook.restoreMiniaturizedWindow()
-            } else if quickLook.isShown {
-                quickLook.hide()
-            } else if let selected = cards.selectedItem {
-                perform(.quickLook(selected))
-            }
-            return true
-
         default:
             break
         }
