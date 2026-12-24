@@ -2,7 +2,7 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
-## Unreleased
+## 1.4.4 - 2026-12-24
 
 ### 简体中文
 
