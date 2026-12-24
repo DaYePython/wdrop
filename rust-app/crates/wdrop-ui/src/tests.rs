@@ -767,6 +767,24 @@ fn context_click(cx: &mut VisualTestContext, selector: &'static str) {
     assert!(cx.debug_bounds("popup").is_some());
 }
 
+fn choose_menu_entry(view: &Entity<SheetWindow>, cx: &mut VisualTestContext, title: &str) {
+    let steps = view.read_with(cx, |sheet, _| {
+        let popup = sheet.popup.as_ref().expect("card menu");
+        popup
+            .selectable_titles()
+            .position(|entry| entry == title)
+            .map(|index| index + 1)
+            .unwrap_or_else(|| {
+                let available = popup.selectable_titles().collect::<Vec<_>>();
+                panic!("Missing menu entry {title:?}; available: {available:?}")
+            })
+    });
+    let mut keys = vec!["down"; steps];
+    keys.push("enter");
+    cx.simulate_keystrokes(&keys.join(" "));
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn sensitive_card_reveals_on_selection_or_hover(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -782,8 +800,7 @@ fn sensitive_card_reveals_on_selection_or_hover(cx: &mut TestAppContext) {
     let outside = point(px(1.), px(1.));
     cx.simulate_mouse_move(center, None, Modifiers::none());
     context_click(cx, "card-0");
-    cx.simulate_keystrokes("up up enter");
-    cx.run_until_parked();
+    choose_menu_entry(&view, cx, "Mark as Sensitive");
     view.read_with(cx, |s, _| {
         assert!(s.shown && s.items()[0].is_sensitive);
         assert_eq!(s.selection.current(), Some(0));
@@ -810,8 +827,7 @@ fn sensitive_card_reveals_on_selection_or_hover(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("left");
     context_click(cx, "card-0");
-    cx.simulate_keystrokes("up up enter");
-    cx.run_until_parked();
+    choose_menu_entry(&view, cx, "Not Sensitive");
     view.read_with(cx, |s, _| assert!(s.shown && !s.items()[0].is_sensitive));
 }
 
@@ -924,10 +940,8 @@ fn storage_menu_converts_reference_without_changing_source(cx: &mut TestAppConte
     let (view, cx) = open(&dir, cx);
     view.update(cx, |s, _| s.writable = true);
     context_click(cx, "card-0");
-    cx.simulate_keystrokes("up up up right left up up up right");
-    cx.run_until_parked();
-    cx.simulate_keystrokes("down enter");
-    cx.run_until_parked();
+    choose_menu_entry(&view, cx, "Storage");
+    choose_menu_entry(&view, cx, "Convert to Copy");
     view.read_with(cx, |s, _| {
         assert_eq!(s.items()[0].storage, wdrop_domain::StorageMode::Copy)
     });
@@ -935,8 +949,8 @@ fn storage_menu_converts_reference_without_changing_source(cx: &mut TestAppConte
     std::fs::write(&file, b"new bytes").unwrap();
     view.update(cx, |s, _| s.fixture_path = Some(source.path().to_owned()));
     context_click(cx, "card-0");
-    cx.simulate_keystrokes("up up up right down enter");
-    cx.run_until_parked();
+    choose_menu_entry(&view, cx, "Storage");
+    choose_menu_entry(&view, cx, "Export To");
     assert_eq!(std::fs::read(&file).unwrap(), b"new bytes");
     assert_eq!(
         std::fs::read(source.path().join("fixture 2.txt")).unwrap(),
@@ -992,8 +1006,8 @@ fn storage_menu_move_requires_confirmation_and_undo_restores_bytes(cx: &mut Test
     view.update(cx, |s, _| s.writable = true);
     for answer in ["Cancel", "Move into Library"] {
         context_click(cx, "card-0");
-        cx.simulate_keystrokes("up up up right down down enter");
-        cx.run_until_parked();
+        choose_menu_entry(&view, cx, "Storage");
+        choose_menu_entry(&view, cx, "Move into Library");
         assert!(file.is_file());
         cx.simulate_prompt_answer(answer);
         cx.run_until_parked();

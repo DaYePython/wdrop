@@ -457,7 +457,7 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[gpui::test]
-    fn sheet_space_opens_png_preview_and_escape_closes_it(cx: &mut TestAppContext) {
+    fn sheet_opens_png_preview_and_escape_closes_it(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let database = directory.path().join("wdrop.sqlite");
         let writer = DatabaseWriter::open(&database).unwrap();
@@ -502,13 +502,22 @@ mod tests {
             assert_eq!(sheet.selection.current(), Some(0));
         });
 
+        #[cfg(windows)]
+        {
+            let position = cx.debug_bounds("card-0").unwrap().center();
+            cx.simulate_mouse_down(position, gpui::MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(position, gpui::MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            cx.simulate_keystrokes("down down down enter");
+        }
+        #[cfg(not(windows))]
         cx.simulate_keystrokes("space");
         cx.run_until_parked();
         let preview = cx
             .windows()
             .into_iter()
             .find_map(|window| window.downcast::<Preview>())
-            .expect("Space opens the preview window");
+            .expect("Preview opens");
         assert!(
             preview
                 .read_with(cx, |preview, _| preview.data.media.thumbnail.is_some())

@@ -61,6 +61,16 @@ pub(super) struct Popup {
     scroll: ScrollHandle,
 }
 
+#[cfg(test)]
+impl Popup {
+    pub(super) fn selectable_titles(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.choice.is_some())
+            .map(|entry| entry.title.as_str())
+    }
+}
+
 struct Entry {
     title: String,
     count: Option<u64>,
