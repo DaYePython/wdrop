@@ -2,6 +2,36 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
+## Unreleased
+
+### 简体中文
+
+#### 新增
+
+- 查看图片时可以直接选择和复制图中的文字
+
+#### 改进
+
+- 拖动放大的图片时停在边缘，不再拖出窗口
+
+#### 修复
+
+- 点击图片后仍可用 ⌘+、⌘-、⌘0 缩放
+
+### English
+
+#### Added
+
+- Select and copy text directly from images in the preview window
+
+#### Changed
+
+- Dragging a zoomed image now stops at its edges
+
+#### Fixed
+
+- Zoom shortcuts keep working after you click an image
+
 ## 1.4.3 - 2026-12-14
 
 ### 简体中文

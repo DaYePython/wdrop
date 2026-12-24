@@ -63,7 +63,7 @@ Download the latest Apple-notarized `.dmg` from [**GitHub Releases**](https://gi
   - Multiple dropped files group into expandable stacks; supports **Reference**, **Copy**, and **Cut** modes with Trash/safety guarantees so files are never silently lost.
 - **Persistent Library & Collections**
   - Pin anything you want to keep into the Library and group items into color-coded Collections.
-  - Edit text, rich text, links, and colors directly; view items in an independent preview window with image zoom/pan, rich-text rendering, and syntax highlighting.
+  - Edit text, rich text, links, and colors directly; view items in an independent preview window with image zoom/pan, text selection in images, rich-text rendering, and syntax highlighting.
   - Deleted items move to **Recently Deleted** first.
 - **Clipboard History & Built-in Privacy**
   - Records text, rich text, links, images (with on-device OCR), code snippets, and color values with source app and timestamp.

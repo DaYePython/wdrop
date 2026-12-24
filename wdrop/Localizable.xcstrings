@@ -113,6 +113,22 @@
         }
       }
     },
+    "Select Text": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择文本"
+          }
+        }
+      }
+    },
     "Select All": {
       "localizations": {
         "en": {

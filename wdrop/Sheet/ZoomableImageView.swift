@@ -17,10 +17,13 @@ struct ZoomableImageView: NSViewRepresentable {
         if image.mayAnimate {
             view.scrollView.imageView.configure(
                 image: image.image, item: item, previews: previews, maximumPixelSize: maximumPixelSize)
+        } else {
+            view.scrollView.imageView.textSelection.recognize(image.image)
         }
     }
 
     static func dismantleNSView(_ view: ImagePreviewCanvas, coordinator: ()) {
+        view.scrollView.imageView.textSelection.reset()
         view.scrollView.imageView.resetPlayback()
         view.scrollView.onZoom = nil
     }
@@ -30,6 +33,7 @@ final class ImagePreviewCanvas: NSView {
     let scrollView = ImagePreviewScrollView()
     private let checkerboard = CheckerboardBackgroundView()
     private let zoomState = ImagePreviewControls.State()
+    private var textSelection: ImageTextSelection { scrollView.imageView.textSelection }
 
     init(image: NSImage) {
         super.init(frame: .zero)
@@ -45,7 +49,8 @@ final class ImagePreviewCanvas: NSView {
                 onZoomIn: { [weak self] in self?.scrollView.zoom(by: 1.25) },
                 onToggleActualSize: { [weak self] in self?.scrollView.toggleActualSize() },
                 onFit: { [weak self] in self?.scrollView.zoomToFit() },
-                onToggleCheckerboard: { [weak self] in self?.toggleCheckerboard() }))
+                onToggleCheckerboard: { [weak self] in self?.toggleCheckerboard() },
+                onToggleTextSelection: { [weak self] in self?.toggleTextSelection() }))
         controls.sizingOptions = [.intrinsicContentSize]
         controls.clipsToBounds = false
         for view in [checkerboard, scrollView, controls] {
@@ -72,6 +77,7 @@ final class ImagePreviewCanvas: NSView {
                 zoomState.magnification = zoom
             }
         }
+        textSelection.onAvailabilityChange = { [weak zoomState] in zoomState?.hasSelectableText = $0 }
         setImage(image)
     }
 
@@ -80,11 +86,18 @@ final class ImagePreviewCanvas: NSView {
         checkerboard.isHidden = !zoomState.showsCheckerboard
     }
 
+    /// D-111：整屏都是文字的图片没有空白处可拖，关掉文字选择后恢复拖动平移。
+    func toggleTextSelection() {
+        textSelection.isEnabled.toggle()
+        zoomState.selectsText = textSelection.isEnabled
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func setImage(_ image: NSImage) {
         guard scrollView.imageView.poster !== image else { return }
+        textSelection.reset()
         scrollView.imageView.resetPlayback()
         // SH-12：直接重用已解码的位图，不为每种放大比例额外缓存一张图。
         image.cacheMode = .never
@@ -94,12 +107,15 @@ final class ImagePreviewCanvas: NSView {
     }
 }
 
-/// SH-12、U-05：原生控件与顶部共用玻璃背景；只观察缩放比例与棋盘格开关，不重复持有图片。
+/// SH-12、U-05：原生控件与顶部共用玻璃背景；只观察缩放比例和各个开关，不重复持有图片。
 private struct ImagePreviewControls: View {
     @Observable
     final class State {
         var magnification: CGFloat = 1
         var showsCheckerboard = false
+        /// D-111：识别到文字后才显示「选择文本」按钮。
+        var hasSelectableText = false
+        var selectsText = true
     }
 
     let state: State
@@ -108,6 +124,7 @@ private struct ImagePreviewControls: View {
     let onToggleActualSize: () -> Void
     let onFit: () -> Void
     let onToggleCheckerboard: () -> Void
+    let onToggleTextSelection: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -158,6 +175,19 @@ private struct ImagePreviewControls: View {
             .help(Text("Transparency Grid"))
             .accessibilityLabel(Text("Transparency Grid"))
             .accessibilityAddTraits(state.showsCheckerboard ? .isSelected : [])
+            if state.hasSelectableText {
+                Button(action: onToggleTextSelection) {
+                    Image(systemName: "text.viewfinder")
+                        .foregroundStyle(
+                            state.selectsText ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary)
+                        )
+                        .frame(width: 32, height: 32)
+                        .contentShape(.capsule)
+                }
+                .help(Text("Select Text"))
+                .accessibilityLabel(Text("Select Text"))
+                .accessibilityAddTraits(state.selectsText ? .isSelected : [])
+            }
         }
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(.primary)
@@ -211,6 +241,7 @@ final class ImagePreviewScrollView: NSScrollView {
     var onZoom: ((CGFloat) -> Void)?
     private(set) var fitsWindow = true
     private var previousSize = NSSize.zero
+    private var showsPanCursor = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -219,6 +250,7 @@ final class ImagePreviewScrollView: NSScrollView {
         // SH-12：画布已经延伸到标题区，不再由 AppKit 额外插入一段标题栏高度的滚动内边距。
         automaticallyAdjustsContentInsets = false
         borderType = .noBorder
+        focusRingType = .none
         hasHorizontalScroller = true
         hasVerticalScroller = true
         autohidesScrollers = true
@@ -236,6 +268,9 @@ final class ImagePreviewScrollView: NSScrollView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// NSScrollView 默认把焦点转给文档视图；图片视图不接收焦点，焦点会落到窗口上，⌘+、⌘-、⌘0 就失效了。
+    override func becomeFirstResponder() -> Bool { true }
 
     override func layout() {
         super.layout()
@@ -270,6 +305,29 @@ final class ImagePreviewScrollView: NSScrollView {
         } else {
             zoomToFit()
         }
+    }
+
+    /// 图片有没有超出窗口、可以拖动的部分。
+    var canPan: Bool {
+        let visible = contentView.bounds.size
+        return imageView.frame.width > visible.width + 0.5 || imageView.frame.height > visible.height + 0.5
+    }
+
+    /// SH-12：只在图片超出窗口的方向上平移，到边缘为止。`scroll(to:)` 自己不检查边界，要先按滚动范围限制。
+    func pan(by distance: NSSize) {
+        var bounds = contentView.bounds
+        bounds.origin.x -= distance.width / magnification
+        bounds.origin.y -= distance.height / magnification
+        contentView.scroll(to: contentView.constrainBoundsRect(bounds).origin)
+        reflectScrolledClipView(contentView)
+    }
+
+    /// 缩放和调整窗口大小后都会调用。能不能拖动变了，光标也跟着换。
+    override func reflectScrolledClipView(_ clipView: NSClipView) {
+        super.reflectScrolledClipView(clipView)
+        guard canPan != showsPanCursor else { return }
+        showsPanCursor = canPan
+        window?.invalidateCursorRects(for: imageView)
     }
 
     override func magnify(with event: NSEvent) {
@@ -330,12 +388,24 @@ private final class CenteredImageClipView: NSClipView {
 
 final class PannablePreviewImageView: AnimatedPreviewImageView {
     private var lastPoint: NSPoint?
+    private(set) lazy var textSelection = ImageTextSelection(imageView: self)
+
+    /// D-111：动图逐帧变化，不识别文字；播放前先标为可能是动图、实际只有一帧的图片照常识别。
+    override func didConfirmStillImage(_ poster: NSImage) { textSelection.recognize(poster) }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    /// 图片完整显示时没有可以拖动的部分，不显示手形。
+    var panCursor: NSCursor {
+        (enclosingScrollView as? ImagePreviewScrollView)?.canPan == true ? .openHand : .arrow
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: panCursor) }
 
     override func mouseDown(with event: NSEvent) {
         guard let scroll = enclosingScrollView as? ImagePreviewScrollView else { return }
+        // 文字上的按下由覆盖层处理，到这里的都是空白处：和系统一样取消选择。
+        textSelection.clearSelection()
         window?.makeFirstResponder(scroll)
         if event.clickCount == 2 {
             lastPoint = nil
@@ -346,14 +416,9 @@ final class PannablePreviewImageView: AnimatedPreviewImageView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let scroll = enclosingScrollView, let lastPoint else { return }
+        guard let scroll = enclosingScrollView as? ImagePreviewScrollView, let lastPoint else { return }
         let point = event.locationInWindow
-        let origin = scroll.contentView.bounds.origin
-        scroll.contentView.scroll(
-            to: NSPoint(
-                x: origin.x - (point.x - lastPoint.x) / scroll.magnification,
-                y: origin.y - (point.y - lastPoint.y) / scroll.magnification))
-        scroll.reflectScrolledClipView(scroll.contentView)
+        scroll.pan(by: NSSize(width: point.x - lastPoint.x, height: point.y - lastPoint.y))
         self.lastPoint = point
     }
 
