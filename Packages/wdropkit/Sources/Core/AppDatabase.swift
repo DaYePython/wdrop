@@ -195,7 +195,7 @@ public struct AppDatabase: Sendable {
                     sql: """
                         SELECT rowID, recognizedText FROM item
                         WHERE rowID > ? AND recognizedText IS NOT NULL
-                        ORDER BY rowID LIMIT 1_000
+                        ORDER BY rowID LIMIT 1000
                         """,
                     arguments: [lastRowID])
                 guard !rows.isEmpty else { break }

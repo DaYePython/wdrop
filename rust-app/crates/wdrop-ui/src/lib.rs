@@ -202,6 +202,10 @@ fn open_sheet(
                 );
                 sheet.native = true;
                 cx.observe_window_activation(window, |this, window, cx| {
+                    #[cfg(target_os = "macos")]
+                    if this.preview_is_visible() {
+                        return;
+                    }
                     if !window.is_window_active()
                         && this.shown
                         && !this.save_prompt_open

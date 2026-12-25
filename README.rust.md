@@ -21,7 +21,7 @@ The [Release workflow](.github/workflows/release.yml) packages the macOS univers
 
 Use `main` to sync the Swift upstream. Prepare Rust releases on `release` and keep `Cargo.toml`, `Cargo.lock` and both languages in `CHANGELOG.md` in sync. In **Actions → Release → Run workflow**, select `release` and enter the workspace version. The default draft run creates the `vX.Y.Z` tag on the built commit and attaches the files to a GitHub release draft. Pushing a version tag directly or clearing the draft option publishes the release.
 
-By default the Mac app uses ad-hoc signing and opens this repository’s Releases page for manual updates. The Windows installer is unsigned and the updater requires a matching SHA-256 checksum. To build the Mac DMG locally, run `WDROP_UPDATE_REPOSITORY=DaYePython/wdrop Scripts/release-rust.sh 1.5.0 34`.
+By default the Mac app uses ad-hoc signing and opens this repository’s Releases page for manual updates. The Windows installer is unsigned and the updater requires a matching SHA-256 checksum. To build the Mac DMG locally, run `WDROP_UPDATE_REPOSITORY=DaYePython/wdrop Scripts/release-rust.sh 1.5.1 36`.
 
 To enable signed builds, set the repository variable `WDROP_SIGN_RELEASE` to `true` and configure the following under **Settings → Secrets and variables → Actions**.
 

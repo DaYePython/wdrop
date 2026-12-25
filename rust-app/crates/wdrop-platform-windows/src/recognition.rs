@@ -1,7 +1,8 @@
 use std::io::Cursor;
+use wdrop_platform_api::ImageTextWord;
 use windows::{
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-    Media::Ocr::OcrEngine,
+    Media::Ocr::{OcrEngine, OcrResult},
     Storage::Streams::DataWriter,
 };
 
@@ -28,6 +29,42 @@ impl TextRecognizer {
         } else {
             image.into_luma8()
         };
+        let result = self.analyze(&pixels)?;
+        Some(result.Text().ok()?.to_string())
+    }
+
+    pub fn preview_words(
+        &self,
+        width: u32,
+        height: u32,
+        gray: Vec<u8>,
+    ) -> Option<Vec<ImageTextWord>> {
+        let mut pixels = image::GrayImage::from_raw(width, height, gray)?;
+        let limit = OcrEngine::MaxImageDimension().ok()?;
+        if width.max(height) > limit {
+            pixels = image::DynamicImage::ImageLuma8(pixels)
+                .thumbnail(limit, limit)
+                .into_luma8();
+        }
+        let result = self.analyze(&pixels)?;
+        let mut words = Vec::new();
+        for (line, row) in result.Lines().ok()?.into_iter().enumerate() {
+            for word in row.Words().ok()? {
+                let rect = word.BoundingRect().ok()?;
+                words.push(ImageTextWord {
+                    text: word.Text().ok()?.to_string(),
+                    line,
+                    left: rect.X / pixels.width() as f32,
+                    top: rect.Y / pixels.height() as f32,
+                    width: rect.Width / pixels.width() as f32,
+                    height: rect.Height / pixels.height() as f32,
+                });
+            }
+        }
+        Some(words)
+    }
+
+    fn analyze(&self, pixels: &image::GrayImage) -> Option<OcrResult> {
         let writer = DataWriter::new().ok()?;
         writer.WriteBytes(pixels.as_raw()).ok()?;
         let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
@@ -37,7 +74,6 @@ impl TextRecognizer {
             pixels.height() as i32,
         )
         .ok()?;
-        let result = self.0.RecognizeAsync(&bitmap).ok()?.join().ok()?;
-        Some(result.Text().ok()?.to_string())
+        self.0.RecognizeAsync(&bitmap).ok()?.join().ok()
     }
 }

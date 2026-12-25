@@ -211,7 +211,7 @@ jobs:
           BUILD_NUMBER=$(python3 - "$RUNNER_TEMP/gh-pages/appcast.xml" <<'PY'
           import os, pathlib, sys, xml.etree.ElementTree as ET
           appcast = pathlib.Path(sys.argv[1])
-          latest = 33  # Last Swift release, v1.4.3.
+          latest = 34  # Last Swift release, v1.4.4.
           if appcast.exists():
               for item in ET.parse(appcast).iter('{http://www.andymatuschak.org/xml-namespaces/sparkle}version'):
                   latest = max(latest, int(item.text))

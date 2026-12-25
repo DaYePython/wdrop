@@ -263,29 +263,33 @@ pub(super) async fn test(
         );
     }
     key(panel, " ", 49, false);
-    let image_preview = || {
-        NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
-            .windows()
-            .iter()
-            .filter(|w| w.isVisible())
-            .find_map(|w| {
-                w.contentView()?
-                    .downcast::<NSScrollView>()
-                    .ok()
-                    .filter(|v| v.allowsMagnification())
-            })
-    };
     check(
-        wait_until(&handle, cx, |_| image_preview().is_some()).await,
+        wait_until(&handle, cx, |sheet| {
+            image_scroll(sheet).is_some_and(|v| v.allowsMagnification())
+        })
+        .await,
         "image preview allows magnification",
     );
-    let scroll = image_preview().unwrap();
+    let scroll = handle
+        .read_with(cx, |s, _| image_scroll(s))
+        .unwrap()
+        .unwrap();
+    let preview = scroll.window().unwrap();
+    key(&preview, "=", 24, true);
+    check(scroll.magnification() == 1.25, "image preview zooms in");
+    key(&preview, "-", 27, true);
+    check(scroll.magnification() == 1., "image preview zooms out");
     scroll.setMagnification(2.);
     check(scroll.magnification() == 2., "zoom to 200 percent");
-    key(panel, "\u{1b}", 53, false);
+    key(&preview, "0", 29, true);
+    check(scroll.magnification() == 1., "image preview fits to window");
+    key(&preview, "\u{1b}", 53, false);
     check(
-        wait_until(&handle, cx, |s| s.shown && image_preview().is_none()).await,
-        "dismiss image preview",
+        wait_until(&handle, cx, |s| {
+            s.shown && image_scroll(s).is_none() && panel.isKeyWindow()
+        })
+        .await,
+        "dismiss image preview and restore Sheet focus",
     );
     key(panel, "\t", 48, false);
     check(

@@ -2,6 +2,28 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
+## 1.5.1 - 2026-12-25
+
+### 简体中文
+
+#### 新增
+
+- 图片预览支持直接选择和复制图中文字。Windows 使用本机 OCR，识别语言取决于系统已安装的语言包。
+
+#### 修复
+
+- 修复较旧系统 SQLite 上的识别记录迁移失败问题。
+
+### English
+
+#### Added
+
+- Image previews support selecting and copying text directly. Windows uses on-device OCR and depends on the OCR languages installed on the system.
+
+#### Fixed
+
+- Fixed recognition-record migration failures on older system SQLite versions.
+
 ## 1.5.0 - 2026-12-25
 
 ### 简体中文
@@ -15,6 +37,7 @@
 
 - macOS 版支持 Apple 芯片和 Intel 芯片，沿用原有资料库。临时签名版可从「设置 → 通用」打开 GitHub 发布页，手动下载更新。
 - Windows 版后台检查发现新版时，底部栏的更多按钮会显示红点。安装更新前，wdrop 会暂停 Agent 访问并等待文件操作完成。
+- 拖动放大的图片时停在边缘，点击图片后仍可用缩放快捷键。
 
 ### English
 
@@ -27,6 +50,7 @@
 
 - The macOS app runs on Apple silicon and Intel Macs and keeps your existing Library. In the ad-hoc build, open GitHub Releases from Settings → General to download updates.
 - On Windows, a red dot on the Sheet’s More button signals a new version. Before installing, wdrop pauses Agent access and waits for file operations to finish.
+- Dragging a zoomed image stops at its edges. Zoom shortcuts keep working after you click an image.
 
 ## 1.4.3 - 2026-12-14
 

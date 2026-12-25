@@ -54,6 +54,10 @@ pub(crate) struct PreviewImage {
 }
 
 impl CardMedia {
+    pub(crate) fn is_animated(&self) -> bool {
+        self.animation.is_some()
+    }
+
     pub(crate) fn preview_image(&self, hovered: bool, large: bool) -> Option<PreviewImage> {
         Some(PreviewImage {
             poster: self.thumbnail.clone()?,
@@ -405,7 +409,10 @@ fn read_preview(
                 source: AnimationData::File(path),
             }));
         }
-        media.thumbnail = decode(bytes, edge).map(|(image, _)| image);
+        if let Some((image, pixels)) = decode(bytes, edge) {
+            media.thumbnail = Some(image);
+            media.pixels = Some(pixels);
+        }
     } else if item.kind == "richText" {
         let mut statement = tx
             .prepare(
@@ -488,11 +495,41 @@ fn read_preview(
             let bytes = std::fs::read(&path).ok()?;
             (bytes, AnimationData::File(path))
         };
-        if target != MediaTarget::List && is_animated_image(&bytes) {
+        let animation = if target == MediaTarget::List || item.is_preview_only {
+            None
+        } else if is_animated_image(&bytes) {
+            Some(animation_data)
+        } else if let AnimationData::Representation {
+            item_index,
+            position,
+        } = animation_data
+        {
+            // Browsers can put a still TIFF or PNG before the animated format of the same image.
+            let mut formats = tx.prepare(
+                "SELECT position, data FROM representation WHERE itemRowID=? AND itemIndex=? AND position<>?
+                 AND type IN ('com.compuserve.gif','org.webmproject.webp','public.webp','public.png','public.image')
+                 ORDER BY position",
+            ).ok()?;
+            let mut rows = formats.query([item.row_id, item_index, position]).ok()?;
+            let mut alternate = None;
+            while let Some(row) = rows.next().ok()? {
+                if is_animated_image(row.get_ref(1).ok()?.as_blob().ok()?) {
+                    alternate = Some(AnimationData::Representation {
+                        item_index,
+                        position: row.get(0).ok()?,
+                    });
+                    break;
+                }
+            }
+            alternate
+        } else {
+            None
+        };
+        if let Some(source) = animation {
             media.animation = Some(Arc::new(AnimationSource {
                 database: database.to_owned(),
                 item: item.clone(),
-                source: animation_data,
+                source,
             }));
         }
         if let Some((image, pixels)) = decode(bytes, edge) {

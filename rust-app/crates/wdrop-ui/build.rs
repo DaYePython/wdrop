@@ -1,7 +1,10 @@
 use serde_json::Value;
-use std::{env, fmt::Write, fs, path::PathBuf};
+use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        build_image_canvas();
+    }
     for name in [
         "WDROP_UPDATE_PUBLISHER",
         "WDROP_UPDATE_REPOSITORY",
@@ -48,4 +51,69 @@ fn main() {
     code.push_str("_ => key, } }\n");
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("strings.rs");
     fs::write(path, code).expect("write Rust strings");
+}
+
+fn build_image_canvas() {
+    let sources = [
+        "../../native/preview/ImageCanvas.swift",
+        "../../../wdrop/Sheet/ImageTextSelection.swift",
+        "../../../wdrop/Sheet/ZoomableImageView.swift",
+        "../../../wdrop/Sheet/QuickLookGlassSurface.swift",
+        "../../../wdrop/Shared/LegacyUI.swift",
+    ];
+    for file in sources {
+        println!("cargo:rerun-if-changed={file}");
+    }
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86_64") => "x86_64",
+        _ => panic!("unsupported macOS target"),
+    };
+    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    let mut compiler = Command::new("xcrun");
+    compiler.args(["swiftc", "-target", &format!("{arch}-apple-macosx14.0")]);
+    let info = compiler
+        .arg("-print-target-info")
+        .output()
+        .expect("locate Swift runtime");
+    assert!(info.status.success(), "Swift runtime lookup failed");
+    let info: Value = serde_json::from_slice(&info.stdout).expect("read Swift target information");
+    for path in info["paths"]["runtimeLibraryPaths"]
+        .as_array()
+        .expect("Swift runtime paths")
+    {
+        println!(
+            "cargo:rustc-link-search=native={}",
+            path.as_str().expect("Swift library path")
+        );
+    }
+    let status = Command::new("xcrun")
+        .args(["swiftc", "-target", &format!("{arch}-apple-macosx14.0")])
+        .args([
+            "-swift-version",
+            "6",
+            "-default-isolation",
+            "MainActor",
+            "-parse-as-library",
+        ])
+        .args(["-D", "WDROP_GPUI", "-module-name", "WdropImageCanvas"])
+        .args(["-enable-upcoming-feature", "NonisolatedNonsendingByDefault"])
+        .args(["-enable-upcoming-feature", "InferIsolatedConformances"])
+        .args(["-enable-upcoming-feature", "MemberImportVisibility"])
+        .args([
+            "-O",
+            "-whole-module-optimization",
+            "-emit-library",
+            "-static",
+        ])
+        .args(sources)
+        .arg("-o")
+        .arg(output.join("libWdropImageCanvas.a"))
+        .status()
+        .expect("run swiftc for VisionKit");
+    assert!(status.success(), "compile the macOS image canvas");
+    println!("cargo:rustc-link-search=native={}", output.display());
+    println!("cargo:rustc-link-lib=static=WdropImageCanvas");
+    println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
 }
