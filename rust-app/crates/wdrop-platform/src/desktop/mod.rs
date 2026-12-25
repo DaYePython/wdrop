@@ -16,6 +16,8 @@ mod window;
 pub use clipboard::*;
 pub use dialogs::*;
 pub use native::{MenuAnchor, StatusItem};
+#[cfg(windows)]
+pub use updates::UpdateAgentGuard;
 pub use updates::VerifiedUpdateFlow;
 pub use window::{CardDrag, PromptFocus};
 
@@ -23,6 +25,14 @@ pub use window::{CardDrag, PromptFocus};
 pub struct Platform;
 
 impl Platform {
+    pub fn app_data_directory() -> Option<PathBuf> {
+        #[cfg(windows)]
+        let root = dirs::data_local_dir()?;
+        #[cfg(target_os = "linux")]
+        let root = dirs::data_dir()?;
+        Some(root.join(option_env!("WDROP_APP_DATA_DIRECTORY")?))
+    }
+
     pub fn present_welcome(window: &Window) {
         Self::present_manager(window);
     }
@@ -58,7 +68,11 @@ impl Platform {
     pub fn app_info(key: &str) -> Option<String> {
         match key {
             "CFBundleName" => Some("wdrop".into()),
-            "CFBundleShortVersionString" => Some(env!("CARGO_PKG_VERSION").into()),
+            "CFBundleShortVersionString" => Some(
+                option_env!("WDROP_UPDATE_VERSION")
+                    .unwrap_or(env!("CARGO_PKG_VERSION"))
+                    .into(),
+            ),
             "CFBundleVersion" => option_env!("WDROP_BUILD").map(str::to_owned),
             _ => None,
         }

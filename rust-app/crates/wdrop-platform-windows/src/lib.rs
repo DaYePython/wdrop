@@ -61,7 +61,7 @@ pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
         quick_preview: Fallback,
         drag_drop: Native,
         permission_guide: Unsupported,
-        updates: Unsupported,
+        updates: Native,
         agent_access: Native,
         native_dialogs: Native,
         text_recognition: Native,

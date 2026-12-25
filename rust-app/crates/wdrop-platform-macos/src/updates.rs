@@ -1,7 +1,14 @@
 use crate::{PlatformCapabilities, StatusItem};
+use gpui_updater::{Asset, DriverEvent, DriverEvents, Release, UpdateDriver, Version};
 use objc2::{MainThreadMarker, msg_send, runtime::AnyClass};
 use objc2_foundation::{NSBundle, NSString, ns_string};
-use std::{cell::OnceCell, path::Path, sync::OnceLock};
+use std::{
+    cell::OnceCell,
+    ffi::CStr,
+    os::raw::c_char,
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
 struct AgentHandler {
     prepare: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
@@ -9,7 +16,13 @@ struct AgentHandler {
 }
 
 static AGENT: OnceLock<AgentHandler> = OnceLock::new();
-static CHANGES: OnceLock<async_channel::Sender<()>> = OnceLock::new();
+#[derive(Clone, Debug)]
+pub struct UpdateSnapshot {
+    available: bool,
+    version: Option<String>,
+}
+
+static CHANGES: OnceLock<Mutex<Vec<async_channel::Sender<UpdateSnapshot>>>> = OnceLock::new();
 
 extern "C" fn prepare_agent() -> i32 {
     if let Some(agent) = AGENT.get()
@@ -27,9 +40,24 @@ extern "C" fn resume_agent() {
     }
 }
 
-extern "C" fn update_changed() {
-    if let Some(tx) = CHANGES.get() {
-        let _ = tx.try_send(());
+extern "C" fn update_changed(available: i32, version: *const c_char) {
+    let version = if version.is_null() {
+        None
+    } else {
+        Some(
+            unsafe { CStr::from_ptr(version) }
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    let snapshot = UpdateSnapshot {
+        available: available != 0,
+        version,
+    };
+    if let Some(senders) = CHANGES.get()
+        && let Ok(mut senders) = senders.lock()
+    {
+        senders.retain(|sender| sender.try_send(snapshot.clone()).is_ok());
     }
 }
 
@@ -70,7 +98,7 @@ impl PlatformCapabilities {
         database: &Path,
         writable: bool,
         status: Option<&StatusItem>,
-    ) -> Option<async_channel::Receiver<()>> {
+    ) -> Option<async_channel::Receiver<UpdateSnapshot>> {
         if !writable || MainThreadMarker::new().is_none() || !has_feed() {
             return None;
         }
@@ -88,7 +116,7 @@ impl PlatformCapabilities {
                     msg_send![class, startWithDatabase: &*path,
                         prepare: prepare_agent as extern "C" fn() -> i32,
                         resume: resume_agent as extern "C" fn(),
-                        changed: update_changed as extern "C" fn()]
+                        changed: update_changed as extern "C" fn(i32, *const c_char)]
                 };
                 started.then_some(class)
             });
@@ -99,9 +127,18 @@ impl PlatformCapabilities {
         if let Some(status) = status {
             status.set_update_handler(Self::update_available, Self::check_for_updates);
         }
-        // A single pending change is enough. GPUI rereads the current state on render.
-        let (tx, rx) = async_channel::bounded(1);
-        CHANGES.set(tx).ok()?;
+        let (tx, rx) = async_channel::unbounded();
+        CHANGES
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .ok()?
+            .push(tx.clone());
+        let current = Self::updates();
+        tx.try_send(UpdateSnapshot {
+            available: Self::update_available(),
+            version: current.available_version(),
+        })
+        .ok()?;
         Some(rx)
     }
 
@@ -124,7 +161,86 @@ impl PlatformCapabilities {
     }
 }
 
+pub struct SparkleUpdateDriver {
+    database: std::path::PathBuf,
+    writable: bool,
+}
+
+impl SparkleUpdateDriver {
+    pub fn new(database: &Path, writable: bool) -> Self {
+        Self {
+            database: database.to_owned(),
+            writable,
+        }
+    }
+}
+
+impl UpdateDriver for SparkleUpdateDriver {
+    fn start(&mut self, events: DriverEvents) {
+        let Some(changes) =
+            PlatformCapabilities::start_updates(&self.database, self.writable, None)
+        else {
+            return;
+        };
+        std::thread::spawn(move || {
+            while let Ok(snapshot) = changes.recv_blocking() {
+                emit_sparkle_snapshot(&events, snapshot);
+            }
+        });
+    }
+
+    fn check(&mut self) {
+        PlatformCapabilities::check_for_updates();
+    }
+
+    fn install(&mut self) {
+        self.check();
+    }
+
+    fn relaunch(&mut self) {
+        self.check();
+    }
+}
+
+fn emit_sparkle_snapshot(events: &DriverEvents, snapshot: UpdateSnapshot) {
+    let event = if snapshot.available
+        && let Some(display_version) = snapshot.version
+    {
+        let version = display_version
+            .split_once(" (")
+            .map_or(display_version.as_str(), |(version, _)| version);
+        let Ok(version) = Version::parse(version) else {
+            return;
+        };
+        let repository = option_env!("WDROP_UPDATE_REPOSITORY")
+            .filter(|repository| repository.contains('/'))
+            .unwrap_or("yepyeel/wdrop");
+        let url = format!(
+            "https://github.com/{repository}/releases/download/v{version}/wdrop-{version}.dmg"
+        );
+        DriverEvent::Found(
+            Release::new(
+                version.clone(),
+                Asset::new(format!("wdrop-{version}.dmg"), url, 0),
+            )
+            .with_release_url(format!(
+                "https://github.com/{repository}/releases/tag/v{version}"
+            )),
+        )
+    } else {
+        DriverEvent::UpToDate
+    };
+    events.emit(event);
+}
+
 impl VerifiedUpdateFlow {
+    pub fn available_version(&self) -> Option<String> {
+        let driver = self.driver?;
+        let value: Option<objc2::rc::Retained<NSString>> =
+            unsafe { msg_send![driver, currentAvailableVersion] };
+        value.map(|value| value.to_string())
+    }
+
     pub fn has_feed(&self) -> bool {
         self.has_feed
     }

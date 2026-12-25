@@ -2,6 +2,16 @@ use serde_json::Value;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
+    for name in [
+        "WDROP_UPDATE_PUBLISHER",
+        "WDROP_UPDATE_REPOSITORY",
+        "WDROP_UPDATE_VERSION",
+    ] {
+        println!("cargo:rerun-if-env-changed={name}");
+        if let Ok(value) = std::env::var(name) {
+            println!("cargo:rustc-env={name}={value}");
+        }
+    }
     // Use the same source catalog as the Swift target, including explicit English defaults.
     let catalog = "../../../wdrop/Localizable.xcstrings";
     println!("cargo:rerun-if-changed={catalog}");

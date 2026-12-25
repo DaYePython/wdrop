@@ -33,6 +33,7 @@ async-channel = "2"
 futures-lite = "2"
 url = "2"
 gpui.workspace = true
+gpui-updater.workspace = true
 wdrop-domain = { path = "../wdrop-domain" }
 wdrop-persistence = { path = "../wdrop-persistence" }
 wdrop-agent = { path = "../wdrop-agent" }

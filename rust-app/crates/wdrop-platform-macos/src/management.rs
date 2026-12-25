@@ -14,6 +14,7 @@ pub use onboarding::GuidedPermission;
 
 #[path = "updates.rs"]
 mod updates;
+pub use updates::SparkleUpdateDriver;
 
 pub use wdrop_platform_api::{LoginItemStatus, SymbolWeight};
 

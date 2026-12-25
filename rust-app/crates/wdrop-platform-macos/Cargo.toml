@@ -17,6 +17,7 @@ raw-window-handle.workspace = true
 wdrop-domain = { path = "../wdrop-domain" }
 wdrop-agent = { path = "../wdrop-agent" }
 wdrop-agent-ipc = { path = "../wdrop-agent-ipc" }
+gpui-updater.workspace = true
 libc = "0.2"
 sysinfo = "0.33"
 global-hotkey = "0.8.0"

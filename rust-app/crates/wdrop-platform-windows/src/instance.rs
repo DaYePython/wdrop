@@ -19,7 +19,17 @@ pub(crate) const TRAY_CLASS_NAME: &[u16] = &[
 const SEND_TO_COPYDATA: usize = 0x5744_524f;
 
 pub fn acquire_instance() -> io::Result<Option<OwnedHandle>> {
-    acquire_named_mutex(r"Local\wdrop.Desktop")
+    const NAME: &str = r"Local\wdrop.Desktop";
+    // The replacement can reach main before the old process releases its mutex.
+    if std::env::var_os("WDROP_UPDATE_RESTART").is_some() {
+        for _ in 0..100 {
+            if let Some(instance) = acquire_named_mutex(NAME)? {
+                return Ok(Some(instance));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    acquire_named_mutex(NAME)
 }
 
 pub fn forward_send_to(request: &SendToRequest) -> bool {

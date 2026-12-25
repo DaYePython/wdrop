@@ -976,7 +976,7 @@ fn show_context_menu(window: HWND) {
         append(
             menu,
             MENU_CHECK_UPDATES,
-            &menu_label("Install Update", "更新版本", state.chinese),
+            &menu_label("Install Update  🔴", "更新版本  🔴", state.chinese),
             false,
         );
     }

@@ -22,7 +22,7 @@ members = [
 version = "1.4.3"
 edition = "2024"
 license = "MIT"
-rust-version = "1.89"
+rust-version = "1.98"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -33,6 +33,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 unicode-segmentation = "1"
 rusqlite = { version = "0.44", features = ["bundled", "backup", "functions"] }
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "windows-manifest"] }
+gpui-updater = "=0.4.4"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", features = ["NSWindow", "NSView", "NSResponder"] }
 raw-window-handle = "0.6.2"

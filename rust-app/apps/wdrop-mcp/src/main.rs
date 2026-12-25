@@ -182,5 +182,6 @@ fn standard_data_directory() -> Option<PathBuf> {
     #[cfg(not(any(unix, windows)))]
     let base = std::env::var_os("HOME").map(PathBuf::from);
 
-    base.map(|dir| dir.join("wdrop-rust-dev"))
+    let name = option_env!("WDROP_APP_DATA_DIRECTORY").unwrap_or("wdrop-rust-dev");
+    base.map(|dir| dir.join(name))
 }

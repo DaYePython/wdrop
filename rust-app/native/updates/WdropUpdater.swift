@@ -41,21 +41,39 @@ final class WdropUpdater: NSObject, SPUUpdaterDelegate, @MainActor SPUStandardUs
         hostBundle: .main, applicationBundle: .main,
         userDriver: ConfirmedUpdateDriver(owner: self), delegate: self)
     private let handoff: UpdateHandoff
-    private let changed: @convention(c) @Sendable () -> Void
+    private let changed: @convention(c) @Sendable (Int32, UnsafePointer<CChar>?) -> Void
     private var observations: [NSKeyValueObservation] = []
-    private var available = false { didSet { changed() } }
-    private var preparationFailed = false
+    private var available = false
+    private var availableVersion: String?
+    private var failedVersion: String?
 
-    private init(handoff: UpdateHandoff, changed: @escaping @convention(c) @Sendable () -> Void) {
+    private init(
+        handoff: UpdateHandoff,
+        changed: @escaping @convention(c) @Sendable (Int32, UnsafePointer<CChar>?) -> Void
+    ) {
         self.handoff = handoff
         self.changed = changed
+    }
+
+    private func setAvailable(_ value: Bool, version: String? = nil) {
+        available = value
+        availableVersion = value ? version : nil
+        notifyState()
+    }
+
+    private func notifyState() {
+        guard available, let availableVersion else {
+            changed(0, nil)
+            return
+        }
+        availableVersion.withCString { changed(1, $0) }
     }
 
     @objc(startWithDatabase:prepare:resume:changed:)
     static func start(
         database: String, prepare: @escaping @convention(c) @Sendable () -> Int32,
         resume: @escaping @convention(c) @Sendable () -> Void,
-        changed: @escaping @convention(c) @Sendable () -> Void
+        changed: @escaping @convention(c) @Sendable (Int32, UnsafePointer<CChar>?) -> Void
     ) -> Bool {
         guard current == nil,
             let feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
@@ -77,13 +95,19 @@ final class WdropUpdater: NSObject, SPUUpdaterDelegate, @MainActor SPUStandardUs
         }
         current = driver
         driver.observations = [
-            updater.observe(\.canCheckForUpdates, options: [.new]) { _, _ in changed() },
-            updater.observe(\.automaticallyChecksForUpdates, options: [.new]) { _, _ in changed() },
+            updater.observe(\.canCheckForUpdates, options: [.new]) { _, _ in
+                MainActor.assumeIsolated { WdropUpdater.current?.notifyState() }
+            },
+            updater.observe(\.automaticallyChecksForUpdates, options: [.new]) { _, _ in
+                MainActor.assumeIsolated { WdropUpdater.current?.notifyState() }
+            },
         ]
+        driver.notifyState()
         return true
     }
 
     @objc static var updateAvailable: Bool { current?.available ?? false }
+    @objc static var currentAvailableVersion: String? { current?.availableVersion }
     @objc static var canCheckForUpdates: Bool { current?.updater.canCheckForUpdates ?? false }
     @objc static var automaticallyChecks: Bool {
         get { current?.updater.automaticallyChecksForUpdates ?? false }
@@ -113,7 +137,13 @@ final class WdropUpdater: NSObject, SPUUpdaterDelegate, @MainActor SPUStandardUs
     func standardUserDriverWillHandleShowingUpdate(
         _ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState
     ) {
-        if !handleShowingUpdate { available = true }
+        if !handleShowingUpdate {
+            setAvailable(true, version: update.displayVersionString)
+        }
+    }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate appcastItem: SUAppcastItem) {
+        setAvailable(true, version: appcastItem.displayVersionString)
     }
 
     func updater(
@@ -121,22 +151,22 @@ final class WdropUpdater: NSObject, SPUUpdaterDelegate, @MainActor SPUStandardUs
         forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState
     ) {
         switch choice {
-        case .skip: available = false
-        case .dismiss: available = true
+        case .skip: setAvailable(false)
+        case .dismiss: setAvailable(true, version: updateItem.displayVersionString)
         case .install: break
         @unknown default: break
         }
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
-        available = false
+        setAvailable(false)
     }
 
     fileprivate func prepareInstallation(_ reply: @escaping (SPUUserUpdateChoice) -> Void) {
         handoff.begin(
             install: { reply(.install) },
             failed: {
-                self.preparationFailed = true
+                self.failedVersion = self.availableVersion
                 reply(.skip)
             })
     }
@@ -151,9 +181,9 @@ final class WdropUpdater: NSObject, SPUUpdaterDelegate, @MainActor SPUStandardUs
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         handoff.abort()
-        guard preparationFailed else { return }
-        preparationFailed = false
-        available = true
+        guard let failedVersion else { return }
+        self.failedVersion = nil
+        setAvailable(true, version: failedVersion)
         // Wait for Sparkle to finish dismissing the installer before presenting an error.
         DispatchQueue.main.async {
             let alert = NSAlert()

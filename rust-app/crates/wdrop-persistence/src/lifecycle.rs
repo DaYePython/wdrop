@@ -69,6 +69,10 @@ pub struct FileOperationGuard {
     _file: Arc<File>,
 }
 
+pub struct UpdateFileOperationLock {
+    _file: File,
+}
+
 impl FileOperationGuard {
     pub fn acquire(root: &Path) -> io::Result<Self> {
         let file = open_lock(&root.join(".file-operations.lock"))?;
@@ -76,6 +80,15 @@ impl FileOperationGuard {
         Ok(Self {
             _file: Arc::new(file),
         })
+    }
+}
+
+impl UpdateFileOperationLock {
+    /// Wait until every shared file-operation guard for this store is released.
+    pub fn wait(root: &Path) -> io::Result<Self> {
+        let file = crate::filesystem::open_lock(&root.join(".file-operations.lock"))?;
+        file.lock()?;
+        Ok(Self { _file: file })
     }
 }
 

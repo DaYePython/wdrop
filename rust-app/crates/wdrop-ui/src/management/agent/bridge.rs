@@ -908,7 +908,6 @@ fn is_pid_alive(pid: i32) -> bool {
     }
     #[cfg(unix)]
     {
-        std::io::Error::last_os_error();
         let rc = unsafe { kill_probe(pid) };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1) // EPERM = 1
     }

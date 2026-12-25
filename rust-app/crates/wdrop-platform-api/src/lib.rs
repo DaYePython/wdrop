@@ -207,6 +207,7 @@ pub enum StatusAction {
     OpenLibrary,
     OpenManagement,
     OpenSettings,
+    CheckForUpdates,
     Pause(Option<Duration>),
     Resume,
     RetrySaving,

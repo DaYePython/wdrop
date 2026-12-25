@@ -944,11 +944,21 @@ impl SheetWindow {
             StatusAction::OpenManagement,
             false,
         ));
+        if self.writable && Platform::update_available() {
+            entries.push(MenuEntry::Item(
+                format!("{}  🔴", self.t("Install Update")),
+                StatusAction::CheckForUpdates,
+                false,
+            ));
+        }
         cx.spawn_in(window, async move |weak, cx| {
             if let Some(action) = Platform::popup(entries).await {
                 let _ = weak.update_in(cx, |sheet, window, cx| match action {
                     StatusAction::OpenManagement => {
                         sheet.open_manager(Destination::LastViewed, window, cx)
+                    }
+                    StatusAction::CheckForUpdates => {
+                        Platform::check_for_updates();
                     }
                     StatusAction::Pause(duration) => sheet.pause(duration, cx),
                     StatusAction::Resume => sheet.resume(cx),

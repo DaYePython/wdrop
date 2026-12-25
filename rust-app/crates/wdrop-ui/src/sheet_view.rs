@@ -301,6 +301,7 @@ impl SheetWindow {
                         div()
                             .id("sheet-more")
                             .debug_selector(|| "sheet-more".into())
+                            .relative()
                             .size(px(30.))
                             .flex_shrink_0()
                             .rounded_full()
@@ -310,6 +311,17 @@ impl SheetWindow {
                             .cursor_pointer()
                             .hover(|s| s.bg(tab_track_color(dark)))
                             .child(tinted_symbol("ellipsis", primary_text_color(dark), 16.))
+                            .when(self.writable && Platform::update_available(), |button| {
+                                button.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(3.))
+                                        .right(px(2.))
+                                        .size(px(7.))
+                                        .rounded_full()
+                                        .bg(rgb(0xff3b30)),
+                                )
+                            })
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.more_menu(window, cx)),
                             ),

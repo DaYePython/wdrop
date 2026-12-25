@@ -33,7 +33,8 @@ trap 'rm -rf "$work"' EXIT
 plugin="$app/Contents/PlugIns/WdropUpdates.bundle"
 mkdir -p "$app/Contents/Frameworks" "$plugin/Contents/MacOS"
 # The Swift bridge is loaded only by the writable app, never by either helper.
-compiler=(xcrun swiftc -swift-version 6 -target "$(uname -m)-apple-macosx14.0" -F "$(dirname "$framework")")
+target_arch="${WDROP_TARGET_ARCH:-$(uname -m)}"
+compiler=(xcrun swiftc -swift-version 6 -target "${target_arch}-apple-macosx14.0" -F "$(dirname "$framework")")
 "${compiler[@]}" -parse-as-library -O -whole-module-optimization -emit-object -module-name WdropUpdates \
     "$native/UpdateHandoff.swift" "$native/WdropUpdater.swift" -o "$work/updates.o"
 "${compiler[@]}" -Xlinker -bundle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
@@ -48,8 +49,12 @@ plutil -insert NSPrincipalClass -string WdropUpdater "$info"
 embedded="$app/Contents/Frameworks/Sparkle.framework"
 ditto "$framework" "$embedded"
 identity="${WDROP_SIGN_IDENTITY:--}"
+sign_args=(--force --sign "$identity")
+if [[ "$identity" != - ]]; then
+    sign_args+=(--options runtime --timestamp)
+fi
 for component in "$embedded"/Versions/Current/{XPCServices/*.xpc,Updater.app,Autoupdate} "$embedded" "$plugin"; do
-    codesign --force --sign "$identity" "$component"
+    codesign "${sign_args[@]}" "$component"
 done
 plutil -insert SUFeedURL -string "$feed" "$plist"
 plutil -insert SUPublicEDKey -string "$key" "$plist"

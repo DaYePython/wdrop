@@ -10,6 +10,26 @@ const DEVELOPMENT_SUITE: &str = "com.yepyeel.wdrop.rust.dev";
 #[cfg(feature = "native-smoke")]
 static SMOKE_SUITE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+impl PlatformCapabilities {
+    pub fn app_data_directory() -> Option<std::path::PathBuf> {
+        let name = NSBundle::mainBundle()
+            .objectForInfoDictionaryKey(&NSString::from_str("WdropDataDirectory"))?
+            .downcast::<NSString>()
+            .ok()?
+            .to_string();
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+            return None;
+        }
+        let home = std::env::var_os("HOME")?;
+        Some(
+            std::path::PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join(name),
+        )
+    }
+}
+
 #[cfg(feature = "native-smoke")]
 impl PlatformCapabilities {
     pub fn smoke_preferences_isolated() -> bool {
@@ -154,10 +174,16 @@ impl SheetPreferences {
         } else {
             suite
         };
+        let identifier = NSBundle::mainBundle().bundleIdentifier();
+        if suite == DEVELOPMENT_SUITE
+            && identifier.as_deref() == Some(ns_string!("com.yepyeel.wdrop"))
+        {
+            return Self(Some(NSUserDefaults::standardUserDefaults()));
+        }
         let suite = NSString::from_str(suite);
         // AppKit disallows passing the running app's own bundle ID to initWithSuiteName:.
         // The standalone Cargo executable needs the explicit suite to use the same domain.
-        if NSBundle::mainBundle().bundleIdentifier().as_deref() == Some(&*suite) {
+        if identifier.as_deref() == Some(&*suite) {
             Self(Some(NSUserDefaults::standardUserDefaults()))
         } else {
             Self(NSUserDefaults::initWithSuiteName(

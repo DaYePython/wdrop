@@ -38,6 +38,7 @@ mod sheet_view;
 mod tests;
 mod text_input;
 mod theme;
+mod updates;
 
 use menus::Popup;
 use sheet_state::{Browse, CardLayout, Choice, Scope, Selection};
@@ -62,11 +63,12 @@ fn prepare_store(
     if let Some(root) = explicit_root {
         return Ok((AppPaths { root }, false));
     }
-    let paths = AppPaths::standard()?;
+    let paths = match Platform::app_data_directory() {
+        Some(root) => AppPaths { root },
+        None => AppPaths::standard()?,
+    };
     if paths.root.is_symlink() || paths.database().is_symlink() {
-        return Err(
-            "The development data directory and database must not be symbolic links".into(),
-        );
+        return Err("The data directory and database must not be symbolic links".into());
     }
     wdrop_persistence::DatabaseWriter::open(&paths.database())?;
     Ok((paths, true))
@@ -498,6 +500,7 @@ impl SheetWindow {
             }
             Platform::remember_sheet_tab(self.browse.scope.zone());
         }
+        #[cfg(windows)]
         Platform::end_sheet_drop(window);
         self.shown = false;
         if !self.drag.active {

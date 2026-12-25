@@ -127,6 +127,10 @@ impl StatusItem {
         self.tray.set_notice(notice.map(str::to_owned));
     }
 
+    pub fn set_update_handler(&self, available: fn() -> bool, check: fn() -> bool) {
+        self.tray.set_update_handler(available, check);
+    }
+
     pub fn set_pause_duration(&self, duration: Option<Duration>) {
         self.tray.set_pause_duration(duration);
     }

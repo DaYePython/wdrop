@@ -30,7 +30,9 @@ pub use extraction::{
     PendingOcrImage, UnavailableTextRecognizer, extract_local_file_text,
 };
 pub use library::LibraryUndo;
-pub use lifecycle::{FileLifecycle, FileMoveRecovery, FileOperationGuard, FileProgress};
+pub use lifecycle::{
+    FileLifecycle, FileMoveRecovery, FileOperationGuard, FileProgress, UpdateFileOperationLock,
+};
 pub use management::{ManagementAction, ManagementAction as LibraryMutation};
 pub use paths::AppPaths;
 pub use pending::{ClipboardQueue, PendingClipboardCapture};
