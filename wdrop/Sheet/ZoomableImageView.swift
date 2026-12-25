@@ -3,36 +3,36 @@ import Observation
 import SwiftUI
 
 #if WDROP_GPUI
-// GPUI owns frame decoding and playback. Both hosts use the same AppKit and VisionKit canvas.
-typealias AnimatedPreviewImageView = NSImageView
+    // GPUI owns frame decoding and playback. Both hosts use the same AppKit and VisionKit canvas.
+    typealias AnimatedPreviewImageView = NSImageView
 #else
-import Core
+    import Core
 
-/// SH-12：使用 AppKit 原生滚动和捏合缩放，播放时沿用封面的画布尺寸。
-struct ZoomableImageView: NSViewRepresentable {
-    let image: PreviewLoader.Image
-    let item: Item
-    let previews: PreviewLoader
-    let maximumPixelSize: Int
+    /// SH-12：使用 AppKit 原生滚动和捏合缩放，播放时沿用封面的画布尺寸。
+    struct ZoomableImageView: NSViewRepresentable {
+        let image: PreviewLoader.Image
+        let item: Item
+        let previews: PreviewLoader
+        let maximumPixelSize: Int
 
-    func makeNSView(context: Context) -> ImagePreviewCanvas { ImagePreviewCanvas(image: image.image) }
+        func makeNSView(context: Context) -> ImagePreviewCanvas { ImagePreviewCanvas(image: image.image) }
 
-    func updateNSView(_ view: ImagePreviewCanvas, context: Context) {
-        view.setImage(image.image)
-        if image.mayAnimate {
-            view.scrollView.imageView.configure(
-                image: image.image, item: item, previews: previews, maximumPixelSize: maximumPixelSize)
-        } else {
-            view.scrollView.imageView.textSelection.recognize(image.image)
+        func updateNSView(_ view: ImagePreviewCanvas, context: Context) {
+            view.setImage(image.image)
+            if image.mayAnimate {
+                view.scrollView.imageView.configure(
+                    image: image.image, item: item, previews: previews, maximumPixelSize: maximumPixelSize)
+            } else {
+                view.scrollView.imageView.textSelection.recognize(image.image)
+            }
+        }
+
+        static func dismantleNSView(_ view: ImagePreviewCanvas, coordinator: ()) {
+            view.scrollView.imageView.textSelection.reset()
+            view.scrollView.imageView.resetPlayback()
+            view.scrollView.onZoom = nil
         }
     }
-
-    static func dismantleNSView(_ view: ImagePreviewCanvas, coordinator: ()) {
-        view.scrollView.imageView.textSelection.reset()
-        view.scrollView.imageView.resetPlayback()
-        view.scrollView.onZoom = nil
-    }
-}
 #endif
 
 final class ImagePreviewCanvas: NSView {
