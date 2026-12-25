@@ -197,3 +197,44 @@ fn selecting_a_missing_interface_does_not_fall_back_to_other_networks() {
     engine.configure(vec![loopback()]).unwrap();
     assert!(engine.discovery.is_some());
 }
+
+#[test]
+fn refresh_discovers_only_valid_peers_until_their_beacons_expire() {
+    // The sender's startup announcement precedes the receiver joining the group.
+    let mut sender = DeviceFixture::new();
+    let mut receiver = DeviceFixture::new();
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    socket2::SockRef::from(&socket)
+        .set_multicast_if_v4(&Ipv4Addr::LOCALHOST)
+        .unwrap();
+    let invalid_key = [42u8; 32];
+    let mut malformed = serde_json::to_vec(&serde_json::json!({
+        "service": "wdrop-lan/1", "key": invalid_key, "name": "invalid",
+        "port": 12345, "probe": false
+    }))
+    .unwrap();
+    // Truncating the datagram at 1024 bytes would leave valid JSON.
+    malformed.resize(1024, b' ');
+    malformed.push(b'!');
+    socket.send_to(&malformed, "239.255.87.68:48761").unwrap();
+
+    sender.engine.command(Command::Refresh);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !receiver.sees(&sender) {
+        receiver.engine.tick();
+        assert!(
+            Instant::now() < deadline,
+            "refresh did not announce immediately"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    for device in receiver.engine.status().devices {
+        assert_ne!(device.key, invalid_key, "accepted malformed beacon");
+        assert_ne!(device.key, receiver.engine.identity.key);
+        assert!(!device.paired);
+    }
+    thread::sleep(Duration::from_secs(10));
+    receiver.engine.tick();
+    assert!(!receiver.sees(&sender));
+    assert!(receiver.items().is_empty());
+}
