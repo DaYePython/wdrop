@@ -138,8 +138,12 @@ class AnimatedPreviewImageView: NSImageView {
             self?.staticPoster = request.poster
             self?.request = nil
             self?.observeWindow()
+            self?.didConfirmStillImage(request.poster)
         }
     }
+
+    /// 检查过没有可播放的帧，之后一直显示封面。
+    func didConfirmStillImage(_ poster: NSImage) {}
 
     @objc private func pausePlayback() {
         playback?.cancel()

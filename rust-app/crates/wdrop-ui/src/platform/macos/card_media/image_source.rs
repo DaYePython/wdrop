@@ -336,12 +336,16 @@ pub(super) fn poster(
     } else {
         let formats = first_image(db, row)?;
         let (first, remaining) = formats.split_first()?;
-        (
-            first.load(db, row)?,
-            remaining
-                .iter()
-                .any(|f| CANDIDATES.contains(&f.kind.as_str())),
-        )
+        let source = first.load(db, row)?;
+        // A copied still often has both TIFF and PNG representations. Only the large
+        // preview needs a definite answer before handing the poster to Live Text.
+        let alternate = !source.animated
+            && remaining.iter().any(|format| {
+                CANDIDATES.contains(&format.kind.as_str())
+                    && (target != MediaTarget::Preview
+                        || format.load(db, row).is_some_and(|other| other.animated))
+            });
+        (source, alternate)
     };
     let edge = match target {
         MediaTarget::List => 64,

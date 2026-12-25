@@ -35,6 +35,7 @@ IdleMemoryLifecycle|quiet|test-idle-memory-lifecycle.sh|
 ManagementNavigation|quiet|test-management-navigation.sh|
 PreviewMemoryBudget|quiet|test-preview-memory-budget.sh|
 AnimatedImagePreview|quiet|test-animated-image-preview.sh|
+ImageTextSelection|quiet|test-image-text-selection.sh|
 ReferenceHealth|quiet|test-reference-health.sh|
 SiteIconCache|quiet|test-site-icon-cache.sh|
 SearchHighlight|quiet|test-search-highlight.sh|

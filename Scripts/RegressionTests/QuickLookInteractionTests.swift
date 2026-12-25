@@ -7,6 +7,7 @@ import Quartz
 import Storage
 import SwiftUI
 import Vision
+import VisionKit
 
 /// PRD-01 §6.1、CB-27：用真实预览窗口验证晚到的结果不会覆盖新选择，不访问系统剪贴板。
 @main
@@ -565,6 +566,7 @@ enum QuickLookInteractionTests {
         defer { preview.hide() }
         var closedMemory: [Double] = []
         for _ in 0..<8 {
+            let recognitions = ImageTextSelection.finishedRecognitionCount
             preview.show(item, on: nil, aboveSheetHeight: 0)
             await eventually("4K 窗口图片完成加载") {
                 preview.window?.contentView.flatMap { imageCanvas(in: $0) }?.scrollView.imageView.image != nil
@@ -576,6 +578,12 @@ enum QuickLookInteractionTests {
                 canvas?.scrollView.zoom(by: 1.5)
                 preview.window?.contentView?.displayIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
+            }
+            // D-111：每次都等文字识别完整跑完，占用中包含识别；否则机器快慢不同，有时量到、有时量不到。
+            if ImageAnalyzer.isSupported {
+                await eventually("4K 窗口图片完成文字识别", seconds: 30) {
+                    ImageTextSelection.finishedRecognitionCount > recognitions
+                }
             }
             preview.hide()
             await eventually("关闭后窗口视图、图片和缓存全部释放") {

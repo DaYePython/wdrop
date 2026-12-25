@@ -26,6 +26,8 @@ pub(crate) use intelligence::{
 mod navigation;
 mod onboarding;
 mod preview;
+#[cfg(all(feature = "native-smoke", target_os = "macos", not(test)))]
+pub(super) use preview::smoke_image_preview;
 #[cfg(not(target_os = "macos"))]
 pub(super) use preview::{PreviewData, close_preview_window, present_preview_window};
 pub(super) use preview::{preview_window_active, preview_window_open};

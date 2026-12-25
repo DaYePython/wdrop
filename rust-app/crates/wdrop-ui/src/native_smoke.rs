@@ -18,7 +18,13 @@ use wdrop_persistence::{DatabaseReader, Representation};
 use wdrop_platform::{ClipboardMonitor, PasteOutcome, PasteRequest, StatusItem};
 
 pub use crate::management::smoke::run as run_management;
+#[cfg(not(test))]
+mod image_preview;
 mod interactions;
+#[cfg(not(test))]
+pub use image_preview::run as run_image_preview;
+#[cfg(not(test))]
+pub use image_preview::run_library as run_image_preview_library;
 mod receiver;
 mod visual;
 pub use visual::run as run_visual;
@@ -684,13 +690,19 @@ async fn test_clipboard(
     board.clearContents();
 }
 
+fn image_scroll(sheet: &SheetWindow) -> Option<Retained<objc2_app_kit::NSScrollView>> {
+    use objc2::Message;
+    let scroll = sheet.quick_look.as_ref()?.canvas.as_ref()?.scroll();
+    scroll.window()?.isVisible().then(|| scroll.retain())
+}
+
 async fn test_animated_preview(
     handle: WindowHandle<SheetWindow>,
     panel: &NSWindow,
     board: &NSPasteboard,
     cx: &mut AsyncApp,
 ) {
-    use objc2_app_kit::{NSImageView, NSScrollView};
+    use objc2_app_kit::NSImageView;
     let bytes = card_media::sample_webp();
     publish(board, &[&[("org.webmproject.webp", &bytes)]]);
     check(
@@ -710,22 +722,20 @@ async fn test_animated_preview(
         })
         .unwrap();
     key(panel, " ", 49, false);
-    let preview = || {
-        NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
-            .windows()
-            .iter()
-            .filter(|window| window.isVisible() && window.windowNumber() != panel.windowNumber())
-            .find_map(|window| {
-                let scroll = window.contentView()?.downcast::<NSScrollView>().ok()?;
-                let view = scroll.documentView()?.downcast::<NSImageView>().ok()?;
-                Some((window, scroll, view))
-            })
-    };
     check(
-        wait_until(&handle, cx, |_| preview().is_some()).await,
+        wait_until(&handle, cx, |sheet| image_scroll(sheet).is_some()).await,
         "Space opens the image canvas",
     );
-    let (window, scroll, view) = preview().unwrap();
+    let scroll = handle
+        .read_with(cx, |s, _| image_scroll(s))
+        .unwrap()
+        .unwrap();
+    let window = scroll.window().unwrap();
+    let view = scroll
+        .documentView()
+        .unwrap()
+        .downcast::<NSImageView>()
+        .unwrap();
     scroll.setMagnification(1.5);
     let before = view.image().unwrap();
     check(

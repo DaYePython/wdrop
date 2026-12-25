@@ -1,12 +1,19 @@
 use super::*;
 use crate::Runtime;
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, HighlightStyle, KeyDownEvent, MouseMoveEvent,
-    MouseUpEvent, Rgba, ScrollDelta, ScrollWheelEvent, StyledText, TextLayout,
+    AnyElement, ClipboardItem, HighlightStyle, KeyDownEvent, MouseMoveEvent, MouseUpEvent, Rgba,
+    StyledText, TextLayout,
 };
 use std::ops::Range;
 use wdrop_persistence::{PersistenceError, Representation};
 use wdrop_platform::PasteRequest;
+
+#[cfg(all(target_os = "macos", not(test)))]
+use crate::preview::ImageCanvas;
+#[cfg(any(not(target_os = "macos"), test))]
+mod image;
+#[cfg(any(not(target_os = "macos"), test))]
+use image::ImageCanvas;
 
 impl ManagementWindow {
     pub(super) fn outbox(&self) -> PathBuf {
@@ -235,6 +242,39 @@ pub(crate) fn preview_window_open(cx: &mut App) -> bool {
     cx.windows()
         .into_iter()
         .any(|window| window.downcast::<Preview>().is_some())
+}
+
+#[cfg(all(feature = "native-smoke", target_os = "macos", not(test)))]
+pub(crate) fn smoke_image_preview(
+    database: PathBuf,
+    item: &ItemSummary,
+    cx: &mut App,
+) -> objc2::rc::Retained<objc2_app_kit::NSScrollView> {
+    use objc2::Message;
+    let application =
+        objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
+    application.activate();
+    let db = loading::reader(&database).unwrap();
+    let version = db.data_version().unwrap();
+    let data = PreviewData::load(&database, &db, item.row_id, item.id, None).unwrap();
+    let options = WindowOptions {
+        window_min_size: Some(size(px(560.), px(320.))),
+        ..Default::default()
+    };
+    let handle = cx
+        .open_window(options, move |window, cx| {
+            cx.new(|cx| Preview::new(database, db, version, data, false, window, cx))
+        })
+        .unwrap();
+    handle
+        .update(cx, |_, window, _| {
+            window.activate_window();
+            Platform::window(window).unwrap().makeKeyAndOrderFront(None);
+        })
+        .unwrap();
+    handle
+        .read_with(cx, |view, _| view.image.as_ref().unwrap().scroll().retain())
+        .unwrap()
 }
 
 pub(crate) fn preview_window_active(cx: &mut App) -> bool {
@@ -538,6 +578,8 @@ pub(crate) struct PreviewData {
     item: ItemSummary,
     text: String,
     media: card_media::CardMedia,
+    #[cfg(all(target_os = "macos", not(test)))]
+    poster: Option<card_media::Poster>,
 }
 
 impl PreviewData {
@@ -563,8 +605,20 @@ impl PreviewData {
                 item
             }
         };
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Some(poster) = card_media::large_poster(path, &item) {
+            return Ok(Self {
+                item,
+                text: String::new(),
+                media: card_media::CardMedia::default(),
+                poster: Some(poster),
+            });
+        }
+        let media = card_media::load_media(path, &item, card_media::MediaTarget::Preview);
         let mut text = db.item_preview(&item)?;
+        // Keep the searchable transcript as a fallback for missing or unreadable pictures.
         if item.kind == "image"
+            && media.thumbnail.is_none()
             && let Some(ocr) = db.extracted_preview(&item)?
         {
             if !text.is_empty() {
@@ -575,8 +629,13 @@ impl PreviewData {
         if let Some((end, _)) = text.grapheme_indices(true).nth(20_000) {
             text.truncate(end);
         }
-        let media = card_media::load_media(path, &item, card_media::MediaTarget::Preview);
-        Ok(Self { item, text, media })
+        Ok(Self {
+            item,
+            text,
+            media,
+            #[cfg(all(target_os = "macos", not(test)))]
+            poster: None,
+        })
     }
 
     fn set_title(&self, window: &mut Window, chinese: bool) {
@@ -587,10 +646,6 @@ impl PreviewData {
         });
     }
 }
-
-const PREVIEW_IMAGE_HEIGHT: f32 = 320.0;
-const MIN_ZOOM: f32 = 1.0;
-const MAX_ZOOM: f32 = 8.0;
 
 fn char_boundary_floor(text: &str, index: usize) -> usize {
     let mut index = index.min(text.len());
@@ -657,9 +712,7 @@ struct Preview {
     focus: FocusHandle,
     data: PreviewData,
     chinese: bool,
-    zoom: f32,
-    offset: gpui::Point<gpui::Pixels>,
-    drag: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,
+    image: Option<ImageCanvas>,
     text_anchor: Option<usize>,
     text_selection: Range<usize>,
     _observation: Task<()>,
@@ -670,7 +723,7 @@ impl Preview {
         path: PathBuf,
         mut db: wdrop_persistence::DatabaseReader,
         mut version: i64,
-        data: PreviewData,
+        mut data: PreviewData,
         chinese: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -678,6 +731,7 @@ impl Preview {
         let focus = cx.focus_handle();
         window.focus(&focus);
         data.set_title(window, chinese);
+        let image = Self::open_image(&mut data, window, cx);
         let row = data.item.row_id;
         let id = data.item.id;
         let expected = id.is_none().then(|| data.item.clone());
@@ -701,15 +755,22 @@ impl Preview {
                 db = reader;
                 if weak
                     .update_in(cx, |view, window, cx| match update {
-                        Ok(data) => {
+                        Ok(mut data) => {
+                            if view.image.is_some()
+                                && !data.item.is_file
+                                && view.data.item == data.item
+                                && view.data.item.is_preview_only == data.item.is_preview_only
+                                && view.data.item.zone == data.item.zone
+                            {
+                                return;
+                            }
+                            view.image = None;
                             if let Some(old) = view.data.media.thumbnail.take() {
                                 cx.drop_image(old, Some(window));
                             }
                             data.set_title(window, chinese);
+                            view.image = Self::open_image(&mut data, window, cx);
                             view.data = data;
-                            view.zoom = 1.0;
-                            view.offset = point(px(0.), px(0.));
-                            view.drag = None;
                             view.text_anchor = None;
                             view.text_selection = 0..0;
                             cx.notify();
@@ -729,22 +790,24 @@ impl Preview {
             focus,
             data,
             chinese,
-            zoom: 1.0,
-            offset: point(px(0.), px(0.)),
-            drag: None,
+            image,
             text_anchor: None,
             text_selection: 0..0,
             _observation: observation,
         }
     }
 
-    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        if self.zoom <= MIN_ZOOM {
-            self.offset = point(px(0.), px(0.));
-            self.drag = None;
-        }
-        cx.notify();
+    #[cfg(all(target_os = "macos", not(test)))]
+    fn open_image(
+        data: &mut PreviewData,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ImageCanvas> {
+        let poster = data.poster.take()?;
+        let native = Platform::window(window)
+            .map_err(|error| eprintln!("Image preview: {error}"))
+            .ok()?;
+        ImageCanvas::new(&native, poster, None, cx)
     }
 
     fn selectable_text(
@@ -809,81 +872,6 @@ impl Preview {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
         }
     }
-
-    fn image_section(
-        &self,
-        image: card_media::PreviewImage,
-        width: gpui::Pixels,
-        dark: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let (natural_width, natural_height) = self.data.media.pixels.unwrap_or((4, 3));
-        let natural_width = natural_width.max(1) as f32;
-        let natural_height = natural_height.max(1) as f32;
-        let container_width = f32::from(width).max(120.0);
-        let fit = (container_width / natural_width).min(PREVIEW_IMAGE_HEIGHT / natural_height);
-        let zoom = self.zoom;
-        let shown_width = natural_width * fit * zoom;
-        let shown_height = natural_height * fit * zoom;
-        let left = (container_width - shown_width) / 2.0 + f32::from(self.offset.x);
-        let top = (PREVIEW_IMAGE_HEIGHT - shown_height) / 2.0 + f32::from(self.offset.y);
-        div()
-            .id("preview-image")
-            .relative()
-            .w_full()
-            .h(px(PREVIEW_IMAGE_HEIGHT))
-            .mb(px(12.))
-            .overflow_hidden()
-            .rounded(px(8.))
-            .bg(card_header_color(dark))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _window, cx| {
-                if !event.modifiers.control && !event.modifiers.platform {
-                    return;
-                }
-                let delta = match event.delta {
-                    ScrollDelta::Lines(delta) => delta.y,
-                    ScrollDelta::Pixels(delta) => f32::from(delta.y) / 40.0,
-                };
-                if delta == 0.0 {
-                    return;
-                }
-                let factor = if delta > 0.0 { 1.1 } else { 1.0 / 1.1 };
-                this.set_zoom(this.zoom * factor, cx);
-                cx.stop_propagation();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                    if this.zoom > MIN_ZOOM {
-                        this.drag = Some((event.position, this.offset));
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                if let Some((start, offset)) = this.drag {
-                    let x = f32::from(offset.x) + f32::from(event.position.x) - f32::from(start.x);
-                    let y = f32::from(offset.y) + f32::from(event.position.y) - f32::from(start.y);
-                    this.offset = point(px(x), px(y));
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
-                    this.drag = None;
-                }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(shown_width))
-                    .h(px(shown_height))
-                    .child(image),
-            )
-    }
 }
 
 impl Render for Preview {
@@ -892,15 +880,30 @@ impl Render for Preview {
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
+        if let Some(_image) = &self.image {
+            let canvas = div()
+                .id("preview-image")
+                .size_full()
+                .track_focus(&self.focus)
+                .bg(card_fill_color(dark));
+            #[cfg(any(not(target_os = "macos"), test))]
+            let canvas = _image.render(canvas, self, dark, window, cx);
+            return canvas.into_any_element();
+        }
         let item = &self.data.item;
         let title = item.title.clone();
         let kind = item.kind.clone();
         let kind = kind.as_str();
         let rich = self.data.media.rich.clone();
-        let image_width = window.viewport_size().width - px(40.);
         let image_section = self.data.media.preview_image(false, true).map(|image| {
-            self.image_section(image, image_width, dark, cx)
-                .into_any_element()
+            div()
+                .w_full()
+                .h(px(320.))
+                .mb(px(12.))
+                .overflow_hidden()
+                .rounded(px(8.))
+                .bg(card_header_color(dark))
+                .child(image)
         });
         let code = if rich.is_none() && matches!(kind, "text" | "link" | "color") {
             code_syntax::highlight(&self.data.text, item.category.as_deref(), dark)
@@ -984,7 +987,7 @@ impl Render for Preview {
         let drag_layout = selection_target.as_ref().map(|(layout, _)| layout.clone());
         let drag_text_len = selection_target.as_ref().map_or(0, |(_, text)| text.len());
         let root = div()
-            .id(self.data.item.id.unwrap())
+            .id(("preview", self.data.item.row_id as u64))
             .size_full()
             .overflow_y_scroll()
             .track_focus(&self.focus)
@@ -1064,61 +1067,6 @@ impl Render for Preview {
                 },
             )
             .when_some(image_section, |el, section| el.child(section))
-            .when(
-                self.data.media.thumbnail.is_some() && self.data.media.pixels.is_some(),
-                |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .mb(px(14.))
-                            .text_size(px(12.))
-                            .text_color(secondary_text_color(dark))
-                            .child(
-                                div()
-                                    .id("preview-zoom-out")
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .bg(card_header_color(dark))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                        this.set_zoom(this.zoom / 1.25, cx);
-                                    }))
-                                    .child("−"),
-                            )
-                            .child(
-                                div()
-                                    .min_w(px(48.))
-                                    .child(format!("{}%", (self.zoom * 100.0).round() as i32)),
-                            )
-                            .child(
-                                div()
-                                    .id("preview-zoom-in")
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .bg(card_header_color(dark))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                        this.set_zoom(this.zoom * 1.25, cx);
-                                    }))
-                                    .child("+"),
-                            )
-                            .child(
-                                div()
-                                    .id("preview-zoom-reset")
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .bg(card_header_color(dark))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                        this.set_zoom(1.0, cx);
-                                    }))
-                                    .child(localized("Actual Size", self.chinese, false)),
-                            ),
-                    )
-                },
-            )
             .when_some(body, |el, body| el.child(body))
             .when(self.data.item.text_character_count > 20_000, |el| {
                 el.child(
@@ -1132,6 +1080,6 @@ impl Render for Preview {
                         ),
                 )
             });
-        root
+        root.into_any_element()
     }
 }

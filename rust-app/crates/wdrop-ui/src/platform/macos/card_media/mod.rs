@@ -29,7 +29,7 @@ mod playback;
 mod tests;
 use image_source::Animation;
 pub(crate) use image_source::{Bitmap, Poster, large_poster};
-pub(crate) use playback::{PreviewImage, play};
+pub(crate) use playback::play;
 
 #[cfg(any(test, all(feature = "native-smoke", target_os = "macos")))]
 pub(crate) fn sample_webp() -> Vec<u8> {
@@ -57,6 +57,13 @@ pub(super) struct CardMedia {
     pub pixels: Option<(usize, usize)>,
     pub file_count: usize,
     pub rich: Option<RichText>,
+}
+
+#[cfg(test)]
+impl CardMedia {
+    pub(crate) fn is_animated(&self) -> bool {
+        self.animation.is_some()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +174,7 @@ fn read_preview(
         };
         if let Some(poster) = image_source::poster(&db, database, item, id, target) {
             media.thumbnail = Some(poster.bitmap.render()?);
+            media.pixels = poster.pixels;
             media.animation = poster.animation;
         } else {
             media.thumbnail = file_thumbnail(&db, database.parent()?, id);

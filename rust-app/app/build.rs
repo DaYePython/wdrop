@@ -4,6 +4,10 @@ use std::{env, fs, io::Cursor, path::PathBuf, process::Command};
 const ICON_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+        return;
+    }
     let icon_source =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir is set"))
             .join("../../Design/Icons/app-icon-1024-masked.png");

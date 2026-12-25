@@ -46,7 +46,11 @@ pub(super) fn main() {
     db.add_text("Library text", None).unwrap();
     drop(db);
     let argument = std::env::args_os().nth(1);
-    if argument.as_deref() == Some(std::ffi::OsStr::new("--clipboard-only")) {
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--image-preview")) {
+        wdrop_ui::native_smoke::run_image_preview(paths, move || drop(directory));
+    } else if argument.as_deref() == Some(std::ffi::OsStr::new("--image-preview-library")) {
+        wdrop_ui::native_smoke::run_image_preview_library(paths, move || drop(directory));
+    } else if argument.as_deref() == Some(std::ffi::OsStr::new("--clipboard-only")) {
         wdrop_ui::native_smoke::run_clipboard(paths, move || drop(directory));
     } else {
         wdrop_ui::native_smoke::run(paths, argument.map(std::path::PathBuf::from), move || {

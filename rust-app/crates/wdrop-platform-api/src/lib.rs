@@ -33,6 +33,18 @@ pub struct Capabilities {
 
 pub type DropCollection = ([u8; 16], String, String);
 
+/// A word in reading order on the current preview. Coordinates are fractions of
+/// the decoded image, measured from its top left, independent of viewport zoom.
+#[derive(Clone, Debug)]
+pub struct ImageTextWord {
+    pub text: String,
+    pub line: usize,
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LargeFileChoice {
     Copy,

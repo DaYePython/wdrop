@@ -1,15 +1,89 @@
 use super::*;
+use block2::{Block, RcBlock};
 use objc2::{
-    AnyThread, MainThreadMarker, MainThreadOnly, class, msg_send, rc::Allocated, rc::Retained,
+    AnyThread, MainThreadMarker, MainThreadOnly, Message, class, msg_send, rc::Allocated,
+    rc::Retained,
 };
 use objc2_app_kit::{
-    NSBackingStoreType, NSImage, NSImageCacheMode, NSImageScaling, NSImageView, NSPanel,
-    NSStatusWindowLevel, NSTextView, NSView, NSWindowStyleMask,
+    NSBackingStoreType, NSImage, NSImageCacheMode, NSImageView, NSPanel, NSScrollView,
+    NSStatusWindowLevel, NSTextView, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL};
 
 #[link(name = "Quartz", kind = "framework")]
 unsafe extern "C" {}
+
+unsafe extern "C" {
+    fn wdrop_image_canvas_create(
+        parent: &NSView,
+        poster: &NSImage,
+        still: bool,
+        command: Option<&Block<dyn Fn(u16)>>,
+    ) -> *mut NSView;
+    fn wdrop_image_canvas_scroll(host: &NSView) -> *const NSScrollView;
+}
+
+pub(crate) struct ImageCanvas {
+    host: Retained<NSView>,
+    _playback: Option<Task<()>>,
+}
+
+impl ImageCanvas {
+    pub(crate) fn new(
+        window: &NSWindow,
+        poster: card_media::Poster,
+        command: Option<&Block<dyn Fn(u16)>>,
+        cx: &mut App,
+    ) -> Option<Self> {
+        let parent = window.contentView()?;
+        let image = native_frame(poster.bitmap);
+        // SAFETY: AppKit views are main-thread only. Swift returns a +1 host and
+        // retains the optional command block until it detaches from the window.
+        let host = unsafe {
+            Retained::from_raw(wdrop_image_canvas_create(
+                &parent,
+                &image,
+                poster.animation.is_none(),
+                command,
+            ))?
+        };
+        let mut canvas = Self {
+            host,
+            _playback: None,
+        };
+        if let Some(animation) = poster.animation {
+            let view = canvas
+                .scroll()
+                .documentView()?
+                .downcast::<NSImageView>()
+                .ok()?;
+            canvas._playback = Some(card_media::play(
+                animation,
+                Some(window.retain()),
+                false,
+                cx,
+                Some,
+                move |frame, _| {
+                    let next = frame.map(native_frame);
+                    view.setImage(Some(next.as_deref().unwrap_or(&image)));
+                    true
+                },
+            ));
+        }
+        Some(canvas)
+    }
+
+    pub(crate) fn scroll(&self) -> &NSScrollView {
+        // SAFETY: The immutable scroll view is owned by this host for its lifetime.
+        unsafe { &*wdrop_image_canvas_scroll(&self.host) }
+    }
+}
+
+impl Drop for ImageCanvas {
+    fn drop(&mut self) {
+        self.host.removeFromSuperview();
+    }
+}
 
 struct FilePreview(Retained<NSView>);
 
@@ -40,11 +114,12 @@ impl Drop for FilePreview {
 #[derive(Default)]
 pub(super) struct QuickLook {
     file: Option<FilePreview>,
+    pub(crate) canvas: Option<ImageCanvas>,
     panel: Option<Retained<NSPanel>>,
     selection: Option<(u64, i64)>,
     displayed_image: Option<ItemSummary>,
     task: Option<Task<()>>,
-    playback: Option<Task<()>>,
+    commands: Option<Task<()>>,
 }
 
 impl Drop for QuickLook {
@@ -56,6 +131,13 @@ impl Drop for QuickLook {
 }
 
 impl SheetWindow {
+    pub(super) fn preview_is_visible(&self) -> bool {
+        self.quick_look
+            .as_ref()
+            .and_then(|preview| preview.panel.as_ref())
+            .is_some_and(|panel| panel.isVisible())
+    }
+
     pub(super) fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         if self.quick_look.take().is_none() && !self.loading && self.selection.current().is_some() {
             self.quick_look = Some(QuickLook::default());
@@ -89,7 +171,8 @@ impl SheetWindow {
             return;
         }
         preview.displayed_image = None;
-        preview.playback = None;
+        preview.commands = None;
+        preview.canvas = None;
         preview.file = None;
         if let Some(panel) = preview.panel.take() {
             panel.orderOut(None);
@@ -122,8 +205,8 @@ impl SheetWindow {
                 if let (Ok((item, text, image, file)), Ok(parent)) =
                     (result, Platform::window(window))
                 {
-                    preview.show(parent.frame(), &item.title, text, image, file, cx);
-                    if preview.playback.is_some() && !item.is_file {
+                    preview.show(parent.frame(), &item.title, text, image, file, window, cx);
+                    if preview.canvas.is_some() && !item.is_file {
                         preview.displayed_image = Some(item);
                     }
                 } else {
@@ -154,28 +237,68 @@ impl QuickLook {
         text: String,
         data: Option<card_media::Poster>,
         file: Option<PathBuf>,
-        cx: &mut App,
+        window: &Window,
+        cx: &mut Context<SheetWindow>,
     ) {
         let mtm = MainThreadMarker::new().expect("GPUI window update runs on main thread");
-        let width = sheet.size.width.min(640.);
+        let width = sheet
+            .size
+            .width
+            .min(if data.is_some() { 680. } else { 640. });
         let frame = NSRect::new(
             NSPoint::new(
                 sheet.origin.x + (sheet.size.width - width) / 2.,
                 sheet.origin.y + sheet.size.height + 12.,
             ),
-            NSSize::new(width, 340.),
+            NSSize::new(width, if data.is_some() { 470. } else { 340. }),
         );
+        let mut style = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::NonactivatingPanel
+            | NSWindowStyleMask::Resizable;
+        if data.is_some() {
+            style |= NSWindowStyleMask::Closable;
+        }
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
             frame,
-            NSWindowStyleMask::Titled
-                | NSWindowStyleMask::NonactivatingPanel
-                | NSWindowStyleMask::Resizable,
+            style,
             NSBackingStoreType::Buffered,
             false,
         );
         panel.setTitle(&NSString::from_str(title));
         panel.setLevel(NSStatusWindowLevel);
+        if let Some(poster) = data {
+            // SAFETY: QuickLook retains the panel across close notifications.
+            unsafe { panel.setReleasedWhenClosed(false) };
+            panel.setContentMinSize(NSSize::new(560., 320.));
+            let (send, commands) = async_channel::unbounded();
+            let command = RcBlock::new(move |code: u16| {
+                // A closed receiver means the user has already switched images.
+                let _ = send.try_send(code);
+            });
+            self.canvas = ImageCanvas::new(&panel, poster, Some(&command), cx);
+            self.commands = Some(cx.spawn_in(window, async move |weak, cx| {
+                while let Ok(code) = commands.recv().await {
+                    if weak
+                        .update_in(cx, |sheet, window, cx| match code {
+                            123 => sheet.step(-1, false, cx),
+                            124 => sheet.step(1, false, cx),
+                            53 => {
+                                sheet.close_preview(cx);
+                                sheet.present(window, true, cx);
+                            }
+                            _ => {}
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+            panel.makeKeyAndOrderFront(None);
+            self.panel = Some(panel);
+            return;
+        }
         panel.setBecomesKeyOnlyIfNeeded(true);
         if let Some(path) = file
             && let Some(view) =
@@ -189,31 +312,7 @@ impl QuickLook {
         }
         let scroll = NSTextView::scrollableTextView(mtm);
         scroll.setFrameSize(frame.size);
-        if let Some(poster) = data {
-            let image = native_frame(poster.bitmap);
-            let view = NSImageView::new(mtm);
-            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-            view.setFrameSize(frame.size);
-            view.setImage(Some(&image));
-            scroll.setDocumentView(Some(&view));
-            scroll.setAllowsMagnification(true);
-            scroll.setMinMagnification(0.25);
-            scroll.setMaxMagnification(8.);
-            if let Some(animation) = poster.animation {
-                self.playback = Some(card_media::play(
-                    animation,
-                    Some(panel.clone().into_super()),
-                    false,
-                    cx,
-                    Some,
-                    move |frame, _| {
-                        let next = frame.map(native_frame);
-                        view.setImage(Some(next.as_deref().unwrap_or(&image)));
-                        true
-                    },
-                ));
-            }
-        } else if let Some(view) = scroll
+        if let Some(view) = scroll
             .documentView()
             .and_then(|v| v.downcast::<NSTextView>().ok())
         {
