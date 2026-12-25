@@ -8,7 +8,7 @@
 
 #### 新增
 
-- Windows x64 版支持剪贴板历史、暂存架和资料库，可从系统托盘打开 wdrop。
+- Windows x64 安装包会一起安装 wdrop 和 MCP 助手。可从系统托盘打开 wdrop，使用剪贴板历史、暂存架和资料库。
 - Windows 版可在「设置 → 通用」中手动检查更新或关闭自动检查。发现新版本后，可立即安装、稍后提醒或跳过此版本。
 
 #### 改进
@@ -20,7 +20,7 @@
 
 #### Added
 
-- Windows x64 now supports clipboard history, Shelf and Library. Open wdrop from the system tray.
+- The Windows x64 installer includes wdrop and its MCP helper. Open wdrop from the system tray to access clipboard history, Shelf and Library.
 - On Windows, check for updates manually or turn off automatic checks in Settings → General. When an update is available, install it, ask for a reminder or skip that version.
 
 #### Improved

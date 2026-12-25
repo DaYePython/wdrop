@@ -2,7 +2,6 @@ name: Release
 
 on:
   push:
-    branches: ["codex/windows-updater-release"]
     tags: ["v*.*.*"]
   workflow_dispatch:
     inputs:
@@ -10,6 +9,11 @@ on:
         description: Release version
         required: true
         type: string
+      draft:
+        description: Create the version tag and stage the assets in a draft release
+        required: false
+        default: true
+        type: boolean
       build_number:
         description: Optional numeric CFBundleVersion
         required: false
@@ -34,7 +38,7 @@ permissions:
   contents: read
 
 env:
-  PUBLISH_RELEASE: ${{ github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
+  DRAFT: ${{ inputs.draft == true }}
   WDROP_SIGN_RELEASE: ${{ vars.WDROP_SIGN_RELEASE || 'false' }}
   WDROP_UPDATE_REPOSITORY: ${{ github.repository }}
 
@@ -44,26 +48,37 @@ concurrency:
 
 jobs:
   windows:
+    if: github.ref == 'refs/heads/release' || github.ref_type == 'tag'
     runs-on: windows-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Resolve release version
         id: meta
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [[ "$PUBLISH_RELEASE" == true ]]; then
-            VERSION="${INPUT_VERSION:-$GITHUB_REF_NAME}"
-          else
-            VERSION=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
-          fi
+          VERSION="${INPUT_VERSION:-$GITHUB_REF_NAME}"
           VERSION="${VERSION#v}"
           if [[ ! "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
             echo '::error::Expected a version such as 1.5.0'
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/release; then
+            echo '::error::Rust releases must use a commit on the release branch.'
+            exit 1
+          fi
+          if [[ "$VERSION" != "$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)" ]]; then
+            echo '::error::Release version must match the Rust workspace version.'
+            exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/v$VERSION" && [[ "$(git rev-parse "refs/tags/v$VERSION^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+            echo '::error::This version tag already points to another commit.'
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -108,37 +123,53 @@ jobs:
           WDROP_UPDATE_VERSION: ${{ steps.meta.outputs.version }}
           WDROP_APP_DATA_DIRECTORY: wdrop
         run: cargo build --locked --release -p wdrop -p wdrop-mcp
-      - name: Name Windows release asset
-        shell: pwsh
-        run: Copy-Item 'target/release/wdrop.exe' 'target/release/wdrop-${{ steps.meta.outputs.version }}-windows-x64.exe'
-      - name: Sign and verify Windows executables
-        if: env.WDROP_SIGN_RELEASE == 'true'
+      - name: Package Windows app and MCP helper in one installer
         shell: pwsh
         env:
-          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
-          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+          WINDOWS_SIGNING_PFX_BASE64: ${{ env.WDROP_SIGN_RELEASE == 'true' && secrets.WINDOWS_SIGNING_PFX_BASE64 || '' }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ env.WDROP_SIGN_RELEASE == 'true' && secrets.WINDOWS_SIGNING_PFX_PASSWORD || '' }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          $installer = "target/release/wdrop-$($env:RELEASE_VERSION)-windows-x64-setup.exe"
           $pfx = Join-Path $env:RUNNER_TEMP 'wdrop-signing.pfx'
-          $exe = "target/release/wdrop-$($env:RELEASE_VERSION)-windows-x64.exe"
+          function Sign-ReleaseFile($file) {
+            signtool.exe sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfx /p $env:WINDOWS_SIGNING_PFX_PASSWORD $file
+            if ($LASTEXITCODE -ne 0) { throw "Signing failed for $file" }
+            signtool.exe verify /pa $file
+            if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $file" }
+          }
           try {
-            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_BASE64))
-            foreach ($file in $exe, 'target/release/wdrop-mcp.exe') {
-              signtool.exe sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfx /p $env:WINDOWS_SIGNING_PFX_PASSWORD $file
-              if ($LASTEXITCODE -ne 0) { throw "Signing failed for $file" }
-              signtool.exe verify /pa $file
-              if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $file" }
+            if ($env:WDROP_SIGN_RELEASE -eq 'true') {
+              [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_BASE64))
+              Sign-ReleaseFile 'target/release/wdrop.exe'
+              Sign-ReleaseFile 'target/release/wdrop-mcp.exe'
             }
+            & $compiler "/DReleaseVersion=$env:RELEASE_VERSION" 'Scripts\wdrop.iss'
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
+            if ($env:WDROP_SIGN_RELEASE -eq 'true') { Sign-ReleaseFile $installer }
           } finally {
             Remove-Item $pfx -Force -ErrorAction SilentlyContinue
           }
-      - name: Upload Windows executables
+      - name: Verify both installed binaries against the build
+        shell: pwsh
+        run: |
+          $destination = Join-Path $env:RUNNER_TEMP 'wdrop-install'
+          $installer = 'target/release/wdrop-${{ steps.meta.outputs.version }}-windows-x64-setup.exe'
+          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$destination`"")
+          $process = Start-Process $installer -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Setup exited with $($process.ExitCode)" }
+          foreach ($file in 'wdrop.exe', 'wdrop-mcp.exe') {
+            $expected = Get-FileHash "target/release/$file" -Algorithm SHA256
+            $installed = Get-FileHash (Join-Path $destination $file) -Algorithm SHA256
+            if ($installed.Hash -ne $expected.Hash) { throw "Installed $file differs from the build" }
+            Write-Host "Verified $file $($installed.Hash)"
+          }
+      - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: wdrop-windows
-          path: |
-            target/release/wdrop-${{ steps.meta.outputs.version }}-windows-x64.exe
-            target/release/wdrop-mcp.exe
+          path: target/release/wdrop-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
   release:
@@ -254,7 +285,7 @@ jobs:
           if [[ "${{ steps.notary.outputs.use_asc }}" != "true" ]]; then unset ASC_KEY_PATH; fi
           Scripts/release-rust.sh "$VERSION" \
             "${{ steps.meta.outputs.build_number }}" "${{ steps.meta.outputs.revision }}"
-      - name: Download Windows executables
+      - name: Download Windows installer
         uses: actions/download-artifact@v4
         with:
           name: wdrop-windows
@@ -262,7 +293,7 @@ jobs:
       - name: Prepare checksums and release notes
         run: |
           OUTPUT=".build/release/$VERSION"
-          (cd "$OUTPUT" && shasum -a 256 "wdrop-$VERSION.dmg" "wdrop-$VERSION-windows-x64.exe" wdrop-mcp.exe > SHA256SUMS)
+          (cd "$OUTPUT" && shasum -a 256 "wdrop-$VERSION.dmg" "wdrop-$VERSION-windows-x64-setup.exe" > SHA256SUMS)
           python3 - "$VERSION" > "$RUNNER_TEMP/release-notes.md" <<'PY'
           import os, re, sys
           version = sys.argv[1]
@@ -272,16 +303,15 @@ jobs:
           print()
           print("---")
           print("- macOS 14 or later, Apple silicon and Intel universal app")
-          print("- Windows x64 executable and wdrop-mcp.exe helper")
+          print("- Windows x64 安装包内含 wdrop 和 MCP 助手。")
+          print("- The Windows x64 installer includes wdrop and its MCP helper.")
           if os.environ["WDROP_SIGN_RELEASE"] != "true":
               print("- macOS 使用临时签名，请从本仓库的 Releases 手动下载更新。Windows 程序未签名。")
-              print("- The Mac app is ad-hoc signed. Download Mac updates from this repository’s Releases page. The Windows executables are unsigned.")
-          print("- 将 wdrop-mcp.exe 放在主程序同一目录即可启用 Agent 和 MCP。")
-          print("- Place wdrop-mcp.exe beside the Windows app to enable Agent and MCP access.")
+              print("- The Mac app is ad-hoc signed. Download Mac updates from this repository’s Releases page. The Windows installer is unsigned.")
           print("- SHA-256 checksums are in SHA256SUMS.")
           PY
       - name: Upload release candidate
-        if: env.PUBLISH_RELEASE != 'true'
+        if: env.DRAFT == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: wdrop-${{ env.VERSION }}
@@ -289,7 +319,7 @@ jobs:
           if-no-files-found: error
       - name: Sign and validate the Sparkle appcast
         id: appcast
-        if: env.PUBLISH_RELEASE == 'true' && env.WDROP_SIGN_RELEASE == 'true' && inputs.skip_sparkle != true && inputs.prerelease != true
+        if: env.DRAFT != 'true' && env.WDROP_SIGN_RELEASE == 'true' && inputs.skip_sparkle != true && inputs.prerelease != true
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
@@ -306,21 +336,34 @@ jobs:
           python3 Scripts/update-appcast-notes.py --changelog CHANGELOG.md \
             --appcast "$PAGES_DIR/appcast.xml" --version "$VERSION" \
             --build "${{ steps.meta.outputs.build_number }}" --revision "${{ steps.meta.outputs.revision }}"
-      - name: Publish GitHub Release
-        if: env.PUBLISH_RELEASE == 'true'
+      - name: Tag the release commit and upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v$VERSION"
           OUTPUT=".build/release/$VERSION"
-          ASSETS=("$OUTPUT/wdrop-$VERSION.dmg" "$OUTPUT/wdrop-$VERSION-windows-x64.exe" "$OUTPUT/wdrop-mcp.exe" "$OUTPUT/SHA256SUMS")
+          ASSETS=("$OUTPUT/wdrop-$VERSION.dmg" "$OUTPUT/wdrop-$VERSION-windows-x64-setup.exe" "$OUTPUT/SHA256SUMS")
           FLAGS=(--title "wdrop $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md")
-          if [[ "${{ inputs.prerelease }}" == "true" ]]; then FLAGS+=(--prerelease); else FLAGS+=(--prerelease=false --latest); fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            gh release edit "$TAG" --draft=false "${FLAGS[@]}"
+          if [[ "$DRAFT" == true ]]; then
+            FLAGS+=(--draft)
+          elif [[ "${{ inputs.prerelease }}" == true ]]; then
+            FLAGS+=(--prerelease)
           else
-            gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" "${FLAGS[@]}"
+            FLAGS+=(--prerelease=false --latest)
+          fi
+          if [[ "$GITHUB_REF_TYPE" == branch ]]; then
+            git push origin "HEAD:refs/tags/$TAG"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [[ "$DRAFT" == true && "$(gh release view "$TAG" --json isDraft -q .isDraft)" != true ]]; then
+              echo '::error::Cannot replace a published release with a draft.'
+              exit 1
+            fi
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            if [[ "$DRAFT" != true ]]; then FLAGS+=(--draft=false); fi
+            gh release edit "$TAG" "${FLAGS[@]}"
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --verify-tag --target release "${FLAGS[@]}"
           fi
       - name: Publish Sparkle appcast after release assets are available
         if: steps.appcast.outcome == 'success'
@@ -333,7 +376,7 @@ jobs:
             git -C "$PAGES_DIR" push origin HEAD:refs/heads/gh-pages
           fi
       - name: Notify Kettu on failure
-        if: failure() && env.PUBLISH_RELEASE == 'true'
+        if: failure() && env.DRAFT != 'true'
         continue-on-error: true
         env:
           KETTU_WEBHOOK_URL: ${{ secrets.KETTU_WEBHOOK_URL }}

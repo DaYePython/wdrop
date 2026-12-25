@@ -17,11 +17,11 @@ The default history limits are 30 days, 5,000 entries, and 2,048 MB. Sensitive e
 
 ## Release the Rust app
 
-The [Release workflow](.github/workflows/release.yml) packages the macOS universal DMG, the Windows x64 executable, `wdrop-mcp.exe` and `SHA256SUMS`. On Windows, place the helper beside the main executable to use Agent access.
+The [Release workflow](.github/workflows/release.yml) packages the macOS universal DMG, one Windows x64 installer and `SHA256SUMS`. The [Inno Setup installer](Scripts/wdrop.iss) installs `wdrop.exe` and `wdrop-mcp.exe` together for the current user. In-app updates verify the installer and run it to upgrade both files.
 
-Push to `codex/windows-updater-release` to build a candidate from the workspace version in `Cargo.toml`. Download the `wdrop-<version>` artifact from Actions. Pushing a `vX.Y.Z` tag or running **Run workflow** with a version publishes a GitHub Release. Keep `Cargo.toml`, `Cargo.lock` and both languages in `CHANGELOG.md` in sync.
+Use `main` to sync the Swift upstream. Prepare Rust releases on `release` and keep `Cargo.toml`, `Cargo.lock` and both languages in `CHANGELOG.md` in sync. In **Actions → Release → Run workflow**, select `release` and enter the workspace version. The default draft run creates the `vX.Y.Z` tag on the built commit and attaches the files to a GitHub release draft. Pushing a version tag directly or clearing the draft option publishes the release.
 
-By default the Mac app uses ad-hoc signing and opens this repository’s Releases page for manual updates. The Windows executables are unsigned and the updater requires a matching SHA-256 checksum. To build the Mac DMG locally, run `WDROP_UPDATE_REPOSITORY=DaYePython/wdrop Scripts/release-rust.sh 1.5.0 34`.
+By default the Mac app uses ad-hoc signing and opens this repository’s Releases page for manual updates. The Windows installer is unsigned and the updater requires a matching SHA-256 checksum. To build the Mac DMG locally, run `WDROP_UPDATE_REPOSITORY=DaYePython/wdrop Scripts/release-rust.sh 1.5.0 34`.
 
 To enable signed builds, set the repository variable `WDROP_SIGN_RELEASE` to `true` and configure the following under **Settings → Secrets and variables → Actions**.
 

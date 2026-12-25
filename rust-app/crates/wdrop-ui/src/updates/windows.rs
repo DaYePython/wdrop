@@ -1,6 +1,6 @@
 use super::{App, AppContext, Entity, Path, UpdateRuntime, Updater};
 use gpui_updater::{
-    CodeSigning, DriverEvent, DriverEvents, EngineConfig, Error, GitHubSource, Release,
+    Artifact, CodeSigning, DriverEvent, DriverEvents, EngineConfig, Error, GitHubSource, Release,
     UpdateDriver, UpdateEngine, UpdateError, UpdateStatus, Verification, Version,
 };
 use std::{
@@ -14,11 +14,14 @@ use wdrop_platform::{Platform, UpdateAgentGuard};
 const AUTOMATIC_UPDATES: &str = "updates.automaticallyChecks";
 const SKIPPED_UPDATE: &str = "updates.skippedVersion";
 const CHECK_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
+const INSTALLER_SUFFIX: &str = "-windows-x64-setup.exe";
 
 pub(crate) fn create(database: &Path, cx: &mut App) -> Option<Entity<Updater>> {
     let (owner, repo) = option_env!("WDROP_UPDATE_REPOSITORY")?.split_once('/')?;
     let source = GitHubSource::new(owner, repo)
-        .asset_contains("-windows-x64.exe")
+        // Request the release list so an empty repository is distinct from a missing one.
+        .delta_history(1)
+        .asset_contains(INSTALLER_SUFFIX)
         .with_checksums("SHA256SUMS");
     let version = option_env!("WDROP_UPDATE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
     let mut config =
@@ -51,9 +54,9 @@ struct WindowsUpdateState {
     busy: bool,
 }
 
-// Hold both guards across the executable swap. On failure, unlock files before resuming Agent.
+// Keep both guards until Setup starts. On failure, unlock files before resuming Agent.
 struct InstallHandoff {
-    restart_path: PathBuf,
+    installer: Artifact,
     _files: UpdateFileOperationLock,
     _agent: UpdateAgentGuard,
 }
@@ -77,7 +80,11 @@ impl UpdateDriver for WindowsUpdateDriver {
         let engine = self.engine.clone();
         let state = self.state.clone();
         std::thread::spawn(move || {
-            let result = engine.check();
+            let result = match engine.check() {
+                // gpui-updater 0.4.4 returns this when there are no stable, published releases.
+                Err(Error::Parse(message)) if message == "repository has no releases" => Ok(None),
+                result => result,
+            };
             let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
             state.busy = false;
             match result {
@@ -115,7 +122,7 @@ impl UpdateDriver for WindowsUpdateDriver {
             total: None,
         });
         std::thread::spawn(move || {
-            let result = install_release(&engine, &root, &release, &events);
+            let result = stage_installer(&engine, &root, &release, &events);
             let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
             state.busy = false;
             match result {
@@ -137,7 +144,10 @@ impl UpdateDriver for WindowsUpdateDriver {
             .handoff
             .take();
         let Some(handoff) = handoff else { return };
-        match std::process::Command::new(&handoff.restart_path)
+        // The engine's EXE installer replaces the running file. Our setup program
+        // installs both binaries and relaunches wdrop after a successful upgrade.
+        match std::process::Command::new(handoff.installer.path())
+            .args(["/SILENT", "/NORESTART"])
             .env("WDROP_UPDATE_RESTART", "1")
             .spawn()
         {
@@ -146,32 +156,30 @@ impl UpdateDriver for WindowsUpdateDriver {
                 drop(handoff);
                 events.emit(DriverEvent::Failed(UpdateError::new(
                     gpui_updater::ErrorKind::Install,
-                    format!("Could not restart wdrop: {error}"),
+                    format!("Could not start the wdrop installer: {error}"),
                 )));
             }
         }
     }
 }
 
-fn install_release(
+fn stage_installer(
     engine: &UpdateEngine<GitHubSource>,
     root: &Path,
     release: &Release,
     events: &DriverEvents,
 ) -> Result<InstallHandoff, Error> {
-    engine.check_location(release)?;
-    let artifact = engine.download(release, |downloaded, total| {
+    if !release.asset.name.ends_with(INSTALLER_SUFFIX) {
+        return Err(Error::Payload("Expected the Windows x64 installer".into()));
+    }
+    let installer = engine.download(release, |downloaded, total| {
         events.emit(DriverEvent::Downloading { downloaded, total });
     })?;
     events.emit(DriverEvent::Installing);
     let agent = Platform::suspend_agent_for_update().map_err(Error::Install)?;
     let files = UpdateFileOperationLock::wait(root)?;
-    let installed = engine.install(&artifact)?;
-    let restart_path = installed
-        .restart_path
-        .ok_or_else(|| Error::Install("Missing restart path".into()))?;
     Ok(InstallHandoff {
-        restart_path,
+        installer,
         _files: files,
         _agent: agent,
     })

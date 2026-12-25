@@ -45,7 +45,7 @@
 - AI 类目试算遇到连接、限流或服务错误时，可在当前页面继续未完成的请求。已处理结果仅保存在内存中，继续前重新核对授权范围和条目状态。取消、离开页面或更改分类配置会使进度失效。
 
 - 默认启动使用可写数据目录并显示底部栏。显式指定数据目录时以只读模式打开，命令行路径优先于 `WDROP_DATA_DIRECTORY`。`--` 后的参数按路径解析。
-- [更新服务](crates/wdrop-ui/src/updates.rs)只在可写模式下启动。macOS 签名版复用 Sparkle 2 会话，临时签名发布包从设置页打开仓库的 Releases。Windows 通过 `gpui-updater` 校验 EXE 的 SHA-256，签名版还校验发布者。Linux 保留不可用接口。安装前暂停 Agent 并取得文件操作独占锁，失败时恢复访问。
+- [更新服务](crates/wdrop-ui/src/updates.rs)只在可写模式下启动。macOS 签名版复用 Sparkle 2 会话，临时签名发布包从设置页打开仓库的 Releases。Windows 通过 `gpui-updater` 校验安装包的 SHA-256，签名版还校验发布者。由安装器一起更新主程序和 MCP 助手。Linux 保留不可用接口。安装前暂停 Agent 并取得文件操作独占锁，启动安装器失败时恢复访问。
 - [正式发布](../README.rust.md#release-the-rust-app)使用 `wdrop` 数据目录。macOS 沿用 `com.yepyeel.wdrop` 偏好域。开发包默认使用 `wdrop-rust-dev`，构建主程序和 MCP 助手时要使用相同的数据目录名。
 - `--autostart` 跳过首次使用引导，在可写模式下按偏好录制并运行后台服务。托盘不可见且没有成功注册的全局快捷键时显示底部栏，确保用户能打开应用。
 - [Windows 登录启动](crates/wdrop-platform-windows/src/login.rs) 仅管理当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `wdrop-rust-dev` 值。启动命令使用带引号的可执行文件绝对路径和 `--autostart`。注册表测试使用临时子键。
