@@ -102,6 +102,49 @@ fn until(
 }
 
 #[test]
+fn cancelling_while_waiting_dismisses_both_prompts_and_invalidates_late_approval() {
+    let mut a = DeviceFixture::new();
+    let mut b = DeviceFixture::new();
+    until(&mut a, &mut b, |a, b| a.sees(b) && b.sees(a));
+    let prompts = |a: &DeviceFixture, b: &DeviceFixture| {
+        a.engine.status().confirmations.len() == 1 && b.engine.status().confirmations.len() == 1
+    };
+    a.engine.command(Command::Pair(b.engine.identity.key));
+    until(&mut a, &mut b, prompts);
+    let old = b.engine.status().confirmations[0].ticket;
+    a.decide(true);
+    assert!(a.engine.status().confirmations[0].approved);
+    assert!(!a.connected() && !b.connected());
+    a.decide(false);
+    let cancelled = Instant::now();
+    until(&mut a, &mut b, |a, b| {
+        if cancelled.elapsed() >= Duration::from_secs(2) {
+            panic!(
+                "peer prompt survived cancellation: {:?} {:?}",
+                a.engine.status().confirmations,
+                b.engine.status().confirmations
+            );
+        }
+        a.engine.status().confirmations.is_empty() && b.engine.status().confirmations.is_empty()
+    });
+    b.engine.command(Command::Pair(a.engine.identity.key));
+    until(&mut a, &mut b, prompts);
+    let left = &a.engine.status().confirmations[0].code;
+    let right = &b.engine.status().confirmations[0].code;
+    assert_eq!(left, right);
+    assert_eq!(left.bytes().filter(u8::is_ascii_digit).count(), 8);
+    assert!(
+        left.bytes()
+            .all(|digit| digit.is_ascii_digit() || digit == b' ')
+    );
+    b.engine.command(Command::Decide(old, true));
+    assert!(!b.engine.status().confirmations[0].approved);
+    a.decide(true);
+    b.decide(true);
+    until(&mut a, &mut b, |a, b| a.connected() && b.connected());
+}
+
+#[test]
 fn multicast_pair_reject_replay_reconnect_copy_and_unpair() {
     let mut a = DeviceFixture::new();
     let mut b = DeviceFixture::new();

@@ -142,14 +142,44 @@ fn run(
         socket: socket.try_clone()?,
         answer,
     }))?;
-    let grant = decision
-        .recv_timeout(CONFIRM_TIMEOUT)
-        .unwrap_or(Grant::Reject);
+    let mut peer_grant = None;
+    let grant = loop {
+        match decision.recv_timeout(Duration::from_millis(25)) {
+            Ok(grant) => break grant,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Grant::Reject,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+
+        socket.set_read_timeout(Some(Duration::from_millis(25)))?;
+        let mut byte = [0; 1];
+        match socket.peek(&mut byte) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {
+                socket.set_read_timeout(Some(TIMEOUT))?;
+                let received: Grant = channel.receive(128)?;
+                if received != Grant::Allow {
+                    return Ok(());
+                }
+                peer_grant = Some(received);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    };
+
+    socket.set_read_timeout(Some(CONFIRM_TIMEOUT + TIMEOUT))?;
     channel.send(&grant)?;
     if grant != Grant::Allow {
         return Ok(());
     }
-    match channel.receive::<Grant>(128)? {
+    match match peer_grant {
+        Some(grant) => grant,
+        None => channel.receive::<Grant>(128)?,
+    } {
         Grant::UnknownPair if initiator && hello.session.is_some() => {
             return notify(Message::Revoked);
         }

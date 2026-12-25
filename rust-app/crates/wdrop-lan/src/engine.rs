@@ -193,8 +193,22 @@ impl Engine {
             }
             Command::Decide(ticket, accept) => {
                 if !accept {
-                    self.links.retain(|_,link| {
-                        link.confirmation.as_ref().is_none_or(|p|p.view.ticket!=ticket)
+                    for link in self.links.values() {
+                        if let Some(pending) = &link.confirmation
+                            && pending.view.ticket == ticket
+                        {
+                            if pending.answer.send(Grant::Reject).is_err()
+                                && let Some(socket) = &link.socket
+                            {
+                                let _ = socket.shutdown(Shutdown::Both);
+                            }
+                            break;
+                        }
+                    }
+                    self.links.retain(|_, link| {
+                        link.confirmation
+                            .as_ref()
+                            .is_none_or(|p| p.view.ticket != ticket)
                     });
                     return;
                 }
