@@ -16,4 +16,3 @@ socket2 = { version = "0.6", features = ["all"] }
 tempfile = "3"
 uuid.workspace = true
 wdrop-persistence = { path = "../wdrop-persistence" }
-

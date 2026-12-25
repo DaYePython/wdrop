@@ -7670,7 +7670,6 @@ dependencies = [
  "socket2",
  "tempfile",
  "uuid",
- "wdrop-domain",
  "wdrop-persistence",
 ]
 

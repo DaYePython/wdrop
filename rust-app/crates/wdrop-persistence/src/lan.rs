@@ -66,11 +66,24 @@ impl Text {
     }
 }
 
+// Opening a read-only WAL database can create read-only -wal and -shm files
+// that keep sync broken even after the database permissions are repaired.
+fn sidecar_available(path: &Path) -> Result<bool> {
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_file() || metadata.permissions().readonly() {
+        return Err(PersistenceError::ItemUnavailable);
+    }
+    Ok(true)
+}
+
 /// TEMP triggers can see an attached database without changing sqlite_schema
 /// in the GRDB file. A store that has never enabled LAN needs no extra files.
 pub fn observe(db: &Connection, database: &Path) {
     let path = database.with_file_name(FILE);
-    if !path.is_file() || path.is_symlink() {
+    if !sidecar_available(&path).unwrap_or(false) {
         return;
     }
     // A damaged or unavailable sidecar must not prevent normal app startup.
@@ -81,9 +94,12 @@ pub fn observe(db: &Connection, database: &Path) {
 }
 
 fn attach(db: &Connection, path: &Path) -> Result<()> {
-    let path=path.to_str().ok_or(PersistenceError::ItemUnavailable)?;
+    let path = path.to_str().ok_or(PersistenceError::ItemUnavailable)?;
     db.execute("ATTACH DATABASE ? AS lan", [path])?;
-    let tx=db.unchecked_transaction()?;
+    if db.is_readonly(c"lan")? {
+        return Err(PersistenceError::ItemUnavailable);
+    }
+    let tx = db.unchecked_transaction()?;
     tx.prepare("SELECT peer,shared,revision,localID,pending,removed,localAuthor,detached FROM lan.lan_entry")?;
     tx.prepare("SELECT peer,session,pairedAt FROM lan.lan_peer")?;
     tx.prepare("SELECT enabled FROM lan.lan_config")?;
@@ -197,7 +213,7 @@ pub struct Store {
 impl Store {
     pub fn enabled(database: &Path) -> Result<bool> {
         let file = database.with_file_name(FILE);
-        if !file.is_file() || file.is_symlink() {
+        if !sidecar_available(&file)? {
             return Ok(false);
         }
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
