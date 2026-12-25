@@ -187,11 +187,16 @@ impl Discovery {
     }
 
     pub fn poll(&mut self, directory: &mut Directory, now: Instant) -> io::Result<()> {
-        let mut bytes = [0; 1024];
+        // Reserve one extra byte so a truncated datagram cannot pass as valid JSON.
+        const MAX_BEACON_BYTES: usize = 1024;
+        let mut bytes = [0; MAX_BEACON_BYTES + 1];
         let mut respond = false;
         for _ in 0..64 {
             let (len, source) = match self.socket.recv_from(&mut bytes) {
+                Ok((len, _)) if len > MAX_BEACON_BYTES => continue,
                 Ok(packet) => packet,
+                #[cfg(windows)]
+                Err(e) if e.raw_os_error() == Some(10040) => continue, // WSAEMSGSIZE
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e),
             };
