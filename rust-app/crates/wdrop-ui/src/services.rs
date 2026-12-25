@@ -73,6 +73,9 @@ pub(super) fn start(
         .read_with(cx, |sheet, _| sheet.database.clone())
         .expect("Sheet window is open during service startup");
     cx.set_global(Runtime(handle));
+    if writable && CAPABILITIES.clipboard.available() {
+        crate::lan::start(&database, cx);
+    }
     let mut installed =
         if CAPABILITIES.tray.available() || CAPABILITIES.global_shortcuts.available() {
             StatusItem::install(chinese, writable, move |action| {

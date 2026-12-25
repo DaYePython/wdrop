@@ -4,6 +4,7 @@ exclude = ["rust-app/probes/sqlite-compat"]
 members = [
     "rust-app/crates/wdrop-domain",
     "rust-app/crates/wdrop-persistence",
+    "rust-app/crates/wdrop-lan",
     "rust-app/crates/wdrop-agent-protocol",
     "rust-app/crates/wdrop-intelligence",
     "rust-app/crates/wdrop-agent",

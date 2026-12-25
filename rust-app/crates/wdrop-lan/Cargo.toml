@@ -1,0 +1,19 @@
+[package]
+name = "wdrop-lan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-channel = "2"
+hostname = "0.4"
+if-addrs = "0.13"
+serde.workspace = true
+serde_json = "1"
+snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+socket2 = { version = "0.6", features = ["all"] }
+tempfile = "3"
+uuid.workspace = true
+wdrop-persistence = { path = "../wdrop-persistence" }
+

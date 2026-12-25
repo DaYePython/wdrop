@@ -1,0 +1,163 @@
+//! Direct, mutually authorized LAN clipboard sessions.
+mod connection;
+mod discovery;
+mod engine;
+mod transport;
+
+pub use discovery::Network;
+use engine::Engine;
+use std::{
+    io,
+    net::Ipv4Addr,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+pub use wdrop_persistence::lan::DeviceId;
+use wdrop_persistence::lan::Store;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub key: DeviceId,
+    pub name: String,
+    pub route: Option<(Network, Ipv4Addr)>,
+    pub paired: bool,
+    pub connected: bool,
+    pub connecting: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirmation {
+    pub ticket: Uuid,
+    pub name: String,
+    pub code: String,
+    pub approved: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Network,
+    Storage,
+    Pairing,
+    Clipboard,
+}
+
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub enabled: bool,
+    pub name: String,
+    pub networks: Vec<Network>,
+    pub selected: Option<String>,
+    pub devices: Vec<Device>,
+    pub confirmations: Vec<Confirmation>,
+    pub problem: Option<Problem>,
+}
+
+pub enum Command {
+    Enable(bool),
+    Select(Option<String>),
+    Refresh,
+    Pair(DeviceId),
+    Decide(Uuid, bool),
+    Unpair(DeviceId),
+    Copy(Vec<Uuid>),
+}
+
+pub struct RemoteCopy {
+    text: String,
+    live: Arc<AtomicBool>,
+    expires: Instant,
+}
+
+impl RemoteCopy {
+    pub fn text(&self) -> Option<&str> {
+        (self.live.load(Ordering::Acquire) && Instant::now() < self.expires).then_some(&self.text)
+    }
+}
+
+pub enum Event {
+    Status(Status),
+    Copy(RemoteCopy),
+}
+
+pub struct Service(mpsc::Sender<Command>);
+
+impl Service {
+    pub fn start(database: PathBuf) -> io::Result<(Self, async_channel::Receiver<Event>)> {
+        let (commands, receiver) = mpsc::channel();
+        let (events, updates) = async_channel::bounded(64);
+        thread::Builder::new()
+            .name("wdrop-lan".into())
+            .spawn(move || {
+                let mut running = None;
+                let mut previous = Status::default();
+                let mut next = match Store::enabled(&database) {
+                    Ok(true) => Some(Command::Enable(true)),
+                    Ok(false) => None,
+                    Err(_) => {
+                        previous.problem = Some(Problem::Storage);
+                        let _ = events.try_send(Event::Status(previous.clone()));
+                        None
+                    }
+                };
+                loop {
+                    match next.take() {
+                        Some(Command::Enable(true)) if running.is_none() => {
+                            match Engine::open(&database, events.clone()) {
+                                Ok(engine) => running = Some(engine),
+                                Err(_) => {
+                                    previous.problem = Some(Problem::Storage);
+                                    let _ = events.try_send(Event::Status(previous.clone()));
+                                }
+                            }
+                        }
+                        Some(Command::Enable(false)) => {
+                            let problem = running
+                                .take()
+                                .and_then(|engine: Engine| engine.disable().err())
+                                .map(|_| Problem::Storage);
+                            previous = Status {
+                                problem,
+                                ..Default::default()
+                            };
+                            let _ = events.send_blocking(Event::Status(previous.clone()));
+                        }
+                        Some(command) => {
+                            if let Some(engine) = &mut running {
+                                engine.command(command)
+                            }
+                        }
+                        None => {}
+                    }
+                    if let Some(engine) = &mut running {
+                        engine.tick();
+                        let status = engine.status();
+                        if status != previous
+                            && events.try_send(Event::Status(status.clone())).is_ok()
+                        {
+                            previous = status;
+                        }
+                        next = match receiver.recv_timeout(Duration::from_millis(40)) {
+                            Ok(command) => Some(command),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        };
+                    } else {
+                        let Ok(command) = receiver.recv() else { break };
+                        next = Some(command);
+                    }
+                }
+            })?;
+        Ok((Self(commands), updates))
+    }
+
+    pub fn send(&self, command: Command) -> bool {
+        self.0.send(command).is_ok()
+    }
+}

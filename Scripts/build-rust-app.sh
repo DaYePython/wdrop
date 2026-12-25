@@ -77,6 +77,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Discover nearby wdrop devices and sync clipboard text with devices you pair.</string>
 	<key>NSServices</key>
 	<array>
 		<dict>

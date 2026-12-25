@@ -1,0 +1,253 @@
+use super::*;
+use crate::{DatabaseReader, ItemSummary, ManagementAction};
+use tempfile::TempDir;
+
+struct Node {
+    _dir: TempDir,
+    db: DatabaseWriter,
+    store: Store,
+    pair: Pair,
+}
+
+impl Node {
+    fn new(local: u8, remote: u8) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wdrop.sqlite");
+        let store = Store::open(&path, [local; 32]).unwrap();
+        let db = DatabaseWriter::open(&path).unwrap();
+        let pair = Pair {
+            peer: [remote; 32],
+            session: Uuid::from_bytes([42; 16]),
+            name: "test".into(),
+        };
+        store.pair(&pair).unwrap();
+        Self {
+            _dir: dir,
+            db,
+            store,
+            pair,
+        }
+    }
+    fn capture(&self, text: &str) -> i64 {
+        self.db
+            .save_clipboard_text(text, None, None)
+            .unwrap()
+            .unwrap()
+    }
+    fn items(&self) -> Vec<ItemSummary> {
+        DatabaseReader::open(&self.db.database_path())
+            .unwrap()
+            .recent_items("clipboard", 50)
+            .unwrap()
+    }
+    fn send(&self, to: &Node) {
+        let changes = self.store.pending(self.pair.peer).unwrap();
+        to.store.receive(&to.pair, &changes).unwrap();
+        self.store.acknowledge(self.pair.peer, &changes).unwrap();
+    }
+}
+
+#[test]
+fn capture_restart_replay_edit_clear_and_revoke() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let row = a.capture("first");
+    let reopened = Store::open(&a.db.database_path(), [1; 32]).unwrap();
+    assert_eq!(reopened.pairs().unwrap(), [a.pair.clone()]);
+    let batch = reopened.pending(a.pair.peer).unwrap();
+    assert_eq!(batch.len(), 1);
+    b.store.receive(&b.pair, &batch).unwrap();
+    b.store.receive(&b.pair, &batch).unwrap();
+    assert_eq!(b.items().len(), 1);
+    assert!(b.store.pending(b.pair.peer).unwrap().is_empty());
+    a.db.manage(
+        &[(row, a.items()[0].id.unwrap())],
+        ManagementAction::EditText("second".into()),
+    )
+    .unwrap();
+    reopened.acknowledge(a.pair.peer, &batch).unwrap();
+    a.send(&b);
+    assert_eq!(b.items()[0].search_text, "second");
+    let ids = [a.items()[0].id.unwrap()];
+    let refs = a.store.copy_refs(a.pair.peer, &ids).unwrap().unwrap();
+    assert_eq!(
+        b.store.copy_text(b.pair.peer, &refs).unwrap().as_deref(),
+        Some("second")
+    );
+    a.db.clear_clipboard_history(None).unwrap();
+    a.send(&b);
+    b.store.receive(&b.pair, &batch).unwrap();
+    assert!(b.items().is_empty());
+    assert!(b.store.copy_text(b.pair.peer, &refs).unwrap().is_none());
+    b.store.unpair(b.pair.peer).unwrap();
+    assert!(b.store.receive(&b.pair, &batch).is_err());
+    assert!(b.store.pairs().unwrap().is_empty());
+    assert!(
+        !b.db
+            .connection
+            .table_exists(Some("main"), "lan_entry")
+            .unwrap()
+    );
+}
+
+#[test]
+fn concurrent_copies_edits_delete_and_restore_converge() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let left = a.capture("same");
+    let right = b.capture("same");
+    a.send(&b);
+    b.send(&a);
+    assert_eq!(a.items().len(), 1);
+    assert_eq!(b.items().len(), 1);
+    a.db.manage(
+        &[(left, a.items()[0].id.unwrap())],
+        ManagementAction::EditText("left edit".into()),
+    )
+    .unwrap();
+    b.db.manage(
+        &[(right, b.items()[0].id.unwrap())],
+        ManagementAction::EditText("right edit".into()),
+    )
+    .unwrap();
+    a.send(&b);
+    b.send(&a);
+    assert_eq!(a.items()[0].search_text, "right edit");
+    a.db.mark_deleted(&[left]).unwrap();
+    b.db.manage(
+        &[(right, b.items()[0].id.unwrap())],
+        ManagementAction::Rename("other".into()),
+    )
+    .unwrap();
+    b.send(&a);
+    a.send(&b);
+    assert!(b.items().is_empty());
+    a.db.restore(&[left]).unwrap();
+    a.send(&b);
+    assert_eq!(b.items()[0].search_text, "right edit");
+}
+
+#[test]
+fn private_old_and_relayed_records_stay_local() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let other = Pair {
+        peer: [3; 32],
+        session: Uuid::new_v4(),
+        name: "third".into(),
+    };
+    b.store.pair(&other).unwrap();
+    a.capture("4111 1111 1111 1111");
+    a.db.add_text("Library only", None).unwrap();
+    a.db.save_clipboard_text(
+        &format!("{}4111111111111111", "a".repeat(100_002)),
+        None,
+        None,
+    )
+    .unwrap();
+    let row = a.capture("ordinary");
+    a.send(&b);
+    assert_eq!(b.items().len(), 1);
+    assert!(b.store.pending(other.peer).unwrap().is_empty());
+    assert!(
+        b.store
+            .copy_refs(other.peer, &[b.items()[0].id.unwrap()])
+            .unwrap()
+            .is_none()
+    );
+    a.db.manage(
+        &[(row, a.items()[0].id.unwrap())],
+        ManagementAction::SetSensitive(true),
+    )
+    .unwrap();
+    a.send(&b);
+    assert!(b.items().is_empty());
+    a.store.unpair(a.pair.peer).unwrap();
+    a.capture("before");
+    a.store.pair(&a.pair).unwrap();
+    assert!(a.store.pending(a.pair.peer).unwrap().is_empty());
+    a.capture("before");
+    assert_eq!(a.store.pending(a.pair.peer).unwrap().len(), 1);
+    a.store.disable().unwrap();
+    a.capture("after disable");
+    assert!(!Store::enabled(&a.db.database_path()).unwrap());
+    assert_eq!(a.store.pending(a.pair.peer).unwrap().len(), 1);
+}
+
+#[test]
+fn expiration_and_pinning_are_local() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let row = a.capture("keep");
+    a.send(&b);
+    b.db.pin(&[b.items()[0].row_id]).unwrap();
+    a.db.mark_deleted(&[row]).unwrap();
+    a.send(&b);
+    assert_eq!(
+        DatabaseReader::open(&b.db.database_path())
+            .unwrap()
+            .recent_items("library", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    a.capture("expire");
+    a.send(&b);
+    b.db.trim_clipboard_history(&Default::default(), Utc::now() + chrono::Duration::days(60))
+        .unwrap();
+    assert!(b.items().is_empty());
+    assert!(b.store.pending(b.pair.peer).unwrap().is_empty());
+    assert_eq!(a.items().len(), 1);
+}
+
+#[test]
+fn unavailable_sync_storage_does_not_break_the_local_recorder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wdrop.sqlite");
+    std::fs::write(dir.path().join(FILE), b"broken sidecar").unwrap();
+    assert!(Store::enabled(&path).is_err());
+    let writer = DatabaseWriter::open(&path).unwrap();
+    let row = writer.save_clipboard_text("local", None, None).unwrap().unwrap();
+    writer.mark_deleted(&[row]).unwrap();
+    writer.clear_clipboard_history(None).unwrap();
+}
+
+#[test]
+fn stale_grants_and_stale_copy_actions_cannot_affect_a_new_pair() {
+    let a=Node::new(1,2);
+    let b=Node::new(2,1);
+    let row = a.capture("shared");
+    let old=a.store.pending(a.pair.peer).unwrap();
+    a.send(&b);
+    let refs=a.store.copy_refs(a.pair.peer,&[a.items()[0].id.unwrap()]).unwrap().unwrap();
+    a.db.manage(&[(row, a.items()[0].id.unwrap())], ManagementAction::EditText("new".into())).unwrap();
+    a.send(&b);
+    assert!(b.store.copy_text(b.pair.peer,&refs).unwrap().is_none());
+    let new_pair=Pair{session:Uuid::new_v4(),..b.pair.clone()};
+    b.store.pair(&new_pair).unwrap();
+    assert!(b.store.receive(&b.pair,&old).is_err());
+    assert!(b.store.copy_text(b.pair.peer,&refs).unwrap().is_none());
+    assert_eq!(b.items()[0].search_text,"new");
+}
+
+#[test]
+fn uncommitted_or_malformed_batches_do_not_acknowledge_partial_results() {
+    let a=Node::new(1,2);
+    let b=Node::new(2,1);
+    a.capture("one");
+    a.capture("two");
+    let mut changes=a.store.pending(a.pair.peer).unwrap();
+    changes[1].revision=0;
+    assert!(b.store.receive(&b.pair,&changes).is_err());
+    assert!(b.items().is_empty());
+    a.send(&b);
+    assert_eq!(b.items().len(),2);
+    a.db.clear_clipboard_history(None).unwrap();
+    a.send(&b);
+    a.capture("one");
+    b.capture("one");
+    b.send(&a);
+    a.send(&b);
+    assert_eq!(a.items().len(),1);
+    assert_eq!(b.items().len(),1);
+}

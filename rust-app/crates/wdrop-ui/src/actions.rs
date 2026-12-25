@@ -147,6 +147,9 @@ impl SheetWindow {
                     }
                 };
                 if sheet.writable {
+                    if !paste {
+                        crate::lan::copied(&sheet.database, &included, cx);
+                    }
                     let path = sheet.database.clone();
                     let moves =
                         paste && Platform::clipboard_preferences().clipboard_moves_pasted_to_front;

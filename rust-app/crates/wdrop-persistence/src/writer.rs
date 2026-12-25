@@ -117,6 +117,7 @@ impl DatabaseWriter {
         crate::migrations::migrate(&mut connection, database)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         crate::reader::register_query_functions(&connection)?;
+        crate::lan::observe(&connection, database);
         let writer = Self {
             connection,
             root: root.to_owned(),
@@ -183,6 +184,7 @@ impl DatabaseWriter {
             Some(id) => capture.update_duplicate(&db, id, entry.sensitive)?,
             None => entry.insert(&db, Zone::Clipboard, capture)?,
         };
+        crate::lan::captured(&db, id, capture.at)?;
         db.commit()?;
         Ok(Some(id))
     }

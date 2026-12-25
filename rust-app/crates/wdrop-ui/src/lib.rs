@@ -21,6 +21,7 @@ mod cards;
 mod code_syntax;
 mod drag;
 mod drop_view;
+mod lan;
 mod loading;
 mod management;
 mod management_settings;

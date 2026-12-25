@@ -36,6 +36,7 @@ gpui.workspace = true
 gpui-updater.workspace = true
 wdrop-domain = { path = "../wdrop-domain" }
 wdrop-persistence = { path = "../wdrop-persistence" }
+wdrop-lan = { path = "../wdrop-lan" }
 wdrop-agent = { path = "../wdrop-agent" }
 wdrop-agent-ipc = { path = "../wdrop-agent-ipc" }
 wdrop-agent-protocol = { path = "../wdrop-agent-protocol" }

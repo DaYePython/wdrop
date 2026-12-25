@@ -687,6 +687,9 @@ impl ManagementWindow {
                     return;
                 }
                 if m.writable {
+                    if !paths_only {
+                        crate::lan::copied(&m.database, &export.included, cx);
+                    }
                     let db = m.database.clone();
                     cx.background_spawn(async move {
                         if let Err(error) = DatabaseWriter::open(&db)

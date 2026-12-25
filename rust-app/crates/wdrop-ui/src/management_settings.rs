@@ -11,6 +11,7 @@ mod application;
 mod content;
 pub(crate) mod controls;
 pub(super) mod icons;
+mod lan;
 mod privacy;
 mod storage;
 

@@ -139,6 +139,7 @@ impl Change {
     // write lock from the comparison through the last format, including on undo.
     pub(super) fn apply(self, path: &Path, db: &DatabaseWriter) -> Result<Self, PersistenceError> {
         let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        wdrop_persistence::lan::observe(&conn, path);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if Snapshot::read(&tx, self.key)? != self.expected {
             return Err(PersistenceError::ItemUnavailable);

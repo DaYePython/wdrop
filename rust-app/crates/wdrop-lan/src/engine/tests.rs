@@ -1,0 +1,199 @@
+use super::*;
+use std::{path::PathBuf, thread};
+use tempfile::TempDir;
+use wdrop_persistence::{DatabaseReader, DatabaseWriter, ItemSummary};
+
+struct DeviceFixture {
+    engine: Engine,
+    events: async_channel::Receiver<Event>,
+    db: PathBuf,
+    _dir: TempDir,
+}
+
+fn loopback() -> Network {
+    Network {
+        name: "loopback-fixture".into(),
+        ip: Ipv4Addr::LOCALHOST,
+        prefix: 8,
+    }
+}
+
+impl DeviceFixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("wdrop.sqlite");
+        let (tx, events) = async_channel::bounded(32);
+        let mut engine = Engine::open(&db, tx).unwrap();
+        engine.next_scan = Instant::now() + Duration::from_secs(120);
+        engine.configure(vec![loopback()]).unwrap();
+        Self {
+            engine,
+            events,
+            db,
+            _dir: dir,
+        }
+    }
+
+    fn restart(&mut self) {
+        let key = self.engine.identity.key;
+        self.engine.reset();
+        let (tx, events) = async_channel::bounded(32);
+        self.events = events;
+        self.engine = Engine::open(&self.db, tx).unwrap();
+        assert_eq!(key, self.engine.identity.key);
+        self.engine.next_scan = Instant::now() + Duration::from_secs(120);
+        self.engine.configure(vec![loopback()]).unwrap();
+    }
+
+    fn save(&self, value: &str) {
+        DatabaseWriter::open(&self.db)
+            .unwrap()
+            .save_clipboard_text(value, None, None)
+            .unwrap();
+    }
+    fn items(&self) -> Vec<ItemSummary> {
+        DatabaseReader::open(&self.db)
+            .unwrap()
+            .recent_items("clipboard", 20)
+            .unwrap()
+    }
+    fn sees(&self, other: &Self) -> bool {
+        self.engine
+            .status()
+            .devices
+            .iter()
+            .any(|d| d.key == other.engine.identity.key && d.route.is_some())
+    }
+    fn connected(&self) -> bool {
+        self.engine.status().devices.iter().any(|d| d.connected)
+    }
+    fn decide(&mut self, allow: bool) {
+        let ticket = self.engine.status().confirmations[0].ticket;
+        self.engine.command(Command::Decide(ticket, allow));
+    }
+}
+
+#[track_caller]
+fn until(
+    a: &mut DeviceFixture,
+    b: &mut DeviceFixture,
+    condition: impl Fn(&DeviceFixture, &DeviceFixture) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        a.engine.tick();
+        b.engine.tick();
+        if condition(a, b) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out, paired {:?}, connected {:?}, prompts {:?}, problems {:?}",
+            [a.engine.pairs.len(), b.engine.pairs.len()],
+            [a.connected(), b.connected()],
+            [
+                a.engine.status().confirmations.len(),
+                b.engine.status().confirmations.len()
+            ],
+            [a.engine.problem, b.engine.problem]
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn multicast_pair_reject_replay_reconnect_copy_and_unpair() {
+    let mut a = DeviceFixture::new();
+    let mut b = DeviceFixture::new();
+    let peer = b.engine.identity.key;
+    until(&mut a, &mut b, |a, b| a.sees(b) && b.sees(a));
+    a.engine.command(Command::Pair(peer));
+    until(&mut a, &mut b, |a, b| {
+        !a.engine.status().confirmations.is_empty() && !b.engine.status().confirmations.is_empty()
+    });
+    a.decide(true);
+    b.decide(false);
+    until(&mut a, &mut b, |a, b| {
+        a.engine.links.is_empty() && b.engine.links.is_empty()
+    });
+    assert!(a.engine.pairs.is_empty() && b.engine.pairs.is_empty());
+    a.save("pre-pair");
+    a.engine.command(Command::Pair(peer));
+    until(&mut a, &mut b, |a, b| {
+        !a.engine.status().confirmations.is_empty() && !b.engine.status().confirmations.is_empty()
+    });
+    assert_eq!(
+        a.engine.status().confirmations[0].code,
+        b.engine.status().confirmations[0].code
+    );
+    a.decide(true);
+    b.decide(true);
+    until(&mut a, &mut b, |a, b| a.connected() && b.connected());
+    a.save("live");
+    until(&mut a, &mut b, |_, b| !b.items().is_empty());
+    assert_eq!(b.items().len(), 1);
+    assert_eq!(b.items()[0].search_text, "live");
+    a.engine
+        .command(Command::Copy(vec![a.items()[0].id.unwrap()]));
+    until(&mut a, &mut b, |_, b| !b.events.is_empty());
+    let Event::Copy(event) = b.events.try_recv().unwrap() else {
+        panic!("copy missing")
+    };
+    assert_eq!(event.text(), Some("live"));
+    // Deliver the same action again in the same authenticated session.
+    let items=a.engine.store.copy_refs(peer,&[a.items()[0].id.unwrap()]).unwrap().unwrap();
+    let id=*b.engine.links.keys().next().unwrap();
+    let mut link=b.engine.links.remove(&id).unwrap();
+    let replay=Packet { changes:Vec::new(), copy:Some(Action {sequence:1,items}) };
+    let reply=b.engine.exchange(&mut link,replay).unwrap();
+    assert!(reply.copy.is_none() && b.events.is_empty());
+    b.engine.links.insert(id,link);
+    b.engine.reset();
+    assert!(event.text().is_none());
+    until(&mut a, &mut b, |a, _| !a.connected());
+    a.save(&"disconnected".repeat(7000));
+    a.engine
+        .command(Command::Copy(vec![a.items()[0].id.unwrap()]));
+    b.restart();
+    a.engine.discovery.as_mut().unwrap().announce(true).unwrap();
+    until(&mut a, &mut b, |a, b| {
+        a.connected() && b.connected() && b.items().len() == 2
+    });
+    until(&mut a, &mut b, |a, b| {
+        a.engine
+            .store
+            .pending(b.engine.identity.key)
+            .unwrap()
+            .is_empty()
+    });
+    assert!(a.events.is_empty() && b.events.is_empty());
+    let formats = DatabaseReader::open(&b.db)
+        .unwrap()
+        .representations(b.items()[0].row_id)
+        .unwrap();
+    assert_eq!(formats[0].data, "disconnected".repeat(7000).as_bytes());
+    a.engine.command(Command::Unpair(peer));
+    a.save("local again");
+    until(&mut a, &mut b, |a, b| {
+        a.engine.pairs.is_empty() && b.engine.pairs.is_empty()
+    });
+    assert_eq!(b.items().len(), 2);
+    assert!(!a.connected() && !b.connected());
+}
+
+#[test]
+fn selecting_a_missing_interface_does_not_fall_back_to_other_networks() {
+    let mut fixture=DeviceFixture::new();
+    let engine=&mut fixture.engine;
+    engine.command(Command::Select(Some("unavailable".into())));
+    assert!(engine.configure(vec![loopback()]).is_err());
+    assert!(engine.discovery.is_none() && engine.listener.is_none());
+    engine.command(Command::Select(Some(loopback().name)));
+    engine.configure(vec![loopback()]).unwrap();
+    assert!(engine.discovery.is_some());
+    assert!(engine.configure(Vec::new()).is_err());
+    assert!(engine.listener.is_none());
+    engine.command(Command::Select(None));
+    engine.configure(vec![loopback()]).unwrap();
+    assert!(engine.discovery.is_some());
+}
