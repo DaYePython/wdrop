@@ -11,16 +11,27 @@ if [[ ! "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ || ! "$build_number" =~ ^[1-9][
 fi
 cd "$repo_root"
 repository="${WDROP_UPDATE_REPOSITORY:-${GITHUB_REPOSITORY:?Set WDROP_UPDATE_REPOSITORY to owner/repo}}"
-team="${APPLE_TEAM_ID:?Set APPLE_TEAM_ID to the Developer ID team}"
-feed="${UPDATE_FEED_URL:?Set UPDATE_FEED_URL to the Sparkle appcast for this repository}"
-public_key="${UPDATE_PUBLIC_KEY:?Set UPDATE_PUBLIC_KEY to the Sparkle Ed25519 public key}"
-framework="${WDROP_SPARKLE_FRAMEWORK:?Set WDROP_SPARKLE_FRAMEWORK to Sparkle.framework}"
-skip_notarization="${SKIP_NOTARIZATION:-0}"
-
-identity="$(security find-identity -v -p codesigning | awk -F'"' -v team="$team" '/Developer ID Application/ && index($2, "(" team ")") {print $2; exit}')"
-if [[ -z "$identity" ]]; then
-    echo 'No Developer ID Application identity matches APPLE_TEAM_ID.' >&2
+sign_release="${WDROP_SIGN_RELEASE:-false}"
+if [[ "$sign_release" != true && "$sign_release" != false ]]; then
+    echo 'WDROP_SIGN_RELEASE must be true or false.' >&2
     exit 1
+fi
+
+# An ad-hoc build uses the repository's Releases page instead of a Sparkle feed.
+feed=""
+public_key=""
+sign_args=(--force --sign -)
+if [[ "$sign_release" == true ]]; then
+    team="${APPLE_TEAM_ID:?Set APPLE_TEAM_ID to the Developer ID team}"
+    feed="${UPDATE_FEED_URL:?Set UPDATE_FEED_URL to the Sparkle appcast for this repository}"
+    public_key="${UPDATE_PUBLIC_KEY:?Set UPDATE_PUBLIC_KEY to the Sparkle Ed25519 public key}"
+    : "${WDROP_SPARKLE_FRAMEWORK:?Set WDROP_SPARKLE_FRAMEWORK to Sparkle.framework}"
+    identity="$(security find-identity -v -p codesigning | awk -F'"' -v team="$team" '/Developer ID Application/ && index($2, "(" team ")") {print $2; exit}')"
+    if [[ -z "$identity" ]]; then
+        echo 'No Developer ID Application identity matches APPLE_TEAM_ID.' >&2
+        exit 1
+    fi
+    sign_args=(--force --options runtime --timestamp --sign "$identity")
 fi
 
 output="$repo_root/.build/release/$version"
@@ -40,7 +51,6 @@ for arch in arm64 x86_64; do
         WDROP_UPDATE_REPOSITORY="$repository" \
         WDROP_UPDATE_FEED_URL="$feed" \
         WDROP_UPDATE_PUBLIC_KEY="$public_key" \
-        WDROP_SPARKLE_FRAMEWORK="$framework" \
         WDROP_SIGN_IDENTITY=- \
         CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/cargo-target}" \
         Scripts/build-rust-app.sh "$work/$arch"
@@ -57,29 +67,26 @@ for executable in wdrop wdrop-mcp; do
         -output "$app/Contents/MacOS/$executable"
 done
 
-plugin="$app/Contents/PlugIns/WdropUpdates.bundle/Contents/MacOS/WdropUpdates"
-lipo -create \
-    "$work/arm64/wdrop.app/Contents/PlugIns/WdropUpdates.bundle/Contents/MacOS/WdropUpdates" \
-    "$work/x86_64/wdrop.app/Contents/PlugIns/WdropUpdates.bundle/Contents/MacOS/WdropUpdates" \
-    -output "$plugin"
+if [[ "$sign_release" == true ]]; then
+    plugin="Contents/PlugIns/WdropUpdates.bundle/Contents/MacOS/WdropUpdates"
+    lipo -create "$work/arm64/wdrop.app/$plugin" "$work/x86_64/wdrop.app/$plugin" -output "$app/$plugin"
 
-framework_path="$app/Contents/Frameworks/Sparkle.framework"
-sign_component() {
-    codesign --force --options runtime --timestamp --sign "$identity" "$1"
-}
-for component in "$framework_path"/Versions/Current/{XPCServices/*.xpc,Updater.app,Autoupdate} "$framework_path" "$app/Contents/PlugIns/WdropUpdates.bundle"; do
-    sign_component "$component"
-done
-codesign --force --options runtime --timestamp --identifier wdrop-mcp \
-    --sign "$identity" "$app/Contents/MacOS/wdrop-mcp"
-codesign --force --options runtime --timestamp --sign "$identity" "$app"
+    framework_path="$app/Contents/Frameworks/Sparkle.framework"
+    for component in "$framework_path"/Versions/Current/{XPCServices/*.xpc,Updater.app,Autoupdate} "$framework_path" "$app/Contents/PlugIns/WdropUpdates.bundle"; do
+        codesign "${sign_args[@]}" "$component"
+    done
+fi
+codesign "${sign_args[@]}" --identifier wdrop-mcp "$app/Contents/MacOS/wdrop-mcp"
+codesign "${sign_args[@]}" "$app"
 codesign --verify --deep --strict "$app"
 Scripts/check-minimum-system.sh "$app" arm64 x86_64
 
 Scripts/make-dmg.sh "$app" "$dmg"
-codesign --force --timestamp --sign "$identity" "$dmg"
+if [[ "$sign_release" == true ]]; then
+    codesign --force --timestamp --sign "$identity" "$dmg"
+fi
 
-if [[ "$skip_notarization" != 1 ]]; then
+if [[ "$sign_release" == true && "${SKIP_NOTARIZATION:-0}" != 1 ]]; then
     if [[ -n "${ASC_KEY_PATH:-}" ]]; then
         xcrun notarytool submit "$dmg" --key "$ASC_KEY_PATH" --key-id "${ASC_KEY_ID:?}" \
             --issuer "${ASC_ISSUER_ID:?}" --wait

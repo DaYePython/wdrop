@@ -117,6 +117,23 @@ impl Form<'_, '_> {
     #[cfg(not(windows))]
     fn update_controls(&self, product: Div, writable: bool) -> AnyElement {
         let updates = Platform::updates();
+        #[cfg(target_os = "macos")]
+        if !updates.has_feed()
+            && let Some(repository) =
+                option_env!("WDROP_UPDATE_REPOSITORY").filter(|repository| repository.contains('/'))
+        {
+            let label = if self.manager.chinese {
+                "在 GitHub 检查更新"
+            } else {
+                "Check for Updates on GitHub"
+            };
+            let check = self.action(
+                button("check-for-updates", label, self.dark),
+                writable,
+                move |_, _, cx| cx.open_url(&format!("https://github.com/{repository}/releases")),
+            );
+            return self.section("About", vec![product.child(check).into_any_element()]);
+        }
         let check = self.action(
             button("check-for-updates", self.t("Check for Updates"), self.dark),
             writable && updates.can_check(),
