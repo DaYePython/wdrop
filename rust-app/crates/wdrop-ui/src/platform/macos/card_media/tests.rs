@@ -193,7 +193,7 @@ fn sheet_restarts_hover_delay_and_keeps_the_poster(cx: &mut TestAppContext) {
     });
     cx.simulate_resize(size(px(1440.), px(316.)));
     cx.run_until_parked();
-    let poster = view.read_with(cx, |s, _| s.media[&row].thumbnail.clone().unwrap());
+    let poster = view.read_with(cx, |s, _| s.media[&row].1.thumbnail.clone().unwrap());
     let card = cx.debug_bounds("card-0").unwrap().center();
     let outside = point(px(1.), px(1.));
     for (position, ms, playing) in [
@@ -218,7 +218,7 @@ fn sheet_restarts_hover_delay_and_keeps_the_poster(cx: &mut TestAppContext) {
     view.read_with(cx, |s, _| {
         assert!(Arc::ptr_eq(
             &poster,
-            s.media[&row].thumbnail.as_ref().unwrap()
+            s.media[&row].1.thumbnail.as_ref().unwrap()
         ))
     });
 }

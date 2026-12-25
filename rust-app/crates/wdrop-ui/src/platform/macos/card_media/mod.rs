@@ -29,7 +29,7 @@ mod playback;
 mod tests;
 use image_source::Animation;
 pub(crate) use image_source::{Bitmap, Poster, large_poster};
-pub(crate) use playback::play;
+pub(crate) use playback::{PreviewImage, play};
 
 #[cfg(any(test, all(feature = "native-smoke", target_os = "macos")))]
 pub(crate) fn sample_webp() -> Vec<u8> {
