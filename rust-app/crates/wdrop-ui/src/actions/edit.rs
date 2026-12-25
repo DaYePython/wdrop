@@ -278,3 +278,116 @@ impl SheetWindow {
         }));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+    use uuid::Uuid;
+    use wdrop_persistence::lan::{Pair, Store};
+    use wdrop_persistence::{DatabaseReader, DatabaseWriter, ManagementAction};
+
+    #[test]
+    fn clearing_a_shared_custom_title_sends_the_automatic_title() {
+        let local_directory = tempdir().unwrap();
+        let remote_directory = tempdir().unwrap();
+        let local_path = local_directory.path().join("wdrop.sqlite");
+        let remote_path = remote_directory.path().join("wdrop.sqlite");
+        let local = Store::open(&local_path, [1; 32]).unwrap();
+        let remote = Store::open(&remote_path, [2; 32]).unwrap();
+        let writer = DatabaseWriter::open(&local_path).unwrap();
+        let session = Uuid::new_v4();
+        let local_pair = Pair {
+            peer: [2; 32],
+            session,
+            name: "remote".into(),
+        };
+        let remote_pair = Pair {
+            peer: [1; 32],
+            session,
+            name: "local".into(),
+        };
+        local.pair(&local_pair).unwrap();
+        remote.pair(&remote_pair).unwrap();
+        let row = writer
+            .save_clipboard_text("shared text", None, None)
+            .unwrap()
+            .unwrap();
+        let item = DatabaseReader::open(&local_path)
+            .unwrap()
+            .recent_items("clipboard", 1)
+            .unwrap()
+            .remove(0);
+        let key = (row, item.id.unwrap());
+
+        let initial = local.pending(local_pair.peer).unwrap();
+        assert_eq!(initial.len(), 1);
+        remote.receive(&remote_pair, &initial).unwrap();
+        assert_eq!(
+            DatabaseReader::open(&remote_path)
+                .unwrap()
+                .recent_items("clipboard", 1)
+                .unwrap()
+                .len(),
+            1
+        );
+        let remote_id = DatabaseReader::open(&remote_path)
+            .unwrap()
+            .recent_items("clipboard", 1)
+            .unwrap()[0]
+            .id;
+        writer
+            .manage(
+                &[(key.0, key.1)],
+                ManagementAction::Rename("Custom title".into()),
+            )
+            .unwrap();
+        let renamed = local.pending(local_pair.peer).unwrap();
+        remote.receive(&remote_pair, &renamed).unwrap();
+        assert_eq!(
+            DatabaseReader::open(&remote_path)
+                .unwrap()
+                .recent_items("clipboard", 1)
+                .unwrap()[0]
+                .title,
+            "Custom title"
+        );
+
+        let connection =
+            Connection::open_with_flags(&local_path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        let expected = Snapshot::read(&connection, key).unwrap();
+        let replacement = expected
+            .edited(String::new(), Some("shared text".into()))
+            .unwrap();
+        let undo = Change {
+            key,
+            expected,
+            replacement,
+        }
+        .apply(&local_path, &writer)
+        .unwrap();
+
+        let cleared = local.pending(local_pair.peer).unwrap();
+        assert_eq!(cleared.len(), 1);
+        assert_eq!(cleared[0].value.as_ref().unwrap().title, None);
+        remote.receive(&remote_pair, &cleared).unwrap();
+        let remote_item = DatabaseReader::open(&remote_path)
+            .unwrap()
+            .recent_items("clipboard", 1)
+            .unwrap()
+            .remove(0);
+        assert_eq!(remote_item.id, remote_id);
+        assert_eq!(remote_item.title, "shared text");
+
+        undo.apply(&local_path, &writer).unwrap();
+        let restored = local.pending(local_pair.peer).unwrap();
+        remote.receive(&remote_pair, &restored).unwrap();
+        let remote_item = DatabaseReader::open(&remote_path)
+            .unwrap()
+            .recent_items("clipboard", 1)
+            .unwrap()
+            .remove(0);
+        assert_eq!(remote_item.id, remote_id);
+        assert_eq!(remote_item.title, "Custom title");
+    }
+}

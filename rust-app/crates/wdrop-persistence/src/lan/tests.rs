@@ -226,6 +226,45 @@ fn concurrent_copies_edits_delete_and_restore_converge() {
 }
 
 #[test]
+fn edits_renames_and_undo_update_the_original_shared_item() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let row = a.capture("original body");
+    a.send(&b);
+    assert_eq!(b.items().len(), 1);
+    let remote_id = b.items()[0].id.unwrap();
+
+    let local_id = a.items()[0].id.unwrap();
+    a.db.manage(
+        &[(row, local_id)],
+        ManagementAction::EditText("edited body".into()),
+    )
+    .unwrap();
+    a.db.manage(
+        &[(row, local_id)],
+        ManagementAction::Rename("Shared title".into()),
+    )
+    .unwrap();
+    a.send(&b);
+
+    assert_eq!(b.items().len(), 1);
+    assert_eq!(b.items()[0].id, Some(remote_id));
+    assert_eq!(b.items()[0].search_text, "edited body");
+    assert_eq!(b.items()[0].title, "Shared title");
+
+    let undo =
+        a.db.mutate_library(&[(row, local_id)], ManagementAction::Delete)
+            .unwrap();
+    a.db.undo_library_mutation(undo).unwrap();
+    a.send(&b);
+
+    assert_eq!(b.items().len(), 1);
+    assert_eq!(b.items()[0].id, Some(remote_id));
+    assert_eq!(b.items()[0].search_text, "edited body");
+    assert_eq!(b.items()[0].title, "Shared title");
+}
+
+#[test]
 fn private_old_and_relayed_records_stay_local() {
     let a = Node::new(1, 2);
     let b = Node::new(2, 1);
