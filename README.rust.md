@@ -4,7 +4,7 @@ The Rust app runs the Sheet, management window, and settings pages on macOS with
 
 ## Build and open the app
 
-Use macOS 14 or later, Xcode, and stable Rust. Run these commands at the repository root.
+Use macOS 14 or later, Xcode, and Rust 1.98 or later. Run these commands at the repository root.
 
 ```sh
 Scripts/build-rust-app.sh
@@ -14,6 +14,21 @@ open .build/rust/wdrop-dev.app
 On first launch, the app creates `~/Library/Application Support/wdrop-rust-dev/wdrop.sqlite`. It uses the `com.yepyeel.wdrop.rust.dev` preferences domain. The app records new clipboard changes by default, including while the Sheet is hidden. Right-click the menu bar icon to pause, resume, or quit.
 
 The default history limits are 30 days, 5,000 entries, and 2,048 MB. Sensitive entries expire after 24 hours. The app checks these limits at startup, after saves, and every ten minutes. The limits apply to Clipboard history. Pinned Library items keep their contents.
+
+## Release the Rust app
+
+The [Release workflow](.github/workflows/release.yml) builds the macOS universal DMG, the Windows x64 executable and `wdrop-mcp.exe`. It publishes all three with `SHA256SUMS`. On Windows, place the helper beside the main executable to use Agent access.
+
+Configure the following in the publishing repository under **Settings → Secrets and variables → Actions**.
+
+| Purpose | Configuration |
+| --- | --- |
+| Windows Authenticode | Secrets `WINDOWS_SIGNING_PFX_BASE64` and `WINDOWS_SIGNING_PFX_PASSWORD` |
+| Apple Developer ID | Secrets `APPLE_TEAM_ID`, `DEVELOPER_ID_CERT_P12_BASE64` and `DEVELOPER_ID_CERT_PASSWORD` |
+| Apple notarization | Secrets `ASC_KEY_P8_BASE64`, `ASC_KEY_ID` and `ASC_ISSUER_ID`, or `NOTARY_APPLE_ID` and `NOTARY_APP_PASSWORD` |
+| Sparkle 2 | Variable `UPDATE_PUBLIC_KEY` and matching secret `SPARKLE_PRIVATE_KEY`. Set `UPDATE_FEED_URL` only for a custom URL serving this repository’s `gh-pages/appcast.xml`. |
+
+Update the workspace version in `Cargo.toml`, refresh `Cargo.lock` and add both languages to `CHANGELOG.md`. Pushing a `vX.Y.Z` tag starts publication. The workflow also accepts a version through **Run workflow**. It creates the `gh-pages` branch on the first stable release and serves the feed through `raw.githubusercontent.com` by default. Pre-releases and runs with `skip_sparkle` leave the feed at its previous version.
 
 ## Open management and settings
 

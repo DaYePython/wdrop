@@ -2,6 +2,32 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
+## 1.5.0 - 2026-12-25
+
+### 简体中文
+
+#### 新增
+
+- Windows x64 版支持剪贴板历史、暂存架和资料库，可从系统托盘打开 wdrop。
+- 在「设置 → 通用」中手动检查更新或关闭自动检查。发现新版本后，可立即安装、稍后提醒或跳过此版本。
+
+#### 改进
+
+- macOS 版支持 Apple 芯片和 Intel 芯片，沿用原有资料库和更新设置。
+- 后台检查发现新版时，底部栏的更多按钮会显示红点。安装更新前，wdrop 会暂停 Agent 访问并等待文件操作完成。
+
+### English
+
+#### Added
+
+- Windows x64 now supports clipboard history, Shelf and Library. Open wdrop from the system tray.
+- Check for updates manually or turn off automatic checks in Settings → General. When an update is available, install it, ask for a reminder or skip that version.
+
+#### Improved
+
+- The macOS app runs on Apple silicon and Intel Macs and keeps your existing Library and update settings.
+- A red dot on the Sheet’s More button signals a new version. Before installing, wdrop pauses Agent access and waits for file operations to finish.
+
 ## 1.4.3 - 2026-12-14
 
 ### 简体中文

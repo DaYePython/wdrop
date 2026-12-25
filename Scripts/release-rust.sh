@@ -1,0 +1,98 @@
+#!/bin/bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+version="${1:?usage: Scripts/release-rust.sh <version> <build-number> [revision]}"
+build_number="${2:?usage: Scripts/release-rust.sh <version> <build-number> [revision]}"
+revision="${3:-0}"
+if [[ ! "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ || ! "$build_number" =~ ^[1-9][0-9]*$ || ! "$revision" =~ ^[0-9]+$ ]]; then
+    echo 'Expected a release version, a positive build number and a numeric revision.' >&2
+    exit 1
+fi
+cd "$repo_root"
+repository="${WDROP_UPDATE_REPOSITORY:-${GITHUB_REPOSITORY:?Set WDROP_UPDATE_REPOSITORY to owner/repo}}"
+team="${APPLE_TEAM_ID:?Set APPLE_TEAM_ID to the Developer ID team}"
+feed="${UPDATE_FEED_URL:?Set UPDATE_FEED_URL to the Sparkle appcast for this repository}"
+public_key="${UPDATE_PUBLIC_KEY:?Set UPDATE_PUBLIC_KEY to the Sparkle Ed25519 public key}"
+framework="${WDROP_SPARKLE_FRAMEWORK:?Set WDROP_SPARKLE_FRAMEWORK to Sparkle.framework}"
+skip_notarization="${SKIP_NOTARIZATION:-0}"
+
+identity="$(security find-identity -v -p codesigning | awk -F'"' -v team="$team" '/Developer ID Application/ && index($2, "(" team ")") {print $2; exit}')"
+if [[ -z "$identity" ]]; then
+    echo 'No Developer ID Application identity matches APPLE_TEAM_ID.' >&2
+    exit 1
+fi
+
+output="$repo_root/.build/release/$version"
+work="$repo_root/.build/rust-release/$version"
+dmg="$output/wdrop-$version.dmg"
+rm -rf "$work/universal"
+mkdir -p "$output" "$work"
+
+for arch in arm64 x86_64; do
+    WDROP_BUNDLE_ID=com.yepyeel.wdrop \
+        WDROP_APP_NAME=wdrop \
+        WDROP_APP_DATA_DIRECTORY=wdrop \
+        WDROP_PRODUCT_VERSION="$version" \
+        WDROP_BUILD_NUMBER="$build_number" \
+        WDROP_BUILD_REVISION="$revision" \
+        WDROP_TARGET_ARCH="$arch" \
+        WDROP_UPDATE_REPOSITORY="$repository" \
+        WDROP_UPDATE_FEED_URL="$feed" \
+        WDROP_UPDATE_PUBLIC_KEY="$public_key" \
+        WDROP_SPARKLE_FRAMEWORK="$framework" \
+        WDROP_SIGN_IDENTITY=- \
+        CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/cargo-target}" \
+        Scripts/build-rust-app.sh "$work/$arch"
+done
+
+app="$work/universal/wdrop.app"
+mkdir -p "${app%/*}"
+ditto "$work/arm64/wdrop.app" "$app"
+
+for executable in wdrop wdrop-mcp; do
+    lipo -create \
+        "$work/arm64/wdrop.app/Contents/MacOS/$executable" \
+        "$work/x86_64/wdrop.app/Contents/MacOS/$executable" \
+        -output "$app/Contents/MacOS/$executable"
+done
+
+plugin="$app/Contents/PlugIns/WdropUpdates.bundle/Contents/MacOS/WdropUpdates"
+lipo -create \
+    "$work/arm64/wdrop.app/Contents/PlugIns/WdropUpdates.bundle/Contents/MacOS/WdropUpdates" \
+    "$work/x86_64/wdrop.app/Contents/PlugIns/WdropUpdates.bundle/Contents/MacOS/WdropUpdates" \
+    -output "$plugin"
+
+framework_path="$app/Contents/Frameworks/Sparkle.framework"
+sign_component() {
+    codesign --force --options runtime --timestamp --sign "$identity" "$1"
+}
+for component in "$framework_path"/Versions/Current/{XPCServices/*.xpc,Updater.app,Autoupdate} "$framework_path" "$app/Contents/PlugIns/WdropUpdates.bundle"; do
+    sign_component "$component"
+done
+codesign --force --options runtime --timestamp --identifier wdrop-mcp \
+    --sign "$identity" "$app/Contents/MacOS/wdrop-mcp"
+codesign --force --options runtime --timestamp --sign "$identity" "$app"
+codesign --verify --deep --strict "$app"
+Scripts/check-minimum-system.sh "$app" arm64 x86_64
+
+Scripts/make-dmg.sh "$app" "$dmg"
+codesign --force --timestamp --sign "$identity" "$dmg"
+
+if [[ "$skip_notarization" != 1 ]]; then
+    if [[ -n "${ASC_KEY_PATH:-}" ]]; then
+        xcrun notarytool submit "$dmg" --key "$ASC_KEY_PATH" --key-id "${ASC_KEY_ID:?}" \
+            --issuer "${ASC_ISSUER_ID:?}" --wait
+    elif [[ -n "${NOTARY_PROFILE:-}" ]]; then
+        xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait
+    elif [[ -n "${NOTARY_APPLE_ID:-}" && -n "${NOTARY_APP_PASSWORD:-}" ]]; then
+        xcrun notarytool submit "$dmg" --apple-id "$NOTARY_APPLE_ID" \
+            --password "$NOTARY_APP_PASSWORD" --team-id "$team" --wait
+    else
+        echo 'No Apple notarization credentials are configured.' >&2
+        exit 1
+    fi
+    xcrun stapler staple "$dmg"
+fi
+
+echo "Built $dmg"
