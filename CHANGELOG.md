@@ -2,6 +2,20 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
+## 1.5.1 - 2026-12-25
+
+### 简体中文
+
+#### 新增
+
+- 图片预览支持直接选择和复制图中文字。Windows 使用本机 OCR，识别语言取决于系统已安装的语言包。
+
+### English
+
+#### Added
+
+- Image previews support selecting and copying text directly. Windows uses on-device OCR and depends on the OCR languages installed on the system.
+
 ## 1.5.0 - 2026-12-25
 
 ### 简体中文
@@ -10,7 +24,6 @@
 
 - Windows x64 安装包会一起安装 wdrop 和 MCP 助手。可从系统托盘打开 wdrop，使用剪贴板历史、暂存架和资料库。
 - Windows 版可在「设置 → 通用」中手动检查更新或关闭自动检查。发现新版本后，可立即安装、稍后提醒或跳过此版本。
-- 查看图片时可以直接选择和复制图中的文字。
 
 #### 改进
 
@@ -24,7 +37,6 @@
 
 - The Windows x64 installer includes wdrop and its MCP helper. Open wdrop from the system tray to access clipboard history, Shelf and Library.
 - On Windows, check for updates manually or turn off automatic checks in Settings → General. When an update is available, install it, ask for a reminder or skip that version.
-- Select and copy text directly from images in the preview window.
 
 #### Improved
 
