@@ -4,19 +4,20 @@
 
 ## 工作区与依赖方向
 
-下表列出 14 个成员的职责和项目内直接依赖。应用通过 Cargo 的目标依赖表选择当前系统的后端。
+下表列出 15 个成员的职责和项目内直接依赖。应用通过 Cargo 的目标依赖表选择当前系统的后端。
 
 | 成员 | 职责 | 项目内依赖 |
 | --- | --- | --- |
 | `wdrop` | [程序入口](app/src/main.rs) 解析启动参数和环境变量，传递 `LaunchOptions` | `wdrop-ui` |
-| `wdrop-ui` | GPUI 窗口、设置、录制、审批和后台任务调度 | `wdrop-domain`、`wdrop-persistence`、`wdrop-platform`、`wdrop-agent`、`wdrop-agent-ipc`、`wdrop-agent-protocol`、`wdrop-intelligence` |
+| `wdrop-ui` | GPUI 窗口、设置、录制、审批和后台任务调度 | `wdrop-domain`、`wdrop-persistence`、`wdrop-platform`、`wdrop-agent`、`wdrop-agent-ipc`、`wdrop-agent-protocol`、`wdrop-intelligence`、`wdrop-lan` |
+| `wdrop-lan` | 局域网发现、设备配对、加密连接与同步服务状态 | `wdrop-persistence` |
 | `wdrop-agent-protocol` | MCP 协议协商、工具定义和消息编解码 | 无 |
 | `wdrop-agent-ipc` | Windows 命名管道和 Unix 域套接字 | `wdrop-agent-protocol` |
 | `wdrop-agent` | 客户端审批、权限、工具执行、配置和安装包 | `wdrop-agent-protocol`、`wdrop-domain`、`wdrop-persistence` |
 | `wdrop-mcp` | MCP 标准输入输出和本地桥接 | `wdrop-agent-ipc`、`wdrop-agent-protocol` |
 | `wdrop-intelligence` | 模型、系统凭据、分类队列、建议、用量与链接元数据 | `wdrop-domain`、`wdrop-persistence` |
 | `wdrop-domain` | 业务模型、偏好默认值、`Representation` 和 `ClipboardSnapshot` | 无 |
-| `wdrop-persistence` | SQLite、文件生命周期、暂存和恢复 | `wdrop-domain` |
+| `wdrop-persistence` | SQLite、局域网同步附加库、文件生命周期、暂存和恢复 | `wdrop-domain` |
 | `wdrop-platform-api` | 平台能力、事件、操作结果和错误类型 | `wdrop-domain` |
 | `wdrop-platform` | 选择后端并向 UI 导出 `Platform`、`CAPABILITIES` 和共享类型 | `wdrop-platform-api`、当前后端，Windows 和 Linux 还依赖 `wdrop-domain` |
 | `wdrop-platform-macos` | AppKit 窗口、菜单栏、快捷键、拖放、权限引导、更新、进程身份与 Vision 识别 | `wdrop-domain`、`wdrop-platform-api`、`wdrop-agent`、`wdrop-agent-ipc` |
@@ -39,6 +40,8 @@
 
 ## 启动与数据保护
 
+- [局域网同步](crates/wdrop-ui/src/lan.rs)仅在数据目录可写且平台支持剪贴板时启动后台服务。同步默认关闭，[服务](crates/wdrop-lan/src/lib.rs)启动时读取开关，开启后才发现设备并监听连接，关闭时释放连接与监听。设置页订阅服务状态并显示故障。
+- [同步存储](crates/wdrop-persistence/src/lan.rs)将开关、配对与变更状态保存在独立的 `lan.sqlite` 中。Rust 写连接通过临时触发器跟踪变更，主库沿用 GRDB v20。附加库损坏或只读时跳过跟踪，保留本机录制、查询和清理能力。详见 [ADR 0001](../docs/adr/0001-lan-clipboard-sync.md)。
 - 可写模式由主进程托管 Agent，用户确认开启后才绑定本地端点，关闭时释放监听并清除临时会话。外部客户端使用同目录的 `wdrop-mcp`。执行 `Scripts/build-rust-app.sh` 同时构建两个程序，执行 `Scripts/test-rust-bundle.sh` 验证打包结果和 MCP 启动。
 - 正文提取、图片识别、链接抓取与分类队列独立运行。图片识别文字仅写入 `recognizedText` 供本地搜索。引擎不可用时保留待处理图片，安装本地引擎及语言包后可在隐私设置中重试。
 - MCP 客户端检查在打开 Agent 设置页后于后台执行，配置修改串行处理。保存 Claude Desktop 安装包时由用户选择 `.mcpb` 文件，不自动覆盖下载目录中的文件。
