@@ -68,6 +68,84 @@ fn existing_writer_tracks_captures_after_lan_storage_is_created() {
 }
 
 #[test]
+fn capture_before_pairing_within_one_millisecond_stays_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wdrop.sqlite");
+    let store = Store::open(&path, [1; 32]).unwrap();
+    let pair = Pair {
+        peer: [2; 32],
+        session: Uuid::new_v4(),
+        name: "peer".into(),
+    };
+    let base = 1_767_000_000_000_000i64;
+    let captured_at = DateTime::from_timestamp_micros(base + 400).unwrap();
+    let paired_at = DateTime::from_timestamp_micros(base + 900).unwrap();
+    store.pair_at(&pair, paired_at).unwrap();
+
+    let formats = [Representation::plain_text("before pairing")];
+    let entry = Entry::new(&formats).unwrap();
+    store
+        .writer
+        .store_clipboard(
+            &entry,
+            Capture {
+                id: Uuid::new_v4(),
+                at: captured_at,
+                source_app: None,
+                source_app_name: None,
+                pending: false,
+            },
+        )
+        .unwrap();
+
+    assert!(store.pending(pair.peer).unwrap().is_empty());
+}
+
+#[test]
+fn legacy_millisecond_pairing_time_remains_eligible() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wdrop.sqlite");
+    let store = Store::open(&path, [1; 32]).unwrap();
+    let pair = Pair {
+        peer: [2; 32],
+        session: Uuid::new_v4(),
+        name: "peer".into(),
+    };
+    let paired_at = DateTime::from_timestamp_micros(1_767_000_000_000_900).unwrap();
+    store
+        .writer
+        .connection
+        .execute(
+            "INSERT INTO lan_peer(peer,session,name,pairedAt) VALUES (?,?,?,?)",
+            params![
+                pair.peer,
+                pair.session.as_bytes(),
+                pair.name,
+                paired_at.timestamp_millis()
+            ],
+        )
+        .unwrap();
+
+    let formats = [Representation::plain_text("legacy pairing")];
+    let entry = Entry::new(&formats).unwrap();
+    store
+        .writer
+        .store_clipboard(
+            &entry,
+            Capture {
+                id: Uuid::new_v4(),
+                at: paired_at + chrono::Duration::microseconds(400),
+                source_app: None,
+                source_app_name: None,
+                pending: false,
+            },
+        )
+        .unwrap();
+
+    assert_eq!(store.pending(pair.peer).unwrap().len(), 1);
+}
+
+#[test]
 fn capture_restart_replay_edit_clear_and_revoke() {
     let a = Node::new(1, 2);
     let b = Node::new(2, 1);

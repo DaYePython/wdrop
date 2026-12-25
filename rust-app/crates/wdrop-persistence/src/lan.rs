@@ -132,8 +132,10 @@ pub(crate) fn captured(db: &Connection, row: i64, at: DateTime<Utc>) -> Result<(
         return Ok(());
     }
     let pairs = db.prepare_cached(
-        "SELECT peer, session FROM lan_peer WHERE pairedAt <= ? AND (SELECT enabled FROM lan_config)"
-    )?.query_map([at.timestamp_millis()], |r| {
+        "SELECT peer, session FROM lan_peer
+         WHERE CASE WHEN pairedAt < 100000000000000 THEN pairedAt * 1000 ELSE pairedAt END <= ?
+           AND (SELECT enabled FROM lan_config)"
+    )?.query_map([at.timestamp_micros()], |r| {
         Ok((r.get::<_, DeviceId>(0)?, r.get::<_, [u8;16]>(1)?))
     })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -271,13 +273,17 @@ impl Store {
     }
 
     pub fn pair(&self, pair: &Pair) -> Result<()> {
+        self.pair_at(pair, Utc::now())
+    }
+
+    fn pair_at(&self, pair: &Pair, paired_at: DateTime<Utc>) -> Result<()> {
         self.writer.connection.execute(
             "INSERT OR REPLACE INTO lan_peer(peer,session,name,pairedAt) VALUES (?,?,?,?)",
             params![
                 pair.peer,
                 pair.session.as_bytes(),
                 pair.name,
-                Utc::now().timestamp_millis()
+                paired_at.timestamp_micros()
             ],
         )?;
         Ok(())
