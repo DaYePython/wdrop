@@ -44,23 +44,21 @@ pub(crate) fn interfaces() -> io::Result<Vec<Network>> {
         let IfAddr::V4(addr) = iface.addr else {
             continue;
         };
-        let prefix = addr.netmask.to_bits().leading_ones() as u8;
-        if !(1..32).contains(&prefix)
-            || addr.ip.is_loopback()
-            || addr.ip.is_unspecified()
-            || addr.ip.is_multicast()
-        {
-            continue;
+        if let Some(network) = ipv4_network(iface.name, addr.ip, addr.netmask) {
+            networks.push(network);
         }
-        networks.push(Network {
-            name: iface.name,
-            ip: addr.ip,
-            prefix,
-        });
     }
     networks.sort();
     networks.dedup();
     Ok(networks)
+}
+
+fn ipv4_network(name: String, ip: Ipv4Addr, netmask: Ipv4Addr) -> Option<Network> {
+    let prefix = netmask.to_bits().leading_ones() as u8;
+    if !(1..=32).contains(&prefix) || ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return None;
+    }
+    Some(Network { name, ip, prefix })
 }
 
 pub(crate) fn device_name(name: &str) -> String {
@@ -238,6 +236,19 @@ impl Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipv4_host_route_is_preserved_as_a_selectable_interface() {
+        let network = ipv4_network(
+            "utun3".into(),
+            Ipv4Addr::new(100, 102, 108, 43),
+            Ipv4Addr::BROADCAST,
+        )
+        .unwrap();
+        assert_eq!(network.name, "utun3");
+        assert_eq!(network.subnet(), "100.102.108.43/32");
+    }
+
     #[test]
     fn multihomed_peer_keeps_live_routes_and_expires_old_addresses() {
         let mut directory = Directory::default();
@@ -270,5 +281,27 @@ mod tests {
         );
         directory.expire(start + TTL + Duration::from_secs(2));
         assert_eq!(directory.devices().count(), 0);
+    }
+}
+
+impl crate::Status {
+    /// Pair each selectable interface name with its display label.
+    pub fn interface_options(&self) -> Vec<(String, String)> {
+        let mut options: Vec<(String, String)> = Vec::new();
+        for network in &self.networks {
+            let label = format!("{} · {}", network.ip, network.subnet());
+            if let Some((name, label_text)) = options.last_mut() {
+                if name == &network.name {
+                    label_text.push_str(", ");
+                    label_text.push_str(&label);
+                    continue;
+                }
+            }
+            options.push((
+                network.name.clone(),
+                format!("{} · {}", network.name, label),
+            ));
+        }
+        options
     }
 }

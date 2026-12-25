@@ -64,17 +64,9 @@ impl Form<'_, '_> {
     fn network_picker(&self, status: &Status) -> AnyElement {
         let mut names = vec![None];
         let mut labels = vec![self.t("All interfaces")];
-        for network in &status.networks {
-            if names.last().and_then(Option::as_ref) == Some(&network.name) {
-                continue;
-            }
-            names.push(Some(network.name.clone()));
-            labels.push(format!(
-                "{} · {} · {}",
-                network.name,
-                network.ip,
-                network.subnet()
-            ));
+        for (name, label) in status.interface_options() {
+            names.push(Some(name));
+            labels.push(label);
         }
         let selected = names.iter().position(|value| *value == status.selected);
         let title = status.selected.clone().unwrap_or_else(|| labels[0].clone());
