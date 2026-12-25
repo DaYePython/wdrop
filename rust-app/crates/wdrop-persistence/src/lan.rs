@@ -396,16 +396,30 @@ impl Store {
         if matches!(existing, Some((_, false))) {
             return Ok(());
         }
+        let mut preserve_other_peer_pending = false;
         if let Some(value) = &change.value {
             write_text(db, local_id, existing.map(|v| v.0), value)?;
         } else if existing.is_some() {
-            db.execute("DELETE FROM item WHERE id=?", [local_id])?;
+            let shared_with_another_peer: bool = db.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM lan_entry
+                    WHERE localID=? AND peer!=? AND NOT detached AND NOT removed
+                )",
+                params![local_id, peer],
+                |row| row.get(0),
+            )?;
+            preserve_other_peer_pending = shared_with_another_peer;
+            if !shared_with_another_peer {
+                db.execute("DELETE FROM item WHERE id=?", [local_id])?;
+            }
         }
         // Do not expose a remote rewrite through another peer's unsent row.
-        db.execute(
-            "UPDATE lan_entry SET pending=0 WHERE localID=? AND peer!=?",
-            params![local_id, peer],
-        )?;
+        if !preserve_other_peer_pending {
+            db.execute(
+                "UPDATE lan_entry SET pending=0 WHERE localID=? AND peer!=?",
+                params![local_id, peer],
+            )?;
+        }
         db.execute(
             "INSERT INTO lan_entry(peer,shared,localID,revision,removed,localAuthor,pending)
             VALUES (?,?,?,?,?,0,0) ON CONFLICT(peer,shared) DO UPDATE SET

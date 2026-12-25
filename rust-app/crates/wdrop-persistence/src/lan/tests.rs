@@ -226,6 +226,70 @@ fn concurrent_copies_edits_delete_and_restore_converge() {
 }
 
 #[test]
+fn remote_tombstone_preserves_a_local_item_shared_with_another_peer() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let c = Node::new(3, 2);
+    let b_to_c = Pair {
+        peer: [3; 32],
+        session: Uuid::from_bytes([43; 16]),
+        name: "third".into(),
+    };
+    let c_from_b = Pair {
+        peer: [2; 32],
+        session: b_to_c.session,
+        name: "second".into(),
+    };
+    b.store.pair(&b_to_c).unwrap();
+    c.store.pair(&c_from_b).unwrap();
+
+    let b_row = b.capture("captured on the middle device");
+    let to_c = b.store.pending(b_to_c.peer).unwrap();
+    c.store.receive(&c_from_b, &to_c).unwrap();
+    b.store.acknowledge(b_to_c.peer, &to_c).unwrap();
+    assert_eq!(c.items().len(), 1);
+
+    let a_row = a.capture("captured on the middle device");
+    a.send(&b);
+    assert_eq!(b.items().len(), 1);
+    let b_id = b.items()[0].id.unwrap();
+    b.db
+        .manage(
+            &[(b_row, b_id)],
+            ManagementAction::EditText("middle device revision".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        b.store.pending(b_to_c.peer).unwrap()[0]
+            .value
+            .as_ref()
+            .unwrap()
+            .text,
+        "middle device revision"
+    );
+
+    a.db.mark_deleted(&[a_row]).unwrap();
+    a.send(&b);
+
+    assert_eq!(b.items().len(), 1);
+    assert_eq!(b.items()[0].row_id, b_row);
+    assert_eq!(
+        b.store.pending(b_to_c.peer).unwrap()[0]
+            .value
+            .as_ref()
+            .unwrap()
+            .text,
+        "middle device revision"
+    );
+    assert!(
+        b.store
+            .copy_refs(b_to_c.peer, &[b.items()[0].id.unwrap()])
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 fn edits_renames_and_undo_update_the_original_shared_item() {
     let a = Node::new(1, 2);
     let b = Node::new(2, 1);
