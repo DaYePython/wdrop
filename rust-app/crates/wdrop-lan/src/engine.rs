@@ -264,6 +264,14 @@ impl Engine {
             .is_none_or(|name| name == &network.name)
     }
 
+    fn incoming_network(&self, local: Ipv4Addr, remote: Ipv4Addr) -> Option<&Network> {
+        self.networks.iter().find(|network| {
+            self.allowed(network)
+                && network.ip == local
+                && (network.contains(remote) || self.directory.has_route_on(network, remote))
+        })
+    }
+
     pub(crate) fn configure(&mut self, networks: Vec<Network>) -> io::Result<()> {
         if networks != self.networks {
             self.reset();
@@ -379,11 +387,7 @@ impl Engine {
             let Ok(SocketAddr::V4(local)) = socket.local_addr() else {
                 continue;
             };
-            let Some(network) = self
-                .networks
-                .iter()
-                .find(|n| self.allowed(n) && n.ip == *local.ip() && n.contains(*address.ip()))
-            else {
+            let Some(network) = self.incoming_network(*local.ip(), *address.ip()) else {
                 continue;
             };
             let route = Route {
