@@ -82,6 +82,9 @@ fn sidecar_available(path: &Path) -> Result<bool> {
 /// TEMP triggers can see an attached database without changing sqlite_schema
 /// in the GRDB file. A store that has never enabled LAN needs no extra files.
 pub fn observe(db: &Connection, database: &Path) {
+    if observed(db).unwrap_or(false) {
+        return;
+    }
     let path = database.with_file_name(FILE);
     if !sidecar_available(&path).unwrap_or(false) {
         return;

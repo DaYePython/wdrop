@@ -48,6 +48,26 @@ impl Node {
 }
 
 #[test]
+fn existing_writer_tracks_captures_after_lan_storage_is_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wdrop.sqlite");
+    let writer = DatabaseWriter::open(&path).unwrap();
+    let store = Store::open(&path, [1; 32]).unwrap();
+    let pair = Pair {
+        peer: [2; 32],
+        session: Uuid::new_v4(),
+        name: "peer".into(),
+    };
+    store.pair(&pair).unwrap();
+
+    writer
+        .save_clipboard_text("captured after pairing", None, None)
+        .unwrap();
+
+    assert_eq!(store.pending(pair.peer).unwrap().len(), 1);
+}
+
+#[test]
 fn capture_restart_replay_edit_clear_and_revoke() {
     let a = Node::new(1, 2);
     let b = Node::new(2, 1);

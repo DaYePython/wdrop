@@ -130,6 +130,7 @@ impl DatabaseWriter {
     }
 
     pub(crate) fn transaction(&self) -> Result<Transaction<'_>, PersistenceError> {
+        crate::lan::observe(&self.connection, &self.database_path());
         Ok(Transaction::new_unchecked(
             &self.connection,
             TransactionBehavior::Immediate,
