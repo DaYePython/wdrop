@@ -334,10 +334,12 @@ impl Store {
     }
 
     pub fn receive(&self, pair: &Pair, changes: &[Change]) -> Result<()> {
-        if changes.is_empty() {
-            return Ok(());
-        }
-        let tx = self.writer.transaction()?;
+        // A packet with no history changes can still carry an active copy.
+        let tx = if changes.is_empty() {
+            self.writer.connection.unchecked_transaction()?
+        } else {
+            self.writer.transaction()?
+        };
         let authorized: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM lan_peer WHERE peer=? AND session=?) AND (SELECT enabled FROM lan_config)",
             params![pair.peer, pair.session.as_bytes()], |r| r.get(0),

@@ -213,6 +213,34 @@ fn unavailable_sync_storage_does_not_break_the_local_recorder() {
 }
 
 #[test]
+fn revoked_session_cannot_exchange_even_a_copy_only_packet_after_repair() {
+    let a = Node::new(1, 2);
+    let peer = a.pair.peer;
+    a.capture("pending before revoke");
+    let ids = [a.items()[0].id.unwrap()];
+    let pending = a.store.pending(peer).unwrap();
+    let copy = a.store.copy_refs(peer, &ids).unwrap().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(a.store.copy_text(peer, &copy).unwrap().is_some());
+
+    a.store.unpair(peer).unwrap();
+    let fresh = Pair {
+        session: Uuid::new_v4(),
+        ..a.pair.clone()
+    };
+    a.store.pair(&fresh).unwrap();
+    let reopened = Store::open(&a.db.database_path(), [1; 32]).unwrap();
+    assert_eq!(reopened.pairs().unwrap(), [fresh.clone()]);
+    assert!(reopened.pending(peer).unwrap().is_empty());
+    assert!(reopened.copy_refs(peer, &ids).unwrap().is_none());
+    assert!(reopened.copy_text(peer, &copy).unwrap().is_none());
+    assert!(reopened.receive(&a.pair, &pending).is_err());
+    assert!(reopened.receive(&a.pair, &[]).is_err());
+    reopened.receive(&fresh, &[]).unwrap();
+    assert_eq!(a.items()[0].search_text, "pending before revoke");
+}
+
+#[test]
 fn stale_grants_and_stale_copy_actions_cannot_affect_a_new_pair() {
     let a=Node::new(1,2);
     let b=Node::new(2,1);
