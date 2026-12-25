@@ -10,11 +10,19 @@
 
 - 图片预览支持直接选择和复制图中文字。Windows 使用本机 OCR，识别语言取决于系统已安装的语言包。
 
+#### 修复
+
+- 修复较旧系统 SQLite 上的识别记录迁移失败问题。
+
 ### English
 
 #### Added
 
 - Image previews support selecting and copying text directly. Windows uses on-device OCR and depends on the OCR languages installed on the system.
+
+#### Fixed
+
+- Fixed recognition-record migration failures on older system SQLite versions.
 
 ## 1.5.0 - 2026-12-25
 
