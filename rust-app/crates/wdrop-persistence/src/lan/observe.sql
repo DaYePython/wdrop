@@ -16,10 +16,13 @@ BEGIN
     WHERE localID = OLD.id AND NOT detached;
 END;
 
+-- A peer may already have withdrawn its share of a row kept for another peer.
+-- Detach those links too, but keep local withdrawals deliverable after cleanup.
 CREATE TEMP TRIGGER lan_move AFTER UPDATE OF zone ON main.item
 WHEN OLD.zone = 'clipboard' AND NEW.zone != 'clipboard'
 BEGIN
-    UPDATE lan_entry SET detached = 1, pending = 0 WHERE localID = OLD.id AND NOT removed;
+    UPDATE lan_entry SET detached = 1, pending = 0
+    WHERE localID = OLD.id AND NOT (removed AND localAuthor);
 END;
 
 CREATE TEMP TRIGGER lan_delete AFTER DELETE ON main.item
@@ -32,5 +35,6 @@ END;
 CREATE TEMP TRIGGER lan_expire AFTER DELETE ON main.item
 WHEN OLD.zone = 'clipboard' AND (SELECT origin FROM lan_context) = 'trim'
 BEGIN
-    UPDATE lan_entry SET detached = 1, pending = 0 WHERE localID = OLD.id AND NOT removed;
+    UPDATE lan_entry SET detached = 1, pending = 0
+    WHERE localID = OLD.id AND NOT (removed AND localAuthor);
 END;

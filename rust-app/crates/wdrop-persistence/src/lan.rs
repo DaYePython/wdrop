@@ -56,6 +56,10 @@ fn eligible(value: &str) -> bool {
 }
 
 impl Text {
+    fn fingerprint(&self) -> [u8; 32] {
+        Sha256::digest(self.text.as_bytes()).into()
+    }
+
     fn valid(&self) -> bool {
         eligible(&self.text)
             && self
@@ -210,6 +214,30 @@ fn read_text(db: &Connection, id: &[u8; 16]) -> Result<Option<Text>> {
     Ok(value.valid().then_some(value))
 }
 
+// Resolve replay and active copy against the same snapshot. A withdrawal
+// has a revision but no text. A detached or superseded version has neither.
+fn current_change(
+    db: &Connection,
+    peer: DeviceId,
+    key: Uuid,
+    revision: i64,
+) -> Result<Option<Change>> {
+    let entry = db
+        .prepare_cached(
+            "SELECT localID, removed FROM lan_entry
+             WHERE peer=? AND shared=? AND revision=? AND NOT detached",
+        )?
+        .query_row(params![peer, key.as_bytes(), revision], |row| {
+            Ok((row.get(0)?, row.get::<_, bool>(1)?))
+        })
+        .optional()?;
+    let Some((id, removed)) = entry else {
+        return Ok(None);
+    };
+    let value = if removed { None } else { read_text(db, &id)? };
+    Ok(Some(Change { key, revision, value }))
+}
+
 pub struct Store {
     writer: DatabaseWriter,
     local: DeviceId,
@@ -302,21 +330,17 @@ impl Store {
         let mut size = 0;
         let rows = tx
             .prepare_cached(
-                "SELECT shared,revision,removed,localID FROM lan_entry
-            WHERE peer=? AND pending=1 ORDER BY rowid LIMIT 32",
+                "SELECT shared,revision FROM lan_entry
+                 WHERE peer=? AND pending=1 AND NOT detached ORDER BY rowid LIMIT 32",
             )?
-            .query_map([peer], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get::<_, bool>(2)?, r.get(3)?))
-            })?
+            .query_map([peer], |r| Ok((Uuid::from_bytes(r.get(0)?), r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (key, revision, removed, id) in rows {
-            let value = if removed { None } else { read_text(&tx, &id)? };
-            size += value.as_ref().map_or(0, |item| item.text.len());
-            pending.push(Change {
-                key: Uuid::from_bytes(key),
-                revision,
-                value,
-            });
+        for (key, revision) in rows {
+            let Some(change) = current_change(&tx, peer, key, revision)? else {
+                continue;
+            };
+            size += change.value.as_ref().map_or(0, |item| item.text.len());
+            pending.push(change);
             if size >= MAX_BYTES {
                 break;
             }
@@ -436,14 +460,17 @@ impl Store {
         let db = self.writer.connection.unchecked_transaction()?;
         let mut refs = Vec::new();
         for id in ids {
-            let item=db.query_row(
-                "SELECT shared,revision FROM lan_entry WHERE peer=? AND localID=? AND NOT detached AND NOT removed",
-                params![peer,id.as_bytes()], |r| Ok((Uuid::from_bytes(r.get(0)?),r.get(1)?)),
+            let item = db.query_row(
+                "SELECT shared,revision FROM lan_entry
+                 WHERE peer=? AND localID=? AND NOT detached AND NOT removed",
+                params![peer, id.as_bytes()],
+                |r| Ok((Uuid::from_bytes(r.get(0)?), r.get(1)?)),
             ).optional()?;
             let Some((key, revision)) = item else { return Ok(None) };
-            let Some(value) = read_text(&db, id.as_bytes())? else { return Ok(None) };
-            let fingerprint = Sha256::digest(value.text.as_bytes()).into();
-            refs.push(CopyRef {key, revision, fingerprint});
+            let Some(value) = current_change(&db, peer, key, revision)?.and_then(|c| c.value) else {
+                return Ok(None);
+            };
+            refs.push(CopyRef { key, revision, fingerprint: value.fingerprint() });
         }
         Ok(Some(refs))
     }
@@ -455,15 +482,13 @@ impl Store {
         let tx = self.writer.connection.unchecked_transaction()?;
         let mut parts = Vec::new();
         for item in refs {
-            let id=tx.query_row(
-                "SELECT localID FROM lan_entry WHERE peer=? AND shared=? AND revision=? AND NOT removed AND NOT detached",
-                params![peer,item.key.as_bytes(),item.revision],|r|r.get::<_,[u8;16]>(0),
-            ).optional()?;
-            let Some(id) = id else { return Ok(None) };
-            let Some(value) = read_text(&tx, &id)? else {
+            let change = current_change(&tx, peer, item.key, item.revision)?;
+            let Some(value) = change.and_then(|c| c.value) else {
                 return Ok(None);
             };
-            if Sha256::digest(value.text.as_bytes()).as_slice()!=item.fingerprint {return Ok(None)}
+            if value.fingerprint() != item.fingerprint {
+                return Ok(None);
+            }
             parts.push(value.text);
         }
         Ok(Some(parts.join("\n")))

@@ -28,6 +28,18 @@ impl Node {
             pair,
         }
     }
+    fn restart(self, local: u8) -> Self {
+        let Self { _dir, db, store, pair } = self;
+        let path = db.database_path();
+        drop(store);
+        drop(db);
+        Self {
+            _dir,
+            store: Store::open(&path, [local; 32]).unwrap(),
+            db: DatabaseWriter::open(&path).unwrap(),
+            pair,
+        }
+    }
     fn capture(&self, text: &str) -> i64 {
         self.db
             .save_clipboard_text(text, None, None)
@@ -376,29 +388,143 @@ fn private_old_and_relayed_records_stay_local() {
 }
 
 #[test]
-fn expiration_and_pinning_are_local() {
+fn expired_history_stays_local_after_restart_and_late_edits() {
     let a = Node::new(1, 2);
     let b = Node::new(2, 1);
-    let row = a.capture("keep");
+    let row = a.capture("expires only on B");
+    let original = a.store.pending(a.pair.peer).unwrap();
     a.send(&b);
-    b.db.pin(&[b.items()[0].row_id]).unwrap();
+    let ids = [b.items()[0].id.unwrap()];
+    let copy = b.store.copy_refs(b.pair.peer, &ids).unwrap().unwrap();
+    let now = Utc::now() + chrono::Duration::days(2);
+    let short = wdrop_domain::RegisteredPreferenceDefaults {
+        clipboard_retention_days: 1,
+        ..Default::default()
+    };
+    assert_eq!(a.db.trim_clipboard_history(&Default::default(), now).unwrap(), 0);
+    assert_eq!(b.db.trim_clipboard_history(&short, now).unwrap(), 1);
+    let b = b.restart(2);
+    assert!(b.store.pending(b.pair.peer).unwrap().is_empty());
+    assert_eq!(a.items()[0].search_text, "expires only on B");
+    a.db.manage(
+        &[(row, a.items()[0].id.unwrap())],
+        ManagementAction::EditText("late edit".into()),
+    )
+    .unwrap();
+    a.send(&b);
+    b.store.receive(&b.pair, &original).unwrap();
+    assert!(b.items().is_empty());
+    assert!(b.store.copy_refs(b.pair.peer, &ids).unwrap().is_none());
+    assert!(b.store.copy_text(b.pair.peer, &copy).unwrap().is_none());
+}
+
+#[test]
+fn replay_and_copy_require_the_same_current_revision_even_on_rename() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let row = a.capture("unchanged body");
+    let id = a.items()[0].id.unwrap();
+    let old = a.store.copy_refs(a.pair.peer, &[id]).unwrap().unwrap();
+    a.send(&b);
+    a.db.manage(&[(row, id)], ManagementAction::Rename("updated title".into()))
+        .unwrap();
+    let current = a.store.copy_refs(a.pair.peer, &[id]).unwrap().unwrap();
+    assert!(a.store.copy_text(a.pair.peer, &old).unwrap().is_none());
+    assert!(b.store.copy_text(b.pair.peer, &current).unwrap().is_none());
+    a.send(&b);
+    assert_eq!(b.items()[0].title, "updated title");
+    assert!(b.store.copy_text(b.pair.peer, &old).unwrap().is_none());
+    assert_eq!(
+        b.store.copy_text(b.pair.peer, &current).unwrap().as_deref(),
+        Some("unchanged body")
+    );
+}
+
+#[test]
+fn trimming_preserves_an_unsent_manual_withdrawal() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let deleted = a.capture("withdraw this");
+    a.capture("expire locally");
+    a.send(&b);
+    a.db.mark_deleted(&[deleted]).unwrap();
+    let now = Utc::now() + chrono::Duration::days(60);
+    assert_eq!(a.db.trim_clipboard_history(&Default::default(), now).unwrap(), 2);
+    let a = a.restart(1);
+    let changes = a.store.pending(a.pair.peer).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].value.is_none());
+    a.send(&b);
+    assert_eq!(b.items().len(), 1);
+    assert_eq!(b.items()[0].search_text, "expire locally");
+    assert!(a.store.pending(a.pair.peer).unwrap().is_empty());
+}
+
+#[test]
+fn expiration_also_detaches_a_peer_that_previously_withdrew_its_copy() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let other = Pair {
+        peer: [3; 32],
+        session: Uuid::new_v4(),
+        name: "other".into(),
+    };
+    b.store.pair(&other).unwrap();
+    b.capture("shared with both peers");
+    b.send(&a);
+    let row = a.items()[0].row_id;
     a.db.mark_deleted(&[row]).unwrap();
     a.send(&b);
-    assert_eq!(
-        DatabaseReader::open(&b.db.database_path())
-            .unwrap()
-            .recent_items("library", 10)
-            .unwrap()
-            .len(),
-        1
-    );
-    a.capture("expire");
+    assert_eq!(b.items().len(), 1);
+    let now = Utc::now() + chrono::Duration::days(60);
+    assert_eq!(b.db.trim_clipboard_history(&Default::default(), now).unwrap(), 1);
+    let b = b.restart(2);
+    assert!(b.store.pending(other.peer).unwrap().is_empty());
+    a.db.restore(&[row]).unwrap();
     a.send(&b);
-    b.db.trim_clipboard_history(&Default::default(), Utc::now() + chrono::Duration::days(60))
-        .unwrap();
     assert!(b.items().is_empty());
+}
+
+#[test]
+fn pinned_copy_keeps_its_body_and_title_after_restart_and_replay() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let row = a.capture("saved body");
+    let selection = [(row, a.items()[0].id.unwrap())];
+    a.db.manage(&selection, ManagementAction::Rename("saved title".into()))
+        .unwrap();
+    let original = a.store.pending(a.pair.peer).unwrap();
+    a.send(&b);
+    let item = &b.items()[0];
+    let ids = [item.id.unwrap()];
+    let copy = b.store.copy_refs(b.pair.peer, &ids).unwrap().unwrap();
+    b.db.pin(&[item.row_id]).unwrap();
+    let b = b.restart(2);
     assert!(b.store.pending(b.pair.peer).unwrap().is_empty());
-    assert_eq!(a.items().len(), 1);
+    assert!(b.store.copy_refs(b.pair.peer, &ids).unwrap().is_none());
+    assert!(b.store.copy_text(b.pair.peer, &copy).unwrap().is_none());
+    assert_eq!(a.items()[0].search_text, "saved body");
+    a.db.manage(&selection, ManagementAction::EditText("new body".into()))
+        .unwrap();
+    a.db.manage(&selection, ManagementAction::Rename("new title".into()))
+        .unwrap();
+    a.send(&b);
+    a.db.mark_deleted(&[row]).unwrap();
+    a.send(&b);
+    a.db.restore(&[row]).unwrap();
+    a.send(&b);
+    a.db.clear_clipboard_history(None).unwrap();
+    a.send(&b);
+    b.store.receive(&b.pair, &original).unwrap();
+    assert!(b.items().is_empty());
+    let saved = DatabaseReader::open(&b.db.database_path())
+        .unwrap()
+        .recent_items("library", 10)
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].id, Some(ids[0]));
+    assert_eq!(saved[0].search_text, "saved body");
+    assert_eq!(saved[0].title, "saved title");
 }
 
 #[test]
