@@ -1,5 +1,5 @@
 use super::*;
-use std::{path::PathBuf, thread};
+use std::{net::SocketAddrV4, path::PathBuf, thread};
 use tempfile::TempDir;
 use wdrop_persistence::{DatabaseReader, DatabaseWriter, ItemSummary};
 
@@ -13,6 +13,14 @@ struct DeviceFixture {
 fn loopback() -> Network {
     Network {
         name: "loopback-fixture".into(),
+        ip: Ipv4Addr::LOCALHOST,
+        prefix: 8,
+    }
+}
+
+fn loopback_alias() -> Network {
+    Network {
+        name: "loopback-fixture-next".into(),
         ip: Ipv4Addr::LOCALHOST,
         prefix: 8,
     }
@@ -225,6 +233,78 @@ fn multicast_pair_reject_replay_reconnect_copy_and_unpair() {
 }
 
 #[test]
+fn simultaneous_restart_reauthenticates_on_refreshed_routes_once() {
+    let mut a = DeviceFixture::new();
+    let mut b = DeviceFixture::new();
+    let a_key = a.engine.identity.key;
+    let b_key = b.engine.identity.key;
+    until(&mut a, &mut b, |a, b| a.sees(b) && b.sees(a));
+
+    a.engine.command(Command::Pair(b_key));
+    until(&mut a, &mut b, |a, b| {
+        !a.engine.status().confirmations.is_empty() && !b.engine.status().confirmations.is_empty()
+    });
+    assert_eq!(
+        a.engine.status().confirmations[0].code,
+        b.engine.status().confirmations[0].code
+    );
+    a.decide(true);
+    b.decide(true);
+    until(&mut a, &mut b, |a, b| a.connected() && b.connected());
+    let a_session = a.engine.pairs[&b_key].session;
+    let b_session = b.engine.pairs[&a_key].session;
+
+    a.engine.configure(vec![loopback_alias()]).unwrap();
+    b.engine.configure(vec![loopback_alias()]).unwrap();
+    until(&mut a, &mut b, |a, b| {
+        a.connected()
+            && b.connected()
+            && a.engine
+                .directory
+                .route(&b_key, 0)
+                .is_some_and(|route| route.network.name == "loopback-fixture-next")
+            && b.engine
+                .directory
+                .route(&a_key, 0)
+                .is_some_and(|route| route.network.name == "loopback-fixture-next")
+    });
+
+    a.restart();
+    b.restart();
+    until(&mut a, &mut b, |a, b| a.connected() && b.connected());
+
+    assert_eq!(a.engine.pairs[&b_key].session, a_session);
+    assert_eq!(b.engine.pairs[&a_key].session, b_session);
+    assert_eq!(
+        a.engine
+            .links
+            .values()
+            .filter(|link| link.peer == Some(b_key) && link.connected())
+            .count(),
+        1
+    );
+    assert_eq!(
+        b.engine
+            .links
+            .values()
+            .filter(|link| link.peer == Some(a_key) && link.connected())
+            .count(),
+        1
+    );
+    assert_eq!(
+        a.engine.directory.route(&b_key, 0).unwrap().address.port(),
+        b.engine
+            .listener
+            .as_ref()
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    );
+}
+
+
+#[test]
 fn selecting_a_missing_interface_does_not_fall_back_to_other_networks() {
     let mut fixture=DeviceFixture::new();
     let engine=&mut fixture.engine;
@@ -240,6 +320,48 @@ fn selecting_a_missing_interface_does_not_fall_back_to_other_networks() {
     engine.configure(vec![loopback()]).unwrap();
     assert!(engine.discovery.is_some());
 }
+
+#[test]
+fn accepts_a_discovered_peer_over_its_selected_tailscale_host_route() {
+    let mut fixture = DeviceFixture::new();
+    let network = Network {
+        name: "utun3".into(),
+        ip: Ipv4Addr::new(100, 102, 108, 43),
+        prefix: 32,
+    };
+    let peer_ip = Ipv4Addr::new(100, 97, 208, 15);
+    fixture.engine.networks = vec![network.clone()];
+    fixture.engine.selected = Some(network.name.clone());
+    fixture.engine.directory.record(
+        [7; 32],
+        Route {
+            network: network.clone(),
+            address: SocketAddrV4::new(peer_ip, 4242),
+            name: "paired device".into(),
+            seen: Instant::now(),
+        },
+    );
+
+    assert!(!network.contains(peer_ip));
+    assert_eq!(
+        fixture.engine.incoming_network(network.ip, peer_ip),
+        Some(&network)
+    );
+    assert!(
+        fixture
+            .engine
+            .incoming_network(network.ip, Ipv4Addr::new(100, 97, 208, 16))
+            .is_none()
+    );
+    fixture.engine.selected = Some("en1".into());
+    assert!(
+        fixture
+            .engine
+            .incoming_network(network.ip, peer_ip)
+            .is_none()
+    );
+}
+
 
 #[test]
 fn refresh_discovers_only_valid_peers_until_their_beacons_expire() {

@@ -95,7 +95,7 @@ pub(crate) struct Route {
 pub(crate) struct Directory(BTreeMap<DeviceId, Vec<Route>>);
 
 impl Directory {
-    fn record(&mut self, key: DeviceId, route: Route) {
+    pub(crate) fn record(&mut self, key: DeviceId, route: Route) {
         if self.0.len() >= 256 && !self.0.contains_key(&key) {
             return;
         }
@@ -117,6 +117,14 @@ impl Directory {
     pub fn route(&self, device: &DeviceId, attempt: usize) -> Option<&Route> {
         let routes = self.0.get(device)?;
         routes.iter().rev().nth(attempt % routes.len())
+    }
+
+    pub fn has_route_on(&self, network: &Network, address: Ipv4Addr) -> bool {
+        self.0.values().any(|routes| {
+            routes
+                .iter()
+                .any(|route| route.network == *network && *route.address.ip() == address)
+        })
     }
 
     pub fn devices(&self) -> impl Iterator<Item = (&DeviceId, &Route)> {
@@ -281,6 +289,31 @@ mod tests {
         );
         directory.expire(start + TTL + Duration::from_secs(2));
         assert_eq!(directory.devices().count(), 0);
+    }
+
+    #[test]
+    fn discovered_peer_outside_a_tailscale_host_route_is_known_on_that_interface() {
+        let network = Network {
+            name: "utun3".into(),
+            ip: Ipv4Addr::new(100, 102, 108, 43),
+            prefix: 32,
+        };
+        let peer = Ipv4Addr::new(100, 97, 208, 15);
+        assert!(!network.contains(peer));
+
+        let mut directory = Directory::default();
+        directory.record(
+            [7; 32],
+            Route {
+                network: network.clone(),
+                address: SocketAddrV4::new(peer, 4242),
+                name: "paired device".into(),
+                seen: Instant::now(),
+            },
+        );
+
+        assert!(directory.has_route_on(&network, peer));
+        assert!(!directory.has_route_on(&network, Ipv4Addr::new(100, 97, 208, 16)));
     }
 }
 
