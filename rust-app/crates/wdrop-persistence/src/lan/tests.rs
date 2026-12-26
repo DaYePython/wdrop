@@ -441,6 +441,82 @@ fn remote_tombstone_preserves_a_local_item_shared_with_another_peer() {
 }
 
 #[test]
+fn incoming_peer_revision_cannot_rewrite_a_different_peer_copy() {
+    let a = Node::new(3, 1);
+    let b = Node::new(1, 3);
+    let c = Node::new(2, 1);
+    let b_to_c = Pair {
+        peer: [2; 32],
+        session: Uuid::from_bytes([43; 16]),
+        name: "third".into(),
+    };
+    let c_from_b = Pair {
+        peer: [1; 32],
+        session: b_to_c.session,
+        name: "middle".into(),
+    };
+    b.store.pair(&b_to_c).unwrap();
+    c.store.pair(&c_from_b).unwrap();
+
+    let b_row = b.capture("captured on B");
+    let b_id = b.items()[0].id.unwrap();
+    let initial = b.store.pending(b_to_c.peer).unwrap();
+    c.store.receive(&c_from_b, &initial).unwrap();
+    b.store.acknowledge(&b_to_c, &initial).unwrap();
+    assert_eq!(c.items()[0].search_text, "captured on B");
+
+    a.capture("captured on B");
+    let a_row = a.items()[0].row_id;
+    a.db.manage(
+        &[(a_row, a.items()[0].id.unwrap())],
+        ManagementAction::EditText("A private revision".into()),
+    )
+    .unwrap();
+    a.send(&b);
+
+    assert_eq!(b.items().len(), 2);
+    assert_eq!(
+        b.items()
+            .iter()
+            .find(|item| item.row_id == b_row)
+            .unwrap()
+            .search_text,
+        "captured on B"
+    );
+    assert!(
+        b.items()
+            .iter()
+            .any(|item| item.search_text == "A private revision")
+    );
+    let reference = b.store.copy_refs(b_to_c.peer, &[b_id]).unwrap().unwrap();
+    assert_eq!(
+        b.store
+            .copy_text(b_to_c.peer, &reference)
+            .unwrap()
+            .as_deref(),
+        Some("captured on B")
+    );
+    assert_eq!(c.items().len(), 1);
+    assert_eq!(c.items()[0].search_text, "captured on B");
+
+    b.db.manage(
+        &[(b_row, b_id)],
+        ManagementAction::EditText("B private to its direct peers".into()),
+    )
+    .unwrap();
+    let updated = b.store.pending(b_to_c.peer).unwrap();
+    c.store.receive(&c_from_b, &updated).unwrap();
+    b.store.acknowledge(&b_to_c, &updated).unwrap();
+    assert_eq!(c.items().len(), 1);
+    assert_eq!(c.items()[0].search_text, "B private to its direct peers");
+    assert!(
+        !c.items()
+            .iter()
+            .any(|item| item.search_text == "A private revision")
+    );
+}
+
+#[test]
 fn concurrent_withdrawal_keeps_the_offline_peers_pending_deletion_after_restart() {
     let a = Node::new(1, 2);
     let b = Node::new(2, 1);
