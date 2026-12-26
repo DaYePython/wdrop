@@ -526,7 +526,7 @@ impl Engine {
                     return;
                 }
                 let Some(pair) = &link.pair else { return };
-                if self.store.acknowledge(pair.peer, &ack).is_err() {
+                if self.store.acknowledge(pair, &ack).is_err() {
                     self.problem = Some(Problem::Storage);
                     return;
                 }

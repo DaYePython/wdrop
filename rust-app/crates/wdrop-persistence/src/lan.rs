@@ -349,17 +349,35 @@ impl Store {
         Ok(pending)
     }
 
-    /// A delayed receipt for N must never clear an intervening N+1 edit.
-    pub fn acknowledge(&self, peer: DeviceId, sent: &[Change]) -> Result<()> {
+    fn require_authorized(db: &Connection, pair: &Pair) -> Result<()> {
+        let authorized: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM lan_peer WHERE peer=? AND session=?) AND (SELECT enabled FROM lan_config)",
+            params![pair.peer, pair.session.as_bytes()],
+            |r| r.get(0),
+        )?;
+        if !authorized {
+            return Err(PersistenceError::ItemUnavailable);
+        }
+        Ok(())
+    }
+
+    /// A receipt is valid only for the grant and revision that sent the batch.
+    pub fn acknowledge(&self, pair: &Pair, sent: &[Change]) -> Result<()> {
         if sent.is_empty() {
             return Ok(());
         }
         let tx = self.writer.transaction()?;
+        Self::require_authorized(&tx, pair)?;
         for change in sent {
             tx.execute(
                 "UPDATE lan_entry SET pending=0, removed=?
-                 WHERE peer=? AND shared=? AND revision=? AND localAuthor=1",
-                params![change.value.is_none(), peer, change.key.as_bytes(), change.revision],
+                 WHERE peer=? AND shared=? AND revision=? AND localAuthor=1 AND pending=1 AND NOT detached",
+                params![
+                    change.value.is_none(),
+                    pair.peer,
+                    change.key.as_bytes(),
+                    change.revision
+                ],
             )?;
         }
         tx.commit()?;
@@ -373,11 +391,8 @@ impl Store {
         } else {
             self.writer.transaction()?
         };
-        let authorized: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM lan_peer WHERE peer=? AND session=?) AND (SELECT enabled FROM lan_config)",
-            params![pair.peer, pair.session.as_bytes()], |r| r.get(0),
-        )?;
-        if changes.len() > 32 || !authorized {
+        Self::require_authorized(&tx, pair)?;
+        if changes.len() > 32 {
             return Err(PersistenceError::ItemUnavailable);
         }
         for change in changes {
@@ -437,10 +452,11 @@ impl Store {
                 db.execute("DELETE FROM item WHERE id=?", [local_id])?;
             }
         }
-        // Do not expose a remote rewrite through another peer's unsent row.
+        // A remote rewrite must not reach another peer. Its pending withdrawal
+        // carries no text and still needs that peer's own acknowledgement.
         if !preserve_other_peer_pending {
             db.execute(
-                "UPDATE lan_entry SET pending=0 WHERE localID=? AND peer!=?",
+                "UPDATE lan_entry SET pending=0 WHERE localID=? AND peer!=? AND NOT removed",
                 params![local_id, peer],
             )?;
         }

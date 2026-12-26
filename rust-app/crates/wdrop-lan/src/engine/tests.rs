@@ -233,6 +233,64 @@ fn multicast_pair_reject_replay_reconnect_copy_and_unpair() {
 }
 
 #[test]
+fn restart_after_lost_reply_replays_only_current_history_without_copying() {
+    let mut a = DeviceFixture::new();
+    let mut b = DeviceFixture::new();
+    let peer = b.engine.identity.key;
+    until(&mut a, &mut b, |a, b| a.sees(b) && b.sees(a));
+    a.engine.command(Command::Pair(peer));
+    until(&mut a, &mut b, |a, b| {
+        !a.engine.status().confirmations.is_empty() && !b.engine.status().confirmations.is_empty()
+    });
+    a.decide(true);
+    b.decide(true);
+    until(&mut a, &mut b, |a, b| a.connected() && b.connected());
+
+    a.save("delete while offline");
+    let deleted = a.items()[0].row_id;
+    let body = "across frames ".repeat(5000);
+    a.save(&body);
+    // B commits on its tick. Stop before A's next tick can consume the reply.
+    until(&mut a, &mut b, |_, b| b.items().len() == 2);
+    a.engine.reset();
+    b.engine.reset();
+    assert_eq!(a.engine.store.pending(peer).unwrap().len(), 2);
+    let received = b
+        .items()
+        .into_iter()
+        .find(|i| i.search_text.starts_with("across frames"))
+        .unwrap();
+    a.save("offline draft");
+    let draft = &a.items()[0];
+    let writer = DatabaseWriter::open(&a.db).unwrap();
+    writer
+        .manage(
+            &[(draft.row_id, draft.id.unwrap())],
+            wdrop_persistence::ManagementAction::EditText("final edit".into()),
+        )
+        .unwrap();
+    writer.mark_deleted(&[deleted]).unwrap();
+    drop(writer);
+    a.engine.command(Command::Copy(vec![draft.id.unwrap()]));
+
+    a.restart();
+    b.restart();
+    until(&mut a, &mut b, |a, b| {
+        a.connected() && b.connected() && a.engine.store.pending(peer).unwrap().is_empty()
+    });
+    let history = b.items();
+    assert_eq!(history.len(), 2);
+    assert!(history.iter().any(|i| i.search_text == "final edit"));
+    assert!(history.iter().any(|i| i.id == received.id));
+    let formats = DatabaseReader::open(&b.db)
+        .unwrap()
+        .representations(received.row_id)
+        .unwrap();
+    assert_eq!(formats[0].data, body.as_bytes());
+    assert!(a.events.is_empty() && b.events.is_empty());
+}
+
+#[test]
 fn simultaneous_restart_reauthenticates_on_refreshed_routes_once() {
     let mut a = DeviceFixture::new();
     let mut b = DeviceFixture::new();

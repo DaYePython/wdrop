@@ -55,7 +55,7 @@ impl Node {
     fn send(&self, to: &Node) {
         let changes = self.store.pending(self.pair.peer).unwrap();
         to.store.receive(&to.pair, &changes).unwrap();
-        self.store.acknowledge(self.pair.peer, &changes).unwrap();
+        self.store.acknowledge(&self.pair, &changes).unwrap();
     }
 }
 
@@ -175,7 +175,7 @@ fn capture_restart_replay_edit_clear_and_revoke() {
         ManagementAction::EditText("second".into()),
     )
     .unwrap();
-    reopened.acknowledge(a.pair.peer, &batch).unwrap();
+    reopened.acknowledge(&a.pair, &batch).unwrap();
     a.send(&b);
     assert_eq!(b.items()[0].search_text, "second");
     let ids = [a.items()[0].id.unwrap()];
@@ -258,7 +258,7 @@ fn remote_tombstone_preserves_a_local_item_shared_with_another_peer() {
     let b_row = b.capture("captured on the middle device");
     let to_c = b.store.pending(b_to_c.peer).unwrap();
     c.store.receive(&c_from_b, &to_c).unwrap();
-    b.store.acknowledge(b_to_c.peer, &to_c).unwrap();
+    b.store.acknowledge(&b_to_c, &to_c).unwrap();
     assert_eq!(c.items().len(), 1);
 
     let a_row = a.capture("captured on the middle device");
@@ -299,6 +299,45 @@ fn remote_tombstone_preserves_a_local_item_shared_with_another_peer() {
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn concurrent_withdrawal_keeps_the_offline_peers_pending_deletion_after_restart() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let c = Node::new(3, 1);
+    let to_c = Pair {
+        peer: [3; 32],
+        session: Uuid::new_v4(),
+        name: "offline".into(),
+    };
+    let from_a = Pair {
+        session: to_c.session,
+        ..c.pair.clone()
+    };
+    a.store.pair(&to_c).unwrap();
+    c.store.pair(&from_a).unwrap();
+    let row = a.capture("withdraw from both peers");
+    a.send(&b);
+    let original = a.store.pending(to_c.peer).unwrap();
+    c.store.receive(&from_a, &original).unwrap();
+    assert_eq!(c.items().len(), 1);
+
+    // B wins the equal-revision deletion while C is still offline.
+    a.db.mark_deleted(&[row]).unwrap();
+    b.db.mark_deleted(&[b.items()[0].row_id]).unwrap();
+    b.send(&a);
+    let a = a.restart(1);
+    a.store.acknowledge(&to_c, &original).unwrap();
+    let replay = a.store.pending(to_c.peer).unwrap();
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].key, original[0].key);
+    assert!(replay[0].revision > original[0].revision);
+    assert!(replay[0].value.is_none());
+    c.store.receive(&from_a, &replay).unwrap();
+    a.store.acknowledge(&to_c, &replay).unwrap();
+    assert!(c.items().is_empty());
+    assert!(a.store.pending(to_c.peer).unwrap().is_empty());
 }
 
 #[test]
@@ -586,6 +625,40 @@ fn unavailable_sync_storage_does_not_break_the_local_recorder() {
     let row = writer.save_clipboard_text("local", None, None).unwrap().unwrap();
     writer.mark_deleted(&[row]).unwrap();
     writer.clear_clipboard_history(None).unwrap();
+}
+
+#[test]
+fn revoked_receipt_cannot_clear_a_reused_key_and_revision_after_repair() {
+    let a = Node::new(1, 2);
+    let row = a.capture("before revocation");
+    let original = a.store.pending(a.pair.peer).unwrap();
+    a.db.mark_deleted(&[row]).unwrap();
+    let withdrawn = a.store.pending(a.pair.peer).unwrap();
+    a.store.unpair(a.pair.peer).unwrap();
+    let fresh = Pair {
+        session: Uuid::new_v4(),
+        ..a.pair.clone()
+    };
+    a.store.pair(&fresh).unwrap();
+
+    // Shared keys are peer supplied. The new grant can reuse an old key.
+    let mut incoming = original;
+    incoming[0].value.as_mut().unwrap().text = "new grant".into();
+    a.store.receive(&fresh, &incoming).unwrap();
+    let item = &a.items()[0];
+    a.db.manage(
+        &[(item.row_id, item.id.unwrap())],
+        ManagementAction::EditText("new edit".into()),
+    )
+    .unwrap();
+    let edit = a.store.pending(fresh.peer).unwrap();
+    assert_eq!(edit[0].key, withdrawn[0].key);
+    assert_eq!(edit[0].revision, withdrawn[0].revision);
+    let receipt = a.store.acknowledge(&a.pair, &withdrawn);
+    assert_eq!(a.store.pending(fresh.peer).unwrap().len(), 1);
+    assert!(receipt.is_err());
+    a.store.acknowledge(&fresh, &edit).unwrap();
+    assert!(a.store.pending(fresh.peer).unwrap().is_empty());
 }
 
 #[test]
