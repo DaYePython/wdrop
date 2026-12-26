@@ -88,7 +88,7 @@ fn cloud_upload_opt_out_keeps_history_local_and_detaches_lan_shares() {
     let id = a.items()[0].id.unwrap();
     assert!(a.store.copy_refs(a.pair.peer, &[id]).unwrap().is_some());
 
-    let formats = [Representation::plain_text("local history after opt out")];
+    let formats = [Representation::plain_text("https://opted-out.example/path")];
     let entry = Entry::new(&formats).unwrap();
     let new_row =
         a.db.store_clipboard(
@@ -108,12 +108,32 @@ fn cloud_upload_opt_out_keeps_history_local_and_detaches_lan_shares() {
         .into_iter()
         .find(|item| item.row_id == new_row.unwrap())
         .unwrap();
+    let file = a._dir.path().join("local.txt");
+    std::fs::write(&file, b"local file").unwrap();
+    let file_row =
+        a.db.store_files(
+            std::slice::from_ref(&file),
+            wdrop_domain::Zone::Clipboard,
+            wdrop_domain::StorageMode::Reference,
+            None,
+            Capture {
+                id: Uuid::new_v4(),
+                at: Utc::now(),
+                source_app: None,
+                source_app_name: None,
+                pending: false,
+                allow_external_processing: false,
+            },
+            &[],
+        )
+        .unwrap()
+        .unwrap();
 
-    assert_eq!(a.items().len(), 2);
+    assert_eq!(a.items().len(), 3);
     assert!(
         a.items()
             .iter()
-            .any(|item| item.search_text == "local history after opt out")
+            .any(|item| item.search_text == "https://opted-out.example/path")
     );
     assert!(a.store.pending(a.pair.peer).unwrap().is_empty());
     assert!(
@@ -121,6 +141,38 @@ fn cloud_upload_opt_out_keeps_history_local_and_detaches_lan_shares() {
             .copy_refs(a.pair.peer, &[new_item.id.unwrap()])
             .unwrap()
             .is_none()
+    );
+    let classification = crate::ClassificationStore::open(&a.db.database_path()).unwrap();
+    let scope = wdrop_domain::ClassificationScope {
+        since: [Some(1.), None, None],
+        ignored_apps: Vec::new(),
+        excerpt_length: 2000,
+        epoch: 0,
+    };
+    let candidates = classification.next_batch(&scope, 10).unwrap();
+    assert!(
+        !candidates.iter().any(|candidate| {
+            candidate.id == new_item.id.unwrap().as_bytes()
+                || candidate.id
+                    == a.items()
+                        .iter()
+                        .find(|item| item.row_id == file_row)
+                        .unwrap()
+                        .id
+                        .unwrap()
+                        .as_bytes()
+        }),
+        "unexpected eligible IDs {:?}; private text ID {:?}; private file ID {:?}",
+        candidates
+            .iter()
+            .map(|candidate| &candidate.id)
+            .collect::<Vec<_>>(),
+        new_item.id,
+        a.items()
+            .iter()
+            .find(|item| item.row_id == file_row)
+            .unwrap()
+            .id
     );
     a.db.manage(
         &[(new_item.row_id, new_item.id.unwrap())],
@@ -130,7 +182,6 @@ fn cloud_upload_opt_out_keeps_history_local_and_detaches_lan_shares() {
     assert!(a.store.pending(a.pair.peer).unwrap().is_empty());
     assert_eq!(b.items()[0].search_text, "local history before opt out");
 }
-
 
 #[test]
 fn capture_before_pairing_within_one_millisecond_stays_local() {

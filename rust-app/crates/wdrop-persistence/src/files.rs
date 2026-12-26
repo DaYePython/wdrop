@@ -380,6 +380,9 @@ impl FileLifecycle<'_> {
             && let Some(existing) = duplicate_files(&db, hash, &locations)?
         {
             capture.update_duplicate(&db, existing, false)?;
+            if !capture.allow_external_processing {
+                crate::writer::suppress_external_processing(&db, existing)?;
+            }
             db.commit()?;
             return Ok(Some(existing));
         }
@@ -447,6 +450,11 @@ impl FileLifecycle<'_> {
         }
         if let Some(collection) = collection {
             collections::add_items(&db, &roots, collection)?;
+        }
+        if zone == Zone::Clipboard && !capture.allow_external_processing {
+            for &row in &roots {
+                crate::writer::suppress_external_processing(&db, row)?;
+            }
         }
         self.commit_files(db, batch, &prepared, &ids, storage)?;
         Ok(Some(id))
