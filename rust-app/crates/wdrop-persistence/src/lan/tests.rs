@@ -29,7 +29,12 @@ impl Node {
         }
     }
     fn restart(self, local: u8) -> Self {
-        let Self { _dir, db, store, pair } = self;
+        let Self {
+            _dir,
+            db,
+            store,
+            pair,
+        } = self;
         let path = db.database_path();
         drop(store);
         drop(db);
@@ -77,6 +82,85 @@ fn existing_writer_tracks_captures_after_lan_storage_is_created() {
         .unwrap();
 
     assert_eq!(store.pending(pair.peer).unwrap().len(), 1);
+}
+
+#[test]
+fn cloud_opt_out_keeps_local_history_private_until_an_allowed_recapture() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let formats = [Representation::plain_text("https://opted-out.example/path")];
+    let entry = Entry::new(&formats).unwrap();
+    let original =
+        a.db.store_clipboard(
+            &entry,
+            Capture {
+                id: Uuid::new_v4(),
+                at: Utc::now(),
+                source_app: None,
+                source_app_name: None,
+                pending: false,
+                allow_external_processing: false,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(a.items().len(), 1);
+    assert!(a.store.pending(a.pair.peer).unwrap().is_empty());
+    let classification = crate::ClassificationStore::open(&a.db.database_path()).unwrap();
+    let scope = wdrop_domain::ClassificationScope {
+        since: [Some(1.), None, None],
+        ignored_apps: Vec::new(),
+        excerpt_length: 2000,
+        epoch: 0,
+    };
+    assert!(
+        !classification
+            .next_batch(&scope, 10)
+            .unwrap()
+            .iter()
+            .any(|candidate| candidate.id == a.items()[0].id.unwrap().as_bytes())
+    );
+    assert!(
+        a.db.links_needing_metadata(
+            (Utc::now() - chrono::Duration::days(1)).timestamp() as f64,
+            &[],
+            10,
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(a.items()[0].row_id, original);
+    assert!(b.items().is_empty());
+
+    a.db.store_clipboard(
+        &entry,
+        Capture {
+            id: Uuid::new_v4(),
+            at: Utc::now(),
+            source_app: None,
+            source_app_name: None,
+            pending: false,
+            allow_external_processing: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        classification
+            .next_batch(&scope, 10)
+            .unwrap()
+            .iter()
+            .any(|candidate| { candidate.id == a.items()[0].id.unwrap().as_bytes() })
+    );
+    assert!(
+        !a.db
+            .links_needing_metadata(
+                (Utc::now() - chrono::Duration::days(1)).timestamp() as f64,
+                &[],
+                10,
+            )
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -510,12 +594,11 @@ fn remote_tombstone_preserves_a_local_item_shared_with_another_peer() {
     a.send(&b);
     assert_eq!(b.items().len(), 1);
     let b_id = b.items()[0].id.unwrap();
-    b.db
-        .manage(
-            &[(b_row, b_id)],
-            ManagementAction::EditText("middle device revision".into()),
-        )
-        .unwrap();
+    b.db.manage(
+        &[(b_row, b_id)],
+        ManagementAction::EditText("middle device revision".into()),
+    )
+    .unwrap();
     assert_eq!(
         b.store.pending(b_to_c.peer).unwrap()[0]
             .value
@@ -862,8 +945,11 @@ fn replay_and_copy_require_the_same_current_revision_even_on_rename() {
     let id = a.items()[0].id.unwrap();
     let old = a.store.copy_refs(a.pair.peer, &[id]).unwrap().unwrap();
     a.send(&b);
-    a.db.manage(&[(row, id)], ManagementAction::Rename("updated title".into()))
-        .unwrap();
+    a.db.manage(
+        &[(row, id)],
+        ManagementAction::Rename("updated title".into()),
+    )
+    .unwrap();
     let current = a.store.copy_refs(a.pair.peer, &[id]).unwrap().unwrap();
     assert!(a.store.copy_text(a.pair.peer, &old).unwrap().is_none());
     assert!(b.store.copy_text(b.pair.peer, &current).unwrap().is_none());
@@ -885,7 +971,11 @@ fn trimming_preserves_an_unsent_manual_withdrawal() {
     a.send(&b);
     a.db.mark_deleted(&[deleted]).unwrap();
     let now = Utc::now() + chrono::Duration::days(60);
-    assert_eq!(a.db.trim_clipboard_history(&Default::default(), now).unwrap(), 2);
+    assert_eq!(
+        a.db.trim_clipboard_history(&Default::default(), now)
+            .unwrap(),
+        2
+    );
     let a = a.restart(1);
     let changes = a.store.pending(a.pair.peer).unwrap();
     assert_eq!(changes.len(), 1);
@@ -913,7 +1003,11 @@ fn expiration_also_detaches_a_peer_that_previously_withdrew_its_copy() {
     a.send(&b);
     assert_eq!(b.items().len(), 1);
     let now = Utc::now() + chrono::Duration::days(60);
-    assert_eq!(b.db.trim_clipboard_history(&Default::default(), now).unwrap(), 1);
+    assert_eq!(
+        b.db.trim_clipboard_history(&Default::default(), now)
+            .unwrap(),
+        1
+    );
     let b = b.restart(2);
     assert!(b.store.pending(other.peer).unwrap().is_empty());
     a.db.restore(&[row]).unwrap();
@@ -1010,7 +1104,10 @@ fn unavailable_sync_storage_does_not_break_the_local_recorder() {
     std::fs::write(dir.path().join(FILE), b"broken sidecar").unwrap();
     assert!(Store::enabled(&path).is_err());
     let writer = DatabaseWriter::open(&path).unwrap();
-    let row = writer.save_clipboard_text("local", None, None).unwrap().unwrap();
+    let row = writer
+        .save_clipboard_text("local", None, None)
+        .unwrap()
+        .unwrap();
     writer.mark_deleted(&[row]).unwrap();
     writer.clear_clipboard_history(None).unwrap();
 }
@@ -1079,40 +1176,51 @@ fn revoked_session_cannot_exchange_even_a_copy_only_packet_after_repair() {
 
 #[test]
 fn stale_grants_and_stale_copy_actions_cannot_affect_a_new_pair() {
-    let a=Node::new(1,2);
-    let b=Node::new(2,1);
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
     let row = a.capture("shared");
-    let old=a.store.pending(a.pair.peer).unwrap();
+    let old = a.store.pending(a.pair.peer).unwrap();
     a.send(&b);
-    let refs=a.store.copy_refs(a.pair.peer,&[a.items()[0].id.unwrap()]).unwrap().unwrap();
-    a.db.manage(&[(row, a.items()[0].id.unwrap())], ManagementAction::EditText("new".into())).unwrap();
+    let refs = a
+        .store
+        .copy_refs(a.pair.peer, &[a.items()[0].id.unwrap()])
+        .unwrap()
+        .unwrap();
+    a.db.manage(
+        &[(row, a.items()[0].id.unwrap())],
+        ManagementAction::EditText("new".into()),
+    )
+    .unwrap();
     a.send(&b);
-    assert!(b.store.copy_text(b.pair.peer,&refs).unwrap().is_none());
-    let new_pair=Pair{session:Uuid::new_v4(),..b.pair.clone()};
+    assert!(b.store.copy_text(b.pair.peer, &refs).unwrap().is_none());
+    let new_pair = Pair {
+        session: Uuid::new_v4(),
+        ..b.pair.clone()
+    };
     b.store.pair(&new_pair).unwrap();
-    assert!(b.store.receive(&b.pair,&old).is_err());
-    assert!(b.store.copy_text(b.pair.peer,&refs).unwrap().is_none());
-    assert_eq!(b.items()[0].search_text,"new");
+    assert!(b.store.receive(&b.pair, &old).is_err());
+    assert!(b.store.copy_text(b.pair.peer, &refs).unwrap().is_none());
+    assert_eq!(b.items()[0].search_text, "new");
 }
 
 #[test]
 fn uncommitted_or_malformed_batches_do_not_acknowledge_partial_results() {
-    let a=Node::new(1,2);
-    let b=Node::new(2,1);
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
     a.capture("one");
     a.capture("two");
-    let mut changes=a.store.pending(a.pair.peer).unwrap();
-    changes[1].revision=0;
-    assert!(b.store.receive(&b.pair,&changes).is_err());
+    let mut changes = a.store.pending(a.pair.peer).unwrap();
+    changes[1].revision = 0;
+    assert!(b.store.receive(&b.pair, &changes).is_err());
     assert!(b.items().is_empty());
     a.send(&b);
-    assert_eq!(b.items().len(),2);
+    assert_eq!(b.items().len(), 2);
     a.db.clear_clipboard_history(None).unwrap();
     a.send(&b);
     a.capture("one");
     b.capture("one");
     b.send(&a);
     a.send(&b);
-    assert_eq!(a.items().len(),1);
-    assert_eq!(b.items().len(),1);
+    assert_eq!(a.items().len(), 1);
+    assert_eq!(b.items().len(), 1);
 }
