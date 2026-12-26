@@ -176,6 +176,14 @@ pub(crate) fn captured(db: &Connection, row: i64, at: DateTime<Utc>) -> Result<(
         )? > 0 {
             continue;
         }
+        if db.execute(
+            "UPDATE lan_entry SET localID=?, revision=revision+1, localAuthor=1,
+             pending=1, removed=0, detached=0 WHERE peer=? AND shared=? AND detached",
+            params![id, peer, key],
+        )? > 0
+        {
+            continue;
+        }
         db.execute(
             "INSERT INTO lan_entry(peer,shared,localID,revision)
             VALUES (?1,CASE WHEN EXISTS(SELECT 1 FROM lan_entry WHERE peer=?1 AND shared=?2)

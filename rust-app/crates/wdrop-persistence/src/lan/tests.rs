@@ -238,6 +238,145 @@ fn concurrent_copies_edits_delete_and_restore_converge() {
 }
 
 #[test]
+fn concurrent_recapture_after_pinning_converges_without_changing_detached_records() {
+    let mut a = Node::new(1, 2);
+    let mut b = Node::new(2, 1);
+    let a_old_row = a.capture("same text after pinning");
+    let b_old_row = b.capture("same text after pinning");
+    let a_old_id = a.items()[0].id.unwrap();
+    let b_old_id = b.items()[0].id.unwrap();
+    a.db.manage(
+        &[(a_old_row, a_old_id)],
+        ManagementAction::Rename("A archived title".into()),
+    )
+    .unwrap();
+    b.db.manage(
+        &[(b_old_row, b_old_id)],
+        ManagementAction::Rename("B archived title".into()),
+    )
+    .unwrap();
+    a.db.pin(&[a_old_row]).unwrap();
+    b.db.pin(&[b_old_row]).unwrap();
+
+    let a_archived = DatabaseReader::open(&a.db.database_path())
+        .unwrap()
+        .recent_items("library", 10)
+        .unwrap();
+    let b_archived = DatabaseReader::open(&b.db.database_path())
+        .unwrap()
+        .recent_items("library", 10)
+        .unwrap();
+    assert_eq!(a_archived.len(), 1);
+    assert_eq!(a_archived[0].title, "A archived title");
+    assert_eq!(a_archived[0].search_text, "same text after pinning");
+    assert_eq!(b_archived.len(), 1);
+    assert_eq!(b_archived[0].title, "B archived title");
+    assert_eq!(b_archived[0].search_text, "same text after pinning");
+
+    let a_new_row = a.capture("same text after pinning");
+    let b_new_row = b.capture("same text after pinning");
+    let a_new_id = a.items()[0].id.unwrap();
+    let b_new_id = b.items()[0].id.unwrap();
+    a.db.manage(
+        &[(a_new_row, a_new_id)],
+        ManagementAction::Rename("A current title".into()),
+    )
+    .unwrap();
+    b.db.manage(
+        &[(b_new_row, b_new_id)],
+        ManagementAction::Rename("B current title".into()),
+    )
+    .unwrap();
+
+    let a_changes = a.store.pending(a.pair.peer).unwrap();
+    let b_changes = b.store.pending(b.pair.peer).unwrap();
+    assert_eq!(a_changes.len(), 1);
+    assert_eq!(b_changes.len(), 1);
+    assert!(a_changes[0].revision > 2);
+    assert_eq!(a_changes[0].revision, b_changes[0].revision);
+    assert_eq!(a_changes[0].key, b_changes[0].key);
+    assert_eq!(
+        a_changes[0].value.as_ref().unwrap().text,
+        "same text after pinning"
+    );
+    assert_eq!(
+        b_changes[0].value.as_ref().unwrap().text,
+        "same text after pinning"
+    );
+
+    b.store.receive(&b.pair, &a_changes).unwrap();
+    a.store.acknowledge(&a.pair, &a_changes).unwrap();
+    a.store.receive(&a.pair, &b_changes).unwrap();
+    b.store.acknowledge(&b.pair, &b_changes).unwrap();
+    b.store.receive(&b.pair, &a_changes).unwrap();
+    a.store.receive(&a.pair, &b_changes).unwrap();
+
+    assert_eq!(a.items().len(), 1);
+    assert_eq!(a.items()[0].search_text, "same text after pinning");
+    assert_eq!(a.items()[0].title, "B current title");
+    assert_eq!(b.items().len(), 1);
+    assert_eq!(b.items()[0].search_text, "same text after pinning");
+    assert_eq!(b.items()[0].title, "B current title");
+    assert!(a.store.pending(a.pair.peer).unwrap().is_empty());
+    assert!(b.store.pending(b.pair.peer).unwrap().is_empty());
+
+    a = a.restart(1);
+    b = b.restart(2);
+    assert_eq!(a.items().len(), 1);
+    assert_eq!(a.items()[0].title, "B current title");
+    assert_eq!(b.items().len(), 1);
+    assert_eq!(b.items()[0].title, "B current title");
+    assert_eq!(
+        DatabaseReader::open(&a.db.database_path())
+            .unwrap()
+            .recent_items("library", 10)
+            .unwrap()[0]
+            .title,
+        "A archived title"
+    );
+    assert_eq!(
+        DatabaseReader::open(&b.db.database_path())
+            .unwrap()
+            .recent_items("library", 10)
+            .unwrap()[0]
+            .title,
+        "B archived title"
+    );
+}
+
+#[test]
+fn replayed_pre_pin_revision_cannot_resurrect_a_detached_share_after_recapture() {
+    let a = Node::new(3, 2);
+    let b = Node::new(2, 3);
+    let row = a.capture("same text after pinning");
+    let before_pin = a.store.pending(a.pair.peer).unwrap();
+    a.send(&b);
+    let received_id = b.items()[0].id.unwrap();
+    b.db.pin(&[b.items()[0].row_id]).unwrap();
+    let recaptured = b.capture("same text after pinning");
+    let recaptured_id = b.items()[0].id.unwrap();
+    assert_ne!(received_id, recaptured_id);
+
+    let pending = b.store.pending(b.pair.peer).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].key, before_pin[0].key);
+    assert!(pending[0].revision > before_pin[0].revision);
+
+    b.store.receive(&b.pair, &before_pin).unwrap();
+    assert_eq!(b.items().len(), 1);
+    assert_eq!(b.items()[0].row_id, recaptured);
+    assert_eq!(b.items()[0].title, "same text after pinning");
+    assert_eq!(
+        DatabaseReader::open(&b.db.database_path())
+            .unwrap()
+            .recent_items("library", 10)
+            .unwrap()[0]
+            .id,
+        Some(received_id)
+    );
+}
+
+#[test]
 fn remote_tombstone_preserves_a_local_item_shared_with_another_peer() {
     let a = Node::new(1, 2);
     let b = Node::new(2, 1);
