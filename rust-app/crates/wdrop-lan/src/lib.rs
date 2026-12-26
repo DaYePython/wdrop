@@ -106,6 +106,7 @@ impl Command {
     }
 }
 
+#[derive(Clone)]
 pub struct RemoteCopy {
     text: String,
     live: Arc<AtomicBool>,

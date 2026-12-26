@@ -77,8 +77,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Discover nearby wdrop devices and sync clipboard text with devices you pair.</string>
 	<key>NSServices</key>
 	<array>
 		<dict>
@@ -132,6 +130,7 @@ rust-app/native/updates/embed.sh "$app"
 Scripts/build-rust-agent.sh "$app"
 xcrun xcstringstool compile --output-directory "$app/Contents/Resources" wdrop/ServicesMenu.xcstrings
 xcrun xcstringstool compile --output-directory "$app/Contents/Resources" wdrop/Localizable.xcstrings
+xcrun xcstringstool compile --output-directory "$app/Contents/Resources" wdrop/InfoPlist.xcstrings
 # Use the Swift target's Icon Composer artwork, including the macOS mask and optical margins.
 xcrun actool wdrop/AppIcon.icon --compile "$app/Contents/Resources" \
     --output-partial-info-plist "$stage/icon.plist" --app-icon AppIcon \
