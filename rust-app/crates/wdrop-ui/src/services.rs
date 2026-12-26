@@ -431,6 +431,7 @@ async fn run_recorder(
         match command {
             Command::Save(copy) => {
                 let snapshot = copy.snapshot;
+                let allow_external_processing = snapshot.allow_external_processing;
                 if let Err(error) = queue.enqueue(PendingClipboardCapture {
                     capture_id: uuid::Uuid::new_v4(),
                     captured_at: copy.at,
@@ -438,6 +439,7 @@ async fn run_recorder(
                     file_paths: snapshot.file_paths,
                     source_app: snapshot.source_app,
                     source_app_name: snapshot.source_app_name,
+                    allow_external_processing,
                 }) {
                     eprintln!("Invalid Clipboard capture: {error}");
                     continue;

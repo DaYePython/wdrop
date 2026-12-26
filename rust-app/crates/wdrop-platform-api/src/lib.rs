@@ -31,6 +31,26 @@ pub struct Capabilities {
     pub text_recognition: CapabilitySupport,
 }
 
+/// Local capture and external processing permissions read from clipboard opt-out markers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipboardCapturePolicy {
+    pub include_history: bool,
+    pub allow_external_processing: bool,
+}
+
+impl ClipboardCapturePolicy {
+    /// An absent marker or nonzero marker permits its corresponding operation.
+    pub const fn from_opt_out_markers(
+        include_history: Option<u32>,
+        external_upload: Option<u32>,
+    ) -> Self {
+        Self {
+            include_history: !matches!(include_history, Some(0)),
+            allow_external_processing: !matches!(external_upload, Some(0)),
+        }
+    }
+}
+
 pub type DropCollection = ([u8; 16], String, String);
 
 /// A word in reading order on the current preview. Coordinates are fractions of
@@ -256,4 +276,34 @@ pub enum DragResult {
     Cancelled,
     Delivered,
     CommandMove,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClipboardCapturePolicy;
+
+    #[test]
+    fn clipboard_history_and_external_processing_opt_outs_are_independent() {
+        assert_eq!(
+            ClipboardCapturePolicy::from_opt_out_markers(Some(0), Some(1)),
+            ClipboardCapturePolicy {
+                include_history: false,
+                allow_external_processing: true,
+            }
+        );
+        assert_eq!(
+            ClipboardCapturePolicy::from_opt_out_markers(Some(1), Some(0)),
+            ClipboardCapturePolicy {
+                include_history: true,
+                allow_external_processing: false,
+            }
+        );
+        assert_eq!(
+            ClipboardCapturePolicy::from_opt_out_markers(None, None),
+            ClipboardCapturePolicy {
+                include_history: true,
+                allow_external_processing: true,
+            }
+        );
+    }
 }

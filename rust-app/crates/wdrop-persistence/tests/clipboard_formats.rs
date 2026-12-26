@@ -131,6 +131,7 @@ fn rtf_only_recovers_in_order_after_a_failed_save_with_original_source() {
             file_paths: Vec::new(),
             source_app: Some("test.writer".into()),
             source_app_name: Some("Writer".into()),
+            allow_external_processing: true,
         })
         .unwrap();
     assert!(queue.flush(&Default::default(), now).is_err());
@@ -217,6 +218,7 @@ fn enqueue(
         file_paths: vec![],
         source_app: Some("test.editor".into()),
         source_app_name: Some("Editor".into()),
+        allow_external_processing: true,
     })?;
     queue.flush(
         &wdrop_domain::RegisteredPreferenceDefaults {

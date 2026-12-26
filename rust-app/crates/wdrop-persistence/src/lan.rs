@@ -131,8 +131,22 @@ pub(crate) fn trimming(db: &Connection, active: bool) -> Result<()> {
 
 // Only the recorder creates shares. A recapture may have reused an older UUID.
 // Neither a paste-induced date change nor receiving remote data is a capture.
-pub(crate) fn captured(db: &Connection, row: i64, at: DateTime<Utc>) -> Result<()> {
+pub(crate) fn captured(
+    db: &Connection,
+    row: i64,
+    at: DateTime<Utc>,
+    allow_external_processing: bool,
+) -> Result<()> {
     if !observed(db)? {
+        return Ok(());
+    }
+    if !allow_external_processing {
+        db.execute(
+            "UPDATE lan_entry SET detached=1, pending=0
+             WHERE localID=(SELECT id FROM item WHERE rowID=?) AND NOT detached
+               AND NOT (removed AND localAuthor)",
+            [row],
+        )?;
         return Ok(());
     }
     let pairs = db.prepare_cached(
@@ -552,6 +566,7 @@ fn write_text(db: &Connection, id: [u8; 16], row: Option<i64>, value: &Text) -> 
                 source_app: None,
                 source_app_name: None,
                 pending: false,
+                allow_external_processing: true,
             },
         )?
     };
