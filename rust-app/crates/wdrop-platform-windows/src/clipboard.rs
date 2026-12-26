@@ -203,7 +203,11 @@ fn clipboard_excluded(
 
 fn clipboard_policy_value(name: &str) -> Option<u32> {
     let format = available_format(name);
-    (format != 0).then(|| clipboard_dword(format)).flatten()
+    if format == 0 {
+        None
+    } else {
+        Some(clipboard_dword(format).unwrap_or(0))
+    }
 }
 
 fn available_format(name: &str) -> u32 {

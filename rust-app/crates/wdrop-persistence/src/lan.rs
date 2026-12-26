@@ -149,13 +149,15 @@ pub(crate) fn captured(
         )?;
         return Ok(());
     }
-    let pairs = db.prepare_cached(
-        "SELECT peer, session FROM lan_peer
+    let pairs = db
+        .prepare_cached(
+            "SELECT peer, session FROM lan_peer
          WHERE CASE WHEN pairedAt < 100000000000000 THEN pairedAt * 1000 ELSE pairedAt END <= ?
-           AND (SELECT enabled FROM lan_config)"
-    )?.query_map([at.timestamp_micros()], |r| {
-        Ok((r.get::<_, DeviceId>(0)?, r.get::<_, [u8;16]>(1)?))
-    })?
+           AND (SELECT enabled FROM lan_config)",
+        )?
+        .query_map([at.timestamp_micros()], |r| {
+            Ok((r.get::<_, DeviceId>(0)?, r.get::<_, [u8; 16]>(1)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if pairs.is_empty() {
         return Ok(());
@@ -257,7 +259,11 @@ fn current_change(
         return Ok(None);
     };
     let value = if removed { None } else { read_text(db, &id)? };
-    Ok(Some(Change { key, revision, value }))
+    Ok(Some(Change {
+        key,
+        revision,
+        value,
+    }))
 }
 
 pub struct Store {
@@ -515,17 +521,26 @@ impl Store {
         let db = self.writer.connection.unchecked_transaction()?;
         let mut refs = Vec::new();
         for id in ids {
-            let item = db.query_row(
-                "SELECT shared,revision FROM lan_entry
+            let item = db
+                .query_row(
+                    "SELECT shared,revision FROM lan_entry
                  WHERE peer=? AND localID=? AND NOT detached AND NOT removed",
-                params![peer, id.as_bytes()],
-                |r| Ok((Uuid::from_bytes(r.get(0)?), r.get(1)?)),
-            ).optional()?;
-            let Some((key, revision)) = item else { return Ok(None) };
-            let Some(value) = current_change(&db, peer, key, revision)?.and_then(|c| c.value) else {
+                    params![peer, id.as_bytes()],
+                    |r| Ok((Uuid::from_bytes(r.get(0)?), r.get(1)?)),
+                )
+                .optional()?;
+            let Some((key, revision)) = item else {
                 return Ok(None);
             };
-            refs.push(CopyRef { key, revision, fingerprint: value.fingerprint() });
+            let Some(value) = current_change(&db, peer, key, revision)?.and_then(|c| c.value)
+            else {
+                return Ok(None);
+            };
+            refs.push(CopyRef {
+                key,
+                revision,
+                fingerprint: value.fingerprint(),
+            });
         }
         Ok(Some(refs))
     }

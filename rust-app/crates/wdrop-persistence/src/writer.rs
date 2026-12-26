@@ -26,6 +26,30 @@ pub(crate) const CREATED_AT_SECONDS: &str = "CASE
     WHEN typeof(createdAt) IN ('integer', 'real') THEN createdAt
     WHEN typeof(createdAt) = 'text' THEN unixepoch(createdAt, 'subsec') END";
 
+pub(crate) const EXTERNAL_PROCESSING_OPT_OUT: &str = "external-opt-out";
+
+pub(crate) fn suppress_external_processing(
+    db: &Connection,
+    row: i64,
+) -> Result<(), PersistenceError> {
+    db.execute(
+        "UPDATE item SET
+         category=CASE WHEN categorySource='jev' THEN NULL ELSE category END,
+         categorySource=CASE WHEN categorySource='jev' THEN NULL ELSE categorySource END,
+         classifiedAt=CASE WHEN categorySource='jev' THEN NULL ELSE classifiedAt END,
+         categoryConfidence=CASE WHEN categorySource='jev' THEN NULL ELSE categoryConfidence END,
+         categoryModel=CASE WHEN categorySource='jev' THEN NULL ELSE categoryModel END,
+         categorySuggestion=CASE WHEN categorySource='jev' THEN NULL ELSE categorySuggestion END,
+         classificationRequest=?,
+         classificationForcesRequest=0,
+         linkFetchedAt=CASE WHEN kind='link'
+                            THEN COALESCE(linkFetchedAt,createdAt) ELSE linkFetchedAt END
+         WHERE rowID=? AND zone='clipboard'",
+        rusqlite::params![EXTERNAL_PROCESSING_OPT_OUT, row],
+    )?;
+    Ok(())
+}
+
 /// Metadata shared by format and file writes, including the original time on replay.
 #[derive(Clone, Copy)]
 pub(crate) struct Capture<'a> {
@@ -188,6 +212,9 @@ impl DatabaseWriter {
             None => entry.insert(&db, Zone::Clipboard, capture)?,
         };
         crate::lan::captured(&db, id, capture.at, capture.allow_external_processing)?;
+        if !capture.allow_external_processing {
+            suppress_external_processing(&db, id)?;
+        }
         db.commit()?;
         Ok(Some(id))
     }
