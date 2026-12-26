@@ -401,11 +401,20 @@ fn expired_history_stays_local_after_restart_and_late_edits() {
         clipboard_retention_days: 1,
         ..Default::default()
     };
-    assert_eq!(a.db.trim_clipboard_history(&Default::default(), now).unwrap(), 0);
+    assert_eq!(
+        a.db.trim_clipboard_history(&Default::default(), now)
+            .unwrap(),
+        0
+    );
     assert_eq!(b.db.trim_clipboard_history(&short, now).unwrap(), 1);
     let b = b.restart(2);
     assert!(b.store.pending(b.pair.peer).unwrap().is_empty());
     assert_eq!(a.items()[0].search_text, "expires only on B");
+    assert_eq!(
+        a.store.copy_text(a.pair.peer, &copy).unwrap().as_deref(),
+        Some("expires only on B")
+    );
+    assert!(b.store.copy_text(b.pair.peer, &copy).unwrap().is_none());
     a.db.manage(
         &[(row, a.items()[0].id.unwrap())],
         ManagementAction::EditText("late edit".into()),
@@ -486,6 +495,44 @@ fn expiration_also_detaches_a_peer_that_previously_withdrew_its_copy() {
 }
 
 #[test]
+fn pinning_discards_only_the_pinned_edit_and_keeps_other_history_shared() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    a.capture("original on A");
+    a.send(&b);
+    let item = &b.items()[0];
+    let pinned = [(item.row_id, item.id.unwrap())];
+    b.db.manage(&pinned, ManagementAction::EditText("local on B".into()))
+        .unwrap();
+    let other = b.capture("still shared");
+    assert_eq!(b.store.pending(b.pair.peer).unwrap().len(), 2);
+    b.db.manage(&pinned, ManagementAction::Pin).unwrap();
+
+    let b = b.restart(2);
+    assert_eq!(b.store.pending(b.pair.peer).unwrap().len(), 1);
+    b.send(&a);
+    assert_eq!(a.items().len(), 2);
+    let id = b.items()[0].id.unwrap();
+    b.db.manage(&[(other, id)], ManagementAction::EditText("updated".into()))
+        .unwrap();
+    b.send(&a);
+    let copy = b.store.copy_refs(b.pair.peer, &[id]).unwrap().unwrap();
+    assert_eq!(
+        a.store.copy_text(a.pair.peer, &copy).unwrap().as_deref(),
+        Some("updated")
+    );
+    b.db.mark_deleted(&[other]).unwrap();
+    b.send(&a);
+    assert_eq!(a.items().len(), 1);
+    assert_eq!(a.items()[0].search_text, "original on A");
+    b.db.restore(&[other]).unwrap();
+    b.send(&a);
+    assert_eq!(a.items().len(), 2);
+    assert!(a.items().iter().any(|item| item.search_text == "updated"));
+    assert!(a.store.copy_text(a.pair.peer, &copy).unwrap().is_none());
+}
+
+#[test]
 fn pinned_copy_keeps_its_body_and_title_after_restart_and_replay() {
     let a = Node::new(1, 2);
     let b = Node::new(2, 1);
@@ -517,14 +564,16 @@ fn pinned_copy_keeps_its_body_and_title_after_restart_and_replay() {
     a.send(&b);
     b.store.receive(&b.pair, &original).unwrap();
     assert!(b.items().is_empty());
-    let saved = DatabaseReader::open(&b.db.database_path())
-        .unwrap()
-        .recent_items("library", 10)
-        .unwrap();
+    let reader = DatabaseReader::open(&b.db.database_path()).unwrap();
+    let saved = reader.recent_items("library", 10).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].id, Some(ids[0]));
     assert_eq!(saved[0].search_text, "saved body");
     assert_eq!(saved[0].title, "saved title");
+    assert_eq!(
+        reader.representations(saved[0].row_id).unwrap(),
+        [Representation::plain_text("saved body")]
+    );
 }
 
 #[test]
