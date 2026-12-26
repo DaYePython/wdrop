@@ -192,13 +192,21 @@ fn multicast_pair_reject_replay_reconnect_copy_and_unpair() {
     };
     assert_eq!(event.text(), Some("live"));
     // Deliver the same action again in the same authenticated session.
-    let items=a.engine.store.copy_refs(peer,&[a.items()[0].id.unwrap()]).unwrap().unwrap();
-    let id=*b.engine.links.keys().next().unwrap();
-    let mut link=b.engine.links.remove(&id).unwrap();
-    let replay=Packet { changes:Vec::new(), copy:Some(Action {sequence:1,items}) };
-    let reply=b.engine.exchange(&mut link,replay).unwrap();
+    let items = a
+        .engine
+        .store
+        .copy_refs(peer, &[a.items()[0].id.unwrap()])
+        .unwrap()
+        .unwrap();
+    let id = *b.engine.links.keys().next().unwrap();
+    let mut link = b.engine.links.remove(&id).unwrap();
+    let replay = Packet {
+        changes: Vec::new(),
+        copy: Some(Action { sequence: 1, items }),
+    };
+    let reply = b.engine.exchange(&mut link, replay).unwrap();
     assert!(reply.copy.is_none() && b.events.is_empty());
-    b.engine.links.insert(id,link);
+    b.engine.links.insert(id, link);
     b.engine.reset();
     assert!(event.text().is_none());
     until(&mut a, &mut b, |a, _| !a.connected());
@@ -249,7 +257,7 @@ fn check_delayed_copy(multiple: bool) {
     let (events, _) = async_channel::bounded(8);
     let mut sender = Engine::open(&db, events).unwrap();
     let (events, received) = async_channel::bounded(8);
-    let mut receiver = Engine::open(&right.path().join("wdrop.sqlite"), events).unwrap();
+    let mut receiver = Engine::open(&right.path().join("wdrop.sqlite"), events.clone()).unwrap();
     let session = Uuid::new_v4();
     let a = sender.identity.key;
     let b = receiver.identity.key;
@@ -278,6 +286,7 @@ fn check_delayed_copy(multiple: bool) {
                 live: Arc::new(AtomicBool::new(false)),
                 last_activity: Instant::now(),
                 outgoing: VecDeque::new(),
+                incoming: VecDeque::new(),
                 sent: 0,
                 received: 0,
             },
@@ -319,13 +328,17 @@ fn check_delayed_copy(multiple: bool) {
     let ack = history.changes.clone();
     let reply = exchange(&mut receiver, history, vec![]);
     assert!(received.is_empty());
-    let action = exchange(&mut sender, reply, ack);
+    let action = exchange(&mut sender, reply, ack.clone());
     let reply = exchange(&mut receiver, action, vec![]);
     assert!(received.is_empty(), "an edit replaced the user's copy");
 
     let fresh = reader.clipboard_export(&items, false, left.path()).unwrap();
     sender.command(Command::from_export(&items, &fresh).unwrap());
-    let action = exchange(&mut sender, reply, vec![]);
+    let action = exchange(
+        &mut sender,
+        reply,
+        if multiple { ack.clone() } else { vec![] },
+    );
     let reply = exchange(&mut receiver, action, vec![]);
     let Event::Copy(copy) = received.try_recv().unwrap() else {
         panic!("missing explicit copy")
@@ -362,6 +375,48 @@ fn check_delayed_copy(multiple: bool) {
         assert!(received.is_empty(), "a stale operation was replayed");
         let _ = reply;
     }
+}
+
+#[test]
+fn remote_copy_retries_when_the_ui_event_queue_is_full() {
+    let (events, received) = async_channel::bounded(1);
+    let live = Arc::new(AtomicBool::new(true));
+    events.try_send(Event::Status(Status::default())).unwrap();
+    let now = Instant::now();
+    let network = loopback();
+    let mut link = Link {
+        peer: None,
+        route: Route {
+            network: network.clone(),
+            address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4242),
+            name: "peer".into(),
+            seen: now,
+        },
+        socket: None,
+        pair: None,
+        confirmation: None,
+        live: live.clone(),
+        last_activity: now,
+        outgoing: VecDeque::new(),
+        incoming: VecDeque::from([RemoteCopy {
+            text: "delivered once".into(),
+            live,
+            expires: now + COPY_LIFETIME,
+        }]),
+        sent: 0,
+        received: 0,
+    };
+
+    Engine::deliver_remote_copies(&events, &mut link);
+    assert_eq!(link.incoming.len(), 1);
+    assert!(matches!(received.try_recv().unwrap(), Event::Status(_)));
+    Engine::deliver_remote_copies(&events, &mut link);
+
+    let Event::Copy(copy) = received.try_recv().unwrap() else {
+        panic!("pending copy was not retried after queue space became available")
+    };
+    assert_eq!(copy.text(), Some("delivered once"));
+    assert!(link.incoming.is_empty() && received.is_empty());
 }
 
 #[test]
@@ -515,11 +570,10 @@ fn simultaneous_restart_reauthenticates_on_refreshed_routes_once() {
     );
 }
 
-
 #[test]
 fn selecting_a_missing_interface_does_not_fall_back_to_other_networks() {
-    let mut fixture=DeviceFixture::new();
-    let engine=&mut fixture.engine;
+    let mut fixture = DeviceFixture::new();
+    let engine = &mut fixture.engine;
     engine.command(Command::Select(Some("unavailable".into())));
     assert!(engine.configure(vec![loopback()]).is_err());
     assert!(engine.discovery.is_none() && engine.listener.is_none());
@@ -573,7 +627,6 @@ fn accepts_a_discovered_peer_over_its_selected_tailscale_host_route() {
             .is_none()
     );
 }
-
 
 #[test]
 fn refresh_discovers_only_valid_peers_until_their_beacons_expire() {

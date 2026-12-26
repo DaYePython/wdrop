@@ -42,6 +42,7 @@ struct Link {
     live: Arc<AtomicBool>,
     last_activity: Instant,
     outgoing: VecDeque<(Instant, Vec<CopyRef>)>,
+    incoming: VecDeque<RemoteCopy>,
     sent: u64,
     received: u64,
 }
@@ -338,6 +339,10 @@ impl Engine {
         while let Ok((id, message)) = self.messages.try_recv() {
             self.process(id, message);
         }
+        let events = &self.events;
+        for link in self.links.values_mut() {
+            Self::deliver_remote_copies(events, link);
+        }
         self.links.retain(|_, link| {
             let timeout = if link.confirmation.is_some() {
                 connection::CONFIRM_TIMEOUT + Duration::from_secs(6)
@@ -443,6 +448,7 @@ impl Engine {
                 live: Arc::new(AtomicBool::new(false)),
                 last_activity: Instant::now(),
                 outgoing: VecDeque::new(),
+                incoming: VecDeque::new(),
                 sent: 0,
                 received: 0,
             },
@@ -575,9 +581,14 @@ impl Engine {
                     live: link.live.clone(),
                     expires: Instant::now() + COPY_LIFETIME,
                 };
-                let _ = self.events.try_send(Event::Copy(copy));
+                link.incoming.push_back(copy);
             }
         }
+        Self::deliver_remote_copies(&self.events, link);
+        let pair = link
+            .pair
+            .as_ref()
+            .ok_or(PersistenceError::ItemUnavailable)?;
         let changes = self.store.pending(pair.peer)?;
         let mut copy = None;
         // First deliver the data, then send a reference to the exact version.
@@ -594,5 +605,18 @@ impl Engine {
             }
         }
         Ok(Packet { changes, copy })
+    }
+
+    fn deliver_remote_copies(events: &async_channel::Sender<Event>, link: &mut Link) {
+        while let Some(copy) = link.incoming.front() {
+            if copy.text().is_none() {
+                link.incoming.pop_front();
+                continue;
+            }
+            if events.try_send(Event::Copy(copy.clone())).is_err() {
+                break;
+            }
+            link.incoming.pop_front();
+        }
     }
 }
