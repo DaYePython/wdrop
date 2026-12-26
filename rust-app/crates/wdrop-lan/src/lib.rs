@@ -20,7 +20,7 @@ use std::{
 };
 use uuid::Uuid;
 pub use wdrop_persistence::lan::DeviceId;
-use wdrop_persistence::lan::Store;
+use wdrop_persistence::{ClipboardExport, ItemSummary, lan::Store};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -67,6 +67,33 @@ pub enum Command {
     Decide(Uuid, bool),
     Unpair(DeviceId),
     Copy(Vec<Uuid>),
+    CopyText { id: Uuid, text: String },
+}
+
+impl Command {
+    /// Bind a single copy to the clipboard export before the service can see a later edit.
+    pub fn from_export(items: &[ItemSummary], export: &ClipboardExport) -> Option<Self> {
+        let [item] = items else {
+            return Some(Self::Copy(export.included.clone()));
+        };
+        if item.is_sensitive || item.is_file {
+            return None;
+        }
+        let [id] = export.included.as_slice() else {
+            return None;
+        };
+        let text = if item.kind == "color" {
+            // LAN history uses the canonical color value, including for native colors.
+            item.search_text.clone()
+        } else {
+            let plain = export
+                .formats
+                .iter()
+                .find(|format| format.type_id == "public.utf8-plain-text")?;
+            std::str::from_utf8(&plain.data).ok()?.to_owned()
+        };
+        Some(Self::CopyText { id: *id, text })
+    }
 }
 
 pub struct RemoteCopy {

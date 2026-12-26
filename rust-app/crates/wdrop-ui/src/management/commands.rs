@@ -654,13 +654,20 @@ impl ManagementWindow {
             .and_then(|r| r.0.read_with(cx, |s, _| s.pasteboard.clone()).ok())
             .flatten();
         let pending = PasteRequest::prepare(board);
+        let share = !paths_only && self.writable && crate::lan::enabled(&db, cx);
         let read = cx.background_spawn(async move {
-            loading::reader(&db)?.clipboard_export(&items, false, &outbox)
+            let export = loading::reader(&db)?.clipboard_export(&items, false, &outbox)?;
+            let copy = if share {
+                wdrop_lan::Command::from_export(&items, &export)
+            } else {
+                None
+            };
+            Ok::<_, PersistenceError>((export, copy))
         });
         self.export_task = Some(cx.spawn(async move |weak, cx| {
             let result = read.await;
             let _ = weak.update(cx, |m, cx| {
-                let Ok(export) = result else {
+                let Ok((export, copy)) = result else {
                     m.show_notice(m.t("Unavailable"), cx);
                     return;
                 };
@@ -687,9 +694,7 @@ impl ManagementWindow {
                     return;
                 }
                 if m.writable {
-                    if !paths_only {
-                        crate::lan::copied(&m.database, &export.included, cx);
-                    }
+                    crate::lan::copied(&m.database, copy, cx);
                     let db = m.database.clone();
                     cx.background_spawn(async move {
                         if let Err(error) = DatabaseWriter::open(&db)

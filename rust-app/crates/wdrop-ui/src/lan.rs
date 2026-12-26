@@ -1,6 +1,5 @@
 use gpui::{App, Global};
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
 use wdrop_lan::{Command, Event, Problem, Service, Status};
 use wdrop_persistence::Representation;
 
@@ -61,8 +60,14 @@ pub(super) fn start(database: &Path, cx: &mut App) {
     .detach();
 }
 
-pub(super) fn copied(database: &Path, ids: &[Uuid], cx: &mut App) {
-    if Lan::for_store(database, cx).is_some_and(|lan| lan.status.enabled) {
-        Lan::send(cx, Command::Copy(ids.to_vec()));
+pub(super) fn enabled(database: &Path, cx: &App) -> bool {
+    Lan::for_store(database, cx).is_some_and(|lan| lan.status.enabled)
+}
+
+pub(super) fn copied(database: &Path, copy: Option<Command>, cx: &mut App) {
+    if let Some(command) = copy
+        && enabled(database, cx)
+    {
+        Lan::send(cx, command);
     }
 }
