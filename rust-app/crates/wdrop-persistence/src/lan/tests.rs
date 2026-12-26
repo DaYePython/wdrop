@@ -80,6 +80,59 @@ fn existing_writer_tracks_captures_after_lan_storage_is_created() {
 }
 
 #[test]
+fn cloud_upload_opt_out_keeps_history_local_and_detaches_lan_shares() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    a.capture("local history before opt out");
+    a.send(&b);
+    let id = a.items()[0].id.unwrap();
+    assert!(a.store.copy_refs(a.pair.peer, &[id]).unwrap().is_some());
+
+    let formats = [Representation::plain_text("local history after opt out")];
+    let entry = Entry::new(&formats).unwrap();
+    let new_row =
+        a.db.store_clipboard(
+            &entry,
+            Capture {
+                id: Uuid::new_v4(),
+                at: Utc::now(),
+                source_app: None,
+                source_app_name: None,
+                pending: false,
+                allow_external_processing: false,
+            },
+        )
+        .unwrap();
+    let new_item = a
+        .items()
+        .into_iter()
+        .find(|item| item.row_id == new_row.unwrap())
+        .unwrap();
+
+    assert_eq!(a.items().len(), 2);
+    assert!(
+        a.items()
+            .iter()
+            .any(|item| item.search_text == "local history after opt out")
+    );
+    assert!(a.store.pending(a.pair.peer).unwrap().is_empty());
+    assert!(
+        a.store
+            .copy_refs(a.pair.peer, &[new_item.id.unwrap()])
+            .unwrap()
+            .is_none()
+    );
+    a.db.manage(
+        &[(new_item.row_id, new_item.id.unwrap())],
+        ManagementAction::EditText("local edit remains private".into()),
+    )
+    .unwrap();
+    assert!(a.store.pending(a.pair.peer).unwrap().is_empty());
+    assert_eq!(b.items()[0].search_text, "local history before opt out");
+}
+
+
+#[test]
 fn capture_before_pairing_within_one_millisecond_stays_local() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wdrop.sqlite");
@@ -106,6 +159,7 @@ fn capture_before_pairing_within_one_millisecond_stays_local() {
                 source_app: None,
                 source_app_name: None,
                 pending: false,
+                allow_external_processing: true,
             },
         )
         .unwrap();
@@ -150,6 +204,7 @@ fn legacy_millisecond_pairing_time_remains_eligible() {
                 source_app: None,
                 source_app_name: None,
                 pending: false,
+                allow_external_processing: true,
             },
         )
         .unwrap();

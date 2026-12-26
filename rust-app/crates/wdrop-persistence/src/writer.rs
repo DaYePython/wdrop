@@ -34,6 +34,7 @@ pub(crate) struct Capture<'a> {
     pub source_app: Option<&'a str>,
     pub source_app_name: Option<&'a str>,
     pub pending: bool,
+    pub allow_external_processing: bool,
 }
 
 impl<'a> Capture<'a> {
@@ -44,6 +45,7 @@ impl<'a> Capture<'a> {
             source_app,
             source_app_name,
             pending: false,
+            allow_external_processing: true,
         }
     }
 
@@ -185,7 +187,7 @@ impl DatabaseWriter {
             Some(id) => capture.update_duplicate(&db, id, entry.sensitive)?,
             None => entry.insert(&db, Zone::Clipboard, capture)?,
         };
-        crate::lan::captured(&db, id, capture.at)?;
+        crate::lan::captured(&db, id, capture.at, capture.allow_external_processing)?;
         db.commit()?;
         Ok(Some(id))
     }

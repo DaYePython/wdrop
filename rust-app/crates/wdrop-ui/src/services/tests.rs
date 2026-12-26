@@ -52,6 +52,7 @@ fn copy(text: &str, at: DateTime<Utc>) -> Command {
             file_paths: vec![],
             source_app: None,
             source_app_name: None,
+            allow_external_processing: true,
         },
     })
 }
@@ -466,6 +467,7 @@ fn native_color_survives_the_recorder_worker_retry_and_replay(cx: &mut TestAppCo
                 file_paths: vec![],
                 source_app: Some("test.palette".into()),
                 source_app_name: Some("Palette".into()),
+                allow_external_processing: true,
             },
         }))
         .unwrap();

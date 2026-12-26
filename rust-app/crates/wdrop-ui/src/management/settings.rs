@@ -403,6 +403,7 @@ mod tests {
                 file_paths: vec![],
                 source_app: None,
                 source_app_name: None,
+                allow_external_processing: true,
             })
             .unwrap();
         assert!(queue.flush(&policy, Utc::now()).is_err());
