@@ -28,24 +28,28 @@ pub(crate) const CREATED_AT_SECONDS: &str = "CASE
 
 pub(crate) const EXTERNAL_PROCESSING_OPT_OUT: &str = "external-opt-out";
 
-pub(crate) fn suppress_external_processing(
+pub(crate) fn set_external_processing_policy(
     db: &Connection,
     row: i64,
+    allow: bool,
 ) -> Result<(), PersistenceError> {
     db.execute(
         "UPDATE item SET
-         category=CASE WHEN categorySource='jev' THEN NULL ELSE category END,
-         categorySource=CASE WHEN categorySource='jev' THEN NULL ELSE categorySource END,
-         classifiedAt=CASE WHEN categorySource='jev' THEN NULL ELSE classifiedAt END,
-         categoryConfidence=CASE WHEN categorySource='jev' THEN NULL ELSE categoryConfidence END,
-         categoryModel=CASE WHEN categorySource='jev' THEN NULL ELSE categoryModel END,
-         categorySuggestion=CASE WHEN categorySource='jev' THEN NULL ELSE categorySuggestion END,
-         classificationRequest=?,
-         classificationForcesRequest=0,
-         linkFetchedAt=CASE WHEN kind='link'
-                            THEN COALESCE(linkFetchedAt,createdAt) ELSE linkFetchedAt END
-         WHERE rowID=? AND zone='clipboard'",
-        rusqlite::params![EXTERNAL_PROCESSING_OPT_OUT, row],
+         category=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE category END,
+         categorySource=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE categorySource END,
+         classifiedAt=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE classifiedAt END,
+         categoryConfidence=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE categoryConfidence END,
+         categoryModel=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE categoryModel END,
+         categorySuggestion=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE categorySuggestion END,
+         classificationRequest=CASE WHEN ?1 THEN
+             CASE WHEN classificationRequest=?2 THEN NULL ELSE classificationRequest END ELSE ?2 END,
+         classificationForcesRequest=CASE WHEN ?1 THEN classificationForcesRequest ELSE 0 END,
+         linkFetchedAt=CASE
+             WHEN NOT ?1 AND kind='link' THEN COALESCE(linkFetchedAt,createdAt)
+             WHEN ?1 AND classificationRequest=?2 AND kind='link' THEN NULL
+             ELSE linkFetchedAt END
+         WHERE rowID=?3 AND zone='clipboard'",
+        rusqlite::params![allow, EXTERNAL_PROCESSING_OPT_OUT, row],
     )?;
     Ok(())
 }
@@ -212,9 +216,7 @@ impl DatabaseWriter {
             None => entry.insert(&db, Zone::Clipboard, capture)?,
         };
         crate::lan::captured(&db, id, capture.at, capture.allow_external_processing)?;
-        if !capture.allow_external_processing {
-            suppress_external_processing(&db, id)?;
-        }
+        set_external_processing_policy(&db, id, capture.allow_external_processing)?;
         db.commit()?;
         Ok(Some(id))
     }

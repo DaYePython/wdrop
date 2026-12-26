@@ -328,7 +328,9 @@ impl ClassificationStore {
     pub fn cancel(&self, zone: Option<&str>) -> Result<(), PersistenceError> {
         self.connection.execute(
             "UPDATE item SET classificationRequest=NULL, classificationForcesRequest=0
-             WHERE classificationRequest IS NOT NULL AND (?1 IS NULL OR zone=?1)",
+             WHERE classificationRequest IS NOT NULL
+               AND classificationRequest IS NOT 'external-opt-out'
+               AND (?1 IS NULL OR zone=?1)",
             [zone],
         )?;
         Ok(())
@@ -358,7 +360,8 @@ impl ClassificationStore {
         } else {
             tx.execute(
                 "UPDATE item SET classificationRequest=NULL, classificationForcesRequest=0
-                 WHERE classificationRequest IS NOT NULL",
+                 WHERE classificationRequest IS NOT NULL
+                   AND classificationRequest IS NOT 'external-opt-out'",
                 [],
             )?;
             tx.execute(
