@@ -403,7 +403,7 @@ fn concurrent_recapture_after_pinning_converges_without_changing_detached_record
 fn replayed_pre_pin_revision_cannot_resurrect_a_detached_share_after_recapture() {
     let a = Node::new(3, 2);
     let b = Node::new(2, 3);
-    let row = a.capture("same text after pinning");
+    a.capture("same text after pinning");
     let before_pin = a.store.pending(a.pair.peer).unwrap();
     a.send(&b);
     let received_id = b.items()[0].id.unwrap();
