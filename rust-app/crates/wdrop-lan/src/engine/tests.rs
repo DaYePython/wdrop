@@ -1,5 +1,9 @@
 use super::*;
-use std::{net::SocketAddrV4, path::PathBuf, thread};
+use std::{
+    net::{Ipv4Addr, SocketAddrV4, TcpListener},
+    path::PathBuf,
+    thread,
+};
 use tempfile::TempDir;
 use wdrop_persistence::{DatabaseReader, DatabaseWriter, ItemSummary};
 
@@ -23,6 +27,19 @@ fn loopback_alias() -> Network {
         name: "loopback-fixture-next".into(),
         ip: Ipv4Addr::LOCALHOST,
         prefix: 8,
+    }
+}
+
+fn closed_loopback_route(template: &Route) -> Route {
+    let port = {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    Route {
+        network: template.network.clone(),
+        address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+        name: template.name.clone(),
+        seen: Instant::now(),
     }
 }
 
@@ -119,6 +136,8 @@ fn cancelling_while_waiting_dismisses_both_prompts_and_invalidates_late_approval
     };
     a.engine.command(Command::Pair(b.engine.identity.key));
     until(&mut a, &mut b, prompts);
+    assert!(a.engine.pending_pairs.is_empty());
+    assert!(b.engine.pending_pairs.is_empty());
     let old = b.engine.status().confirmations[0].ticket;
     a.decide(true);
     assert!(a.engine.status().confirmations[0].approved);
@@ -135,6 +154,16 @@ fn cancelling_while_waiting_dismisses_both_prompts_and_invalidates_late_approval
         }
         a.engine.status().confirmations.is_empty() && b.engine.status().confirmations.is_empty()
     });
+    let quiet_until = Instant::now() + Duration::from_millis(700);
+    while Instant::now() < quiet_until {
+        a.engine.tick();
+        b.engine.tick();
+        assert!(a.engine.pending_pairs.is_empty());
+        assert!(b.engine.pending_pairs.is_empty());
+        assert!(a.engine.links.is_empty());
+        assert!(b.engine.links.is_empty());
+        thread::sleep(Duration::from_millis(10));
+    }
     b.engine.command(Command::Pair(a.engine.identity.key));
     until(&mut a, &mut b, prompts);
     let left = &a.engine.status().confirmations[0].code;
@@ -150,6 +179,117 @@ fn cancelling_while_waiting_dismisses_both_prompts_and_invalidates_late_approval
     a.decide(true);
     b.decide(true);
     until(&mut a, &mut b, |a, b| a.connected() && b.connected());
+}
+
+#[test]
+fn first_pairing_retries_after_blocked_attempt_until_peer_accepts() {
+    let mut a = DeviceFixture::new();
+    let mut b = DeviceFixture::new();
+    let peer = b.engine.identity.key;
+    until(&mut a, &mut b, |a, b| a.sees(b) && b.sees(a));
+
+    let actual = a.engine.directory.route(&peer, 0).unwrap().clone();
+    a.engine.discovery = None;
+    a.engine.directory = Directory::default();
+    a.engine
+        .directory
+        .record(peer, closed_loopback_route(&actual));
+
+    a.engine.command(Command::Pair(peer));
+    let failed = Instant::now() + Duration::from_secs(2);
+    loop {
+        a.engine.tick();
+        b.engine.tick();
+        if a.engine.links.is_empty()
+            && a.engine
+                .pending_pairs
+                .get(&peer)
+                .is_some_and(|attempt| attempt.attempt > 0)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < failed,
+            "first pairing attempt did not fail"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(a.engine.problem, None);
+    assert!(
+        a.engine
+            .status()
+            .devices
+            .iter()
+            .any(|device| device.key == peer && device.connecting)
+    );
+
+    let mut restored = actual;
+    restored.seen = Instant::now();
+    a.engine.directory = Directory::default();
+    a.engine.directory.record(peer, restored);
+
+    until(&mut a, &mut b, |a, b| {
+        !a.engine.status().confirmations.is_empty() && !b.engine.status().confirmations.is_empty()
+    });
+    assert_eq!(a.engine.problem, None);
+    assert_eq!(b.engine.problem, None);
+    assert!(a.engine.pending_pairs.is_empty());
+    assert!(b.engine.pending_pairs.is_empty());
+    assert_eq!(
+        a.engine
+            .links
+            .values()
+            .filter(|link| link.peer == Some(peer))
+            .count(),
+        1
+    );
+
+    a.decide(true);
+    b.decide(true);
+    until(&mut a, &mut b, |a, b| a.connected() && b.connected());
+}
+
+#[test]
+fn first_pairing_reports_failure_only_after_retry_window_expires() {
+    let mut a = DeviceFixture::new();
+    let mut b = DeviceFixture::new();
+    let peer = b.engine.identity.key;
+    until(&mut a, &mut b, |a, b| a.sees(b) && b.sees(a));
+
+    let actual = a.engine.directory.route(&peer, 0).unwrap().clone();
+    a.engine.discovery = None;
+    a.engine.directory = Directory::default();
+    a.engine
+        .directory
+        .record(peer, closed_loopback_route(&actual));
+
+    a.engine.command(Command::Pair(peer));
+    let failed = Instant::now() + Duration::from_secs(2);
+    loop {
+        a.engine.tick();
+        b.engine.tick();
+        if a.engine.links.is_empty() && a.engine.pending_pairs.contains_key(&peer) {
+            break;
+        }
+        assert!(
+            Instant::now() < failed,
+            "first pairing attempt did not fail"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(a.engine.problem, None);
+    a.engine.pending_pairs.get_mut(&peer).unwrap().deadline = Instant::now();
+    a.engine.tick();
+    assert_eq!(a.engine.problem, Some(Problem::Pairing));
+    assert!(!a.engine.pending_pairs.contains_key(&peer));
+    assert!(a.engine.links.is_empty());
+    assert!(
+        !a.engine
+            .status()
+            .devices
+            .iter()
+            .any(|device| device.key == peer && device.connecting)
+    );
 }
 
 #[test]

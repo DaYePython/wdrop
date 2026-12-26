@@ -24,6 +24,15 @@ use wdrop_persistence::{
 
 const COPY_LIFETIME: Duration = Duration::from_secs(5);
 const MAX_LINKS: usize = 16;
+const PAIRING_TIMEOUT: Duration = Duration::from_secs(90);
+const PAIRING_RETRY_MIN: Duration = Duration::from_millis(500);
+const PAIRING_RETRY_MAX: Duration = Duration::from_secs(3);
+
+struct PairingAttempt {
+    deadline: Instant,
+    next: Instant,
+    attempt: usize,
+}
 
 #[cfg(test)]
 mod tests;
@@ -74,6 +83,7 @@ pub(crate) struct Engine {
     discovery: Option<Discovery>,
     directory: Directory,
     retry: BTreeMap<DeviceId, (Instant, usize)>,
+    pending_pairs: BTreeMap<DeviceId, PairingAttempt>,
     links: BTreeMap<Uuid, Link>,
     sender: connection::Sender,
     messages: mpsc::Receiver<(Uuid, Message)>,
@@ -103,6 +113,7 @@ impl Engine {
             discovery: None,
             directory: Directory::default(),
             retry: BTreeMap::new(),
+            pending_pairs: BTreeMap::new(),
             links: BTreeMap::new(),
             sender,
             messages,
@@ -157,6 +168,13 @@ impl Engine {
                 }
             }
         }
+        for key in self.pending_pairs.keys() {
+            if let Some(device) = devices.get_mut(key)
+                && !device.connected
+            {
+                device.connecting = true;
+            }
+        }
         Status {
             enabled: true,
             name: self.name.clone(),
@@ -180,6 +198,11 @@ impl Engine {
                 self.problem = None;
                 self.next_scan = Instant::now();
                 self.retry.clear();
+                let now = Instant::now();
+                for attempt in self.pending_pairs.values_mut() {
+                    attempt.next = now;
+                    attempt.attempt = 0;
+                }
                 if let Some(discovery) = &mut self.discovery
                     && discovery.announce(true).is_err()
                 {
@@ -188,9 +211,22 @@ impl Engine {
             }
             Command::Pair(key) => {
                 self.problem = None;
-                if !self.pairs.contains_key(&key) {
-                    self.connect(key, 0);
+                if self.pairs.contains_key(&key)
+                    || self.pending_pairs.contains_key(&key)
+                    || self.links.values().any(|link| link.peer == Some(key))
+                {
+                    return;
                 }
+                let now = Instant::now();
+                self.pending_pairs.insert(
+                    key,
+                    PairingAttempt {
+                        deadline: now + PAIRING_TIMEOUT,
+                        next: now,
+                        attempt: 0,
+                    },
+                );
+                self.retry_pairing(now);
             }
             Command::Decide(ticket, accept) => {
                 if !accept {
@@ -258,6 +294,7 @@ impl Engine {
     fn unpair(&mut self, key: DeviceId) {
         self.links.retain(|_, l| l.peer != Some(key));
         self.retry.remove(&key);
+        self.pending_pairs.remove(&key);
         match self.store.unpair(key) {
             Ok(()) => {
                 self.pairs.remove(&key);
@@ -270,6 +307,7 @@ impl Engine {
         self.directory = Directory::default();
         self.links.clear();
         self.retry.clear();
+        self.pending_pairs.clear();
         self.discovery = None;
         self.listener = None;
     }
@@ -352,6 +390,44 @@ impl Engine {
             now.saturating_duration_since(link.last_activity) < timeout
         });
         self.reconnect(now);
+        self.retry_pairing(now);
+    }
+
+    fn retry_pairing(&mut self, now: Instant) {
+        for peer in self.pending_pairs.keys().copied().collect::<Vec<_>>() {
+            if self.pairs.contains_key(&peer) {
+                self.pending_pairs.remove(&peer);
+                continue;
+            }
+            if self.links.values().any(|link| link.peer == Some(peer)) {
+                continue;
+            }
+            let Some(attempt) = self.pending_pairs.get(&peer) else {
+                continue;
+            };
+            if now >= attempt.deadline {
+                self.pending_pairs.remove(&peer);
+                self.problem = Some(Problem::Pairing);
+                continue;
+            }
+            if now < attempt.next {
+                continue;
+            }
+            if self.directory.route(&peer, 0).is_none() {
+                if let Some(attempt) = self.pending_pairs.get_mut(&peer) {
+                    attempt.next = now + PAIRING_RETRY_MAX;
+                }
+                continue;
+            }
+            let index = {
+                let attempt = self.pending_pairs.get_mut(&peer).unwrap();
+                let index = attempt.attempt;
+                attempt.attempt = attempt.attempt.wrapping_add(1);
+                attempt.next = now + pairing_retry_delay(index);
+                index
+            };
+            self.connect(peer, index);
+        }
     }
 
     fn reconnect(&mut self, now: Instant) {
@@ -455,12 +531,13 @@ impl Engine {
         );
     }
 
-    fn authorize(&self, link: &mut Link, request: Request) {
+    fn authorize(&mut self, link: &mut Link, request: Request) {
         let key = request.peer;
         if self.links.values().any(|other| other.peer == Some(key)) {
             let _ = request.answer.send(Grant::Reject);
             return;
         }
+        self.pending_pairs.remove(&key);
         link.peer = Some(key);
         link.socket = Some(request.socket);
         let name = discovery::device_name(&request.name);
@@ -500,6 +577,7 @@ impl Engine {
                 let Some(pair) = link.pair.clone() else {
                     return;
                 };
+                self.pending_pairs.remove(&pair.peer);
                 if let Some(confirmation) = link.confirmation.take() {
                     if !confirmation.view.approved {
                         return;
@@ -533,7 +611,11 @@ impl Engine {
                 return;
             }
             Message::Closed => {
-                if !link.connected() && link.peer.is_some_and(|p| !self.pairs.contains_key(&p)) {
+                if !link.connected()
+                    && let Some(peer) = link.peer
+                    && !self.pairs.contains_key(&peer)
+                    && !self.pending_pairs.contains_key(&peer)
+                {
                     self.problem = Some(Problem::Pairing);
                 }
                 return;
@@ -619,4 +701,11 @@ impl Engine {
             link.incoming.pop_front();
         }
     }
+}
+
+fn pairing_retry_delay(attempt: usize) -> Duration {
+    let multiplier = 1_u32 << attempt.min(3);
+    PAIRING_RETRY_MIN
+        .saturating_mul(multiplier)
+        .min(PAIRING_RETRY_MAX)
 }
