@@ -439,7 +439,7 @@ impl Store {
             },
         ).optional()?;
         let removed = change.value.is_none();
-        let local_id = if let Some((id, version, deleted, ours, detached)) = prior {
+        let mut local_id = if let Some((id, version, deleted, ours, detached)) = prior {
             let author = if ours { self.local } else { peer };
             if detached || (change.revision, removed, peer) <= (version, deleted, author) {
                 return Ok(());
@@ -449,7 +449,7 @@ impl Store {
             // A wire key is never used as a local database ID.
             Uuid::new_v4().into_bytes()
         };
-        let existing=db.query_row(
+        let mut existing=db.query_row(
             "SELECT rowID,zone='clipboard' AND NOT isSensitive AND parentRowID IS NULL
             AND storage='copy' AND kind IN ('text','link','color','richText') AND NOT isStack AND blobHash IS NULL
             FROM item WHERE id=?", [local_id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?)),
@@ -459,6 +459,23 @@ impl Store {
         }
         let mut preserve_other_peer_pending = false;
         if let Some(value) = &change.value {
+            let shared_with_another_peer = if existing.is_some() {
+                db.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM lan_entry
+                        WHERE localID=? AND peer!=? AND NOT detached AND NOT removed
+                    )",
+                    params![local_id, peer],
+                    |row| row.get::<_, bool>(0),
+                )?
+            } else {
+                false
+            };
+            if shared_with_another_peer {
+                local_id = Uuid::new_v4().into_bytes();
+                existing = None;
+                preserve_other_peer_pending = true;
+            }
             write_text(db, local_id, existing.map(|v| v.0), value)?;
         } else if existing.is_some() {
             let shared_with_another_peer: bool = db.query_row(
@@ -485,7 +502,7 @@ impl Store {
         db.execute(
             "INSERT INTO lan_entry(peer,shared,localID,revision,removed,localAuthor,pending)
             VALUES (?,?,?,?,?,0,0) ON CONFLICT(peer,shared) DO UPDATE SET
-            revision=excluded.revision,removed=excluded.removed,localAuthor=0,pending=0",
+            localID=excluded.localID,revision=excluded.revision,removed=excluded.removed,localAuthor=0,pending=0",
             params![peer, key, local_id, change.revision, removed],
         )?;
         Ok(())
