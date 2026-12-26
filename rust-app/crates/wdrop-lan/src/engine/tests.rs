@@ -234,6 +234,15 @@ fn multicast_pair_reject_replay_reconnect_copy_and_unpair() {
 
 #[test]
 fn delayed_copy_cannot_substitute_an_edit_for_the_exported_text() {
+    check_delayed_copy(false);
+}
+
+#[test]
+fn delayed_selection_cannot_substitute_an_edit_for_the_exported_text() {
+    check_delayed_copy(true);
+}
+
+fn check_delayed_copy(multiple: bool) {
     let left = tempfile::tempdir().unwrap();
     let right = tempfile::tempdir().unwrap();
     let db = left.path().join("wdrop.sqlite");
@@ -277,15 +286,27 @@ fn delayed_copy_cannot_substitute_an_edit_for_the_exported_text() {
     }
     let exchange = |engine: &mut Engine, received, ack| {
         let (reply, packet) = mpsc::channel();
-        engine.process(session, Message::Exchange { received, ack, reply });
+        engine.process(
+            session,
+            Message::Exchange {
+                received,
+                ack,
+                reply,
+            },
+        );
         packet.recv().unwrap()
     };
     let writer = DatabaseWriter::open(&db).unwrap();
     writer.save_clipboard_text("copied", None, None).unwrap();
+    if multiple {
+        writer.save_clipboard_text("second", None, None).unwrap();
+    }
     let reader = DatabaseReader::open(&db).unwrap();
-    let items = reader.recent_items("clipboard", 1).unwrap();
+    let mut items = reader.recent_items("clipboard", 2).unwrap();
+    items.sort_by_key(|item| item.row_id);
     let exported = reader.clipboard_export(&items, false, left.path()).unwrap();
-    assert_eq!(exported.formats[0].data, b"copied");
+    let expected = if multiple { "copied\nsecond" } else { "copied" };
+    assert_eq!(exported.formats[0].data, expected.as_bytes());
     let command = Command::from_export(&items, &exported).unwrap();
     writer
         .manage(
@@ -305,12 +326,64 @@ fn delayed_copy_cannot_substitute_an_edit_for_the_exported_text() {
     let fresh = reader.clipboard_export(&items, false, left.path()).unwrap();
     sender.command(Command::from_export(&items, &fresh).unwrap());
     let action = exchange(&mut sender, reply, vec![]);
-    exchange(&mut receiver, action, vec![]);
+    let reply = exchange(&mut receiver, action, vec![]);
     let Event::Copy(copy) = received.try_recv().unwrap() else {
         panic!("missing explicit copy")
     };
-    assert_eq!(copy.text(), Some("edited"));
+    let expected = if multiple { "edited\nsecond" } else { "edited" };
+    assert_eq!(copy.text(), Some(expected));
     assert!(received.is_empty());
+
+    if multiple {
+        let reversed = [items[1].clone(), items[0].clone()];
+        let reordered = reader
+            .clipboard_export(&reversed, false, left.path())
+            .unwrap();
+        sender.command(Command::from_export(&reversed, &reordered).unwrap());
+        let next = exchange(&mut sender, reply, vec![]);
+        assert_eq!(next.copy.as_ref().unwrap().sequence, 2);
+        let reply = exchange(&mut receiver, next, vec![]);
+        let Event::Copy(copy) = received.try_recv().unwrap() else {
+            panic!("missing reordered copy")
+        };
+        assert_eq!(copy.text(), Some("second\nedited"));
+
+        exchange(
+            &mut receiver,
+            Packet {
+                changes: Vec::new(),
+                copy: Some(Action {
+                    sequence: 1,
+                    items: Vec::new(),
+                }),
+            },
+            vec![],
+        );
+        assert!(received.is_empty(), "a stale operation was replayed");
+        let _ = reply;
+    }
+}
+
+#[test]
+fn mixed_selection_does_not_queue_only_the_exported_text_for_a_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("wdrop.sqlite");
+    let writer = DatabaseWriter::open(&db).unwrap();
+    writer
+        .save_clipboard_text("shared text", None, None)
+        .unwrap();
+    let file = dir.path().join("local.txt");
+    std::fs::write(&file, "private").unwrap();
+    writer.save_clipboard_files(&[file], None, None).unwrap();
+    let reader = DatabaseReader::open(&db).unwrap();
+    let selected = reader.recent_items("clipboard", 2).unwrap();
+    assert_eq!(selected.len(), 2);
+    let export = reader
+        .clipboard_export(&selected, false, dir.path())
+        .unwrap();
+    assert_eq!(export.included.len(), 1);
+    assert_eq!(export.formats[0].data, b"shared text");
+    assert!(Command::from_export(&selected, &export).is_none());
 }
 
 #[test]

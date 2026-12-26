@@ -480,6 +480,73 @@ fn concurrent_withdrawal_keeps_the_offline_peers_pending_deletion_after_restart(
 }
 
 #[test]
+fn copy_selection_requires_every_current_shared_revision_in_order() {
+    let a = Node::new(1, 2);
+    for index in 0..65 {
+        a.capture(&format!("selection {index:02}"));
+    }
+    let items = DatabaseReader::open(&a.db.database_path())
+        .unwrap()
+        .recent_items("clipboard", 100)
+        .unwrap();
+    let mut ordered = items
+        .iter()
+        .map(|item| item.id.unwrap())
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|id| {
+        items
+            .iter()
+            .find(|item| item.id == Some(*id))
+            .unwrap()
+            .search_text
+            .clone()
+    });
+
+    assert!(a.store.copy_refs(a.pair.peer, &[]).unwrap().is_none());
+    assert!(
+        a.store
+            .copy_refs(a.pair.peer, &ordered[..1])
+            .unwrap()
+            .is_some()
+    );
+    let sixty_four = a
+        .store
+        .copy_refs(a.pair.peer, &ordered[..64])
+        .unwrap()
+        .unwrap();
+    assert_eq!(sixty_four.len(), 64);
+    assert_eq!(
+        a.store
+            .copy_text(a.pair.peer, &sixty_four)
+            .unwrap()
+            .unwrap(),
+        (0..64)
+            .map(|index| format!("selection {index:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(a.store.copy_refs(a.pair.peer, &ordered).unwrap().is_none());
+
+    let pinned = items
+        .iter()
+        .find(|item| item.search_text == "selection 00")
+        .unwrap();
+    a.db.pin(&[pinned.row_id]).unwrap();
+    assert!(
+        a.store
+            .copy_refs(a.pair.peer, &ordered[..64])
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        a.store
+            .copy_refs(a.pair.peer, &ordered[1..65])
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 fn edits_renames_and_undo_update_the_original_shared_item() {
     let a = Node::new(1, 2);
     let b = Node::new(2, 1);

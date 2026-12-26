@@ -226,6 +226,7 @@ impl Engine {
             Command::Unpair(peer) => self.unpair(peer),
             Command::Copy(ids) => self.queue_copy(&ids, None),
             Command::CopyText { id, text } => self.queue_copy(&[id], Some(&text)),
+            Command::CopySelection { ids, text } => self.queue_copy(&ids, Some(&text)),
         }
     }
 
