@@ -1,4 +1,5 @@
 use crate::DeviceId;
+mod tailnet;
 use if_addrs::IfAddr;
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Socket, Type};
@@ -102,9 +103,26 @@ impl Directory {
         let routes = self.0.entry(key).or_default();
         routes.retain(|r| r.network.ip != route.network.ip || r.address.ip() != route.address.ip());
         if routes.len() >= 16 {
-            routes.remove(0);
+            let oldest = routes
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, r)| r.seen)
+                .unwrap()
+                .0;
+            routes.remove(oldest);
         }
         routes.push(route);
+        // Keep retry order stable across beacon arrival orders. Prefer a direct
+        // private LAN to a host route or a point-to-point proxy interface.
+        routes.sort_by_key(|route| {
+            let net = &route.network;
+            (
+                !net.ip.is_private() || net.prefix >= 30 || tailnet::candidate(net.ip),
+                net.prefix,
+                net.ip,
+                route.address,
+            )
+        });
     }
 
     pub fn expire(&mut self, now: Instant) {
@@ -116,7 +134,7 @@ impl Directory {
 
     pub fn route(&self, device: &DeviceId, attempt: usize) -> Option<&Route> {
         let routes = self.0.get(device)?;
-        routes.iter().rev().nth(attempt % routes.len())
+        routes.get(attempt % routes.len())
     }
 
     pub fn has_route_on(&self, network: &Network, address: Ipv4Addr) -> bool {
@@ -130,13 +148,14 @@ impl Directory {
     pub fn devices(&self) -> impl Iterator<Item = (&DeviceId, &Route)> {
         self.0
             .iter()
-            .filter_map(|(key, routes)| routes.last().map(|r| (key, r)))
+            .filter_map(|(key, routes)| routes.first().map(|r| (key, r)))
     }
 }
 
 pub(crate) struct Discovery {
     socket: UdpSocket,
     networks: Vec<Network>,
+    tailnet: Option<tailnet::Tailnet>,
     beacon: Beacon,
     last_sent: Option<Instant>,
 }
@@ -150,17 +169,22 @@ impl Discovery {
         socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, PORT).into())?;
         socket.set_nonblocking(true)?;
         socket.set_multicast_ttl_v4(1)?;
+        let tailnet = networks
+            .iter()
+            .filter(|n| n.prefix == 32 && tailnet::candidate(n.ip))
+            .find_map(|n| tailnet::Tailnet::bind(n).ok());
         let joined = networks
             .iter()
-            .filter(|n| socket.join_multicast_v4(&GROUP, &n.ip).is_ok())
+            .filter(|n| n.prefix != 32 && socket.join_multicast_v4(&GROUP, &n.ip).is_ok())
             .cloned()
             .collect::<Vec<_>>();
-        if joined.is_empty() {
+        if joined.is_empty() && tailnet.is_none() {
             return Err(io::ErrorKind::AddrNotAvailable.into());
         }
         Ok(Self {
             socket: socket.into(),
             networks: joined,
+            tailnet,
             beacon: Beacon {
                 service: BEACON.into(),
                 key,
@@ -178,6 +202,12 @@ impl Discovery {
         let bytes = serde_json::to_vec(&self.beacon)?;
         let socket = socket2::SockRef::from(&self.socket);
         let mut sent = false;
+        if let Some(tailnet) = &mut self.tailnet {
+            if probe {
+                tailnet.refresh();
+            }
+            sent |= tailnet.announce(&bytes);
+        }
         for net in &self.networks {
             if socket.set_multicast_if_v4(&net.ip).is_ok()
                 && self.socket.send_to(&bytes, (GROUP, PORT)).is_ok()
@@ -196,6 +226,13 @@ impl Discovery {
         // Reserve one extra byte so a truncated datagram cannot pass as valid JSON.
         const MAX_BEACON_BYTES: usize = 1024;
         let mut bytes = [0; MAX_BEACON_BYTES + 1];
+        if self
+            .tailnet
+            .as_mut()
+            .is_some_and(|tailnet| tailnet.poll(now))
+        {
+            self.announce(false)?;
+        }
         let mut respond = false;
         for _ in 0..64 {
             let (len, source) = match self.socket.recv_from(&mut bytes) {
@@ -219,6 +256,12 @@ impl Discovery {
                 .networks
                 .iter()
                 .filter(|net| net.contains(*source.ip()))
+                .chain(
+                    self.tailnet
+                        .iter()
+                        .filter(|tailnet| tailnet.contains(*source.ip()))
+                        .map(|tailnet| &tailnet.network),
+                )
             {
                 directory.record(
                     packet.key,
@@ -255,6 +298,54 @@ mod tests {
         .unwrap();
         assert_eq!(network.name, "utun3");
         assert_eq!(network.subnet(), "100.102.108.43/32");
+    }
+
+    #[test]
+    fn refresh_on_a_tunnel_does_not_displace_a_direct_lan_route() {
+        let mut directory = Directory::default();
+        let key = [8; 32];
+        for (name, ip, prefix) in [
+            ("wifi", [192, 168, 1, 1], 24),
+            ("tailscale", [100, 97, 208, 15], 32),
+        ] {
+            let network = Network {
+                name: name.into(),
+                ip: ip.into(),
+                prefix,
+            };
+            directory.record(
+                key,
+                Route {
+                    address: SocketAddrV4::new(network.ip, 4040),
+                    network,
+                    name: "peer".into(),
+                    seen: Instant::now(),
+                },
+            );
+        }
+        assert_eq!(directory.route(&key, 0).unwrap().network.name, "wifi");
+        assert_eq!(directory.route(&key, 1).unwrap().network.name, "tailscale");
+        assert_eq!(directory.devices().next().unwrap().1.network.name, "wifi");
+    }
+
+    #[test]
+    fn tailnet_discovery_only_uses_online_ipv4_peers_for_this_interface() {
+        let status = br#"{
+            "BackendState":"Running", "TailscaleIPs":["100.64.1.2", "fd00::2"],
+            "Peer": {
+                "device1":{"Online":true,"TailscaleIPs":["100.97.208.15", "fd00::3"]},
+                "device2":{"Online":false,"TailscaleIPs":["100.97.208.16"]},
+                "device3":{"Online":true,"TailscaleIPs":["192.168.1.8", "100.64.1.2"]}
+            }
+        }"#;
+        let local = Ipv4Addr::new(100, 64, 1, 2);
+        let peers = tailnet::online_peers(status, local).unwrap();
+        assert_eq!(
+            peers.into_iter().collect::<Vec<_>>(),
+            [Ipv4Addr::new(100, 97, 208, 15)]
+        );
+        assert!(tailnet::online_peers(status, Ipv4Addr::new(100, 64, 1, 3)).is_none());
+        assert!(tailnet::online_peers(b"{}", local).is_none());
     }
 
     #[test]
