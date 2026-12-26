@@ -233,6 +233,87 @@ fn multicast_pair_reject_replay_reconnect_copy_and_unpair() {
 }
 
 #[test]
+fn delayed_copy_cannot_substitute_an_edit_for_the_exported_text() {
+    let left = tempfile::tempdir().unwrap();
+    let right = tempfile::tempdir().unwrap();
+    let db = left.path().join("wdrop.sqlite");
+    let (events, _) = async_channel::bounded(8);
+    let mut sender = Engine::open(&db, events).unwrap();
+    let (events, received) = async_channel::bounded(8);
+    let mut receiver = Engine::open(&right.path().join("wdrop.sqlite"), events).unwrap();
+    let session = Uuid::new_v4();
+    let a = sender.identity.key;
+    let b = receiver.identity.key;
+    // Stand in for the authenticated transport and drive each exchange explicitly.
+    for (engine, peer) in [(&mut sender, b), (&mut receiver, a)] {
+        let pair = Pair {
+            peer,
+            name: "fixture".into(),
+            session,
+        };
+        engine.store.pair(&pair).unwrap();
+        engine.pairs.insert(peer, pair.clone());
+        engine.links.insert(
+            session,
+            Link {
+                peer: Some(peer),
+                route: Route {
+                    network: loopback(),
+                    address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4242),
+                    name: pair.name.clone(),
+                    seen: Instant::now(),
+                },
+                socket: None,
+                pair: Some(pair),
+                confirmation: None,
+                live: Arc::new(AtomicBool::new(false)),
+                last_activity: Instant::now(),
+                outgoing: VecDeque::new(),
+                sent: 0,
+                received: 0,
+            },
+        );
+        engine.process(session, Message::Ready);
+    }
+    let exchange = |engine: &mut Engine, received, ack| {
+        let (reply, packet) = mpsc::channel();
+        engine.process(session, Message::Exchange { received, ack, reply });
+        packet.recv().unwrap()
+    };
+    let writer = DatabaseWriter::open(&db).unwrap();
+    writer.save_clipboard_text("copied", None, None).unwrap();
+    let reader = DatabaseReader::open(&db).unwrap();
+    let items = reader.recent_items("clipboard", 1).unwrap();
+    let exported = reader.clipboard_export(&items, false, left.path()).unwrap();
+    assert_eq!(exported.formats[0].data, b"copied");
+    let command = Command::from_export(&items, &exported).unwrap();
+    writer
+        .manage(
+            &[(items[0].row_id, items[0].id.unwrap())],
+            wdrop_persistence::ManagementAction::EditText("edited".into()),
+        )
+        .unwrap();
+    sender.command(command);
+    let history = exchange(&mut sender, Packet::default(), vec![]);
+    let ack = history.changes.clone();
+    let reply = exchange(&mut receiver, history, vec![]);
+    assert!(received.is_empty());
+    let action = exchange(&mut sender, reply, ack);
+    let reply = exchange(&mut receiver, action, vec![]);
+    assert!(received.is_empty(), "an edit replaced the user's copy");
+
+    let fresh = reader.clipboard_export(&items, false, left.path()).unwrap();
+    sender.command(Command::from_export(&items, &fresh).unwrap());
+    let action = exchange(&mut sender, reply, vec![]);
+    exchange(&mut receiver, action, vec![]);
+    let Event::Copy(copy) = received.try_recv().unwrap() else {
+        panic!("missing explicit copy")
+    };
+    assert_eq!(copy.text(), Some("edited"));
+    assert!(received.is_empty());
+}
+
+#[test]
 fn restart_after_lost_reply_replays_only_current_history_without_copying() {
     let mut a = DeviceFixture::new();
     let mut b = DeviceFixture::new();

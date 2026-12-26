@@ -224,17 +224,31 @@ impl Engine {
                 }
             }
             Command::Unpair(peer) => self.unpair(peer),
-            Command::Copy(ids) => {
-                for link in self.links.values_mut().filter(|l| l.connected()) {
-                    let Some(pair) = &link.pair else { continue };
-                    match self.store.copy_refs(pair.peer, &ids) {
-                        Ok(Some(items)) if link.outgoing.len() < 64 => link
-                            .outgoing
-                            .push_back((Instant::now() + COPY_LIFETIME, items)),
-                        Err(_) => self.problem = Some(Problem::Storage),
-                        _ => {}
+            Command::Copy(ids) => self.queue_copy(&ids, None),
+            Command::CopyText { id, text } => self.queue_copy(&[id], Some(&text)),
+        }
+    }
+
+    fn queue_copy(&mut self, ids: &[Uuid], exported: Option<&str>) {
+        for link in self.links.values_mut().filter(|l| l.connected()) {
+            let Some(pair) = &link.pair else { continue };
+            match self.store.copy_refs(pair.peer, ids) {
+                Ok(Some(items)) if link.outgoing.len() < 64 => {
+                    if let Some(expected) = exported {
+                        match self.store.copy_text(pair.peer, &items) {
+                            Ok(Some(text)) if text == expected => {}
+                            Ok(_) => continue,
+                            Err(_) => {
+                                self.problem = Some(Problem::Storage);
+                                continue;
+                            }
+                        }
                     }
+                    link.outgoing
+                        .push_back((Instant::now() + COPY_LIFETIME, items));
                 }
+                Err(_) => self.problem = Some(Problem::Storage),
+                _ => {}
             }
         }
     }

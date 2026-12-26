@@ -94,6 +94,7 @@ impl SheetWindow {
         let now = Utc::now();
         let path = self.database.clone();
         let outbox = self.outbox();
+        let share = !paste && self.writable && crate::lan::enabled(&path, cx);
         let pending = PasteRequest::prepare(self.pasteboard.clone());
         #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         let pending = pending.with_fixture(self.paste_fixture.clone());
@@ -113,10 +114,15 @@ impl SheetWindow {
                 };
                 format.data = output.into_bytes();
             }
-            Ok(Ok(export))
+            let copy = if share {
+                wdrop_lan::Command::from_export(&items, &export)
+            } else {
+                None
+            };
+            Ok(Ok((export, copy)))
         });
         self.export_task = Some(cx.spawn_in(window, async move |weak, cx| {
-            let ClipboardExport { formats, included } = match read.await {
+            let (ClipboardExport { formats, included }, copy) = match read.await {
                 Ok(Ok(export)) => export,
                 Ok(Err(message)) => {
                     let _ = weak.update(cx, |sheet, cx| sheet.show_notice(message, cx));
@@ -147,9 +153,7 @@ impl SheetWindow {
                     }
                 };
                 if sheet.writable {
-                    if !paste {
-                        crate::lan::copied(&sheet.database, &included, cx);
-                    }
+                    crate::lan::copied(&sheet.database, copy, cx);
                     let path = sheet.database.clone();
                     let moves =
                         paste && Platform::clipboard_preferences().clipboard_moves_pasted_to_front;
