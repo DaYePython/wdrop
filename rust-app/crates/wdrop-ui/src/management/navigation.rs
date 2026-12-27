@@ -1,25 +1,20 @@
 use super::*;
-use gpui::{Div, PathBuilder, Stateful, canvas};
+use gpui::{Div, Stateful};
 use sheet_state::Period;
 
 fn category_chevron(expanded: bool, tint: u32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let mut path = PathBuilder::stroke(px(1.5));
-            path.move_to(point(px(-2.), px(-4.)));
-            path.line_to(point(px(2.), px(0.)));
-            path.line_to(point(px(-2.), px(4.)));
-            if expanded {
-                path.rotate(90.);
-            }
-            path.translate(bounds.center());
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(tint));
-            }
-        },
-    )
-    .size(px(12.))
+    div()
+        .size(px(12.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(tint))
+        .child(crate::symbol::rotated_symbol_canvas(
+            "chevron.right",
+            9.,
+            SymbolWeight::Bold,
+            if expanded { 90. } else { 0. },
+        ))
 }
 
 impl ManagementWindow {

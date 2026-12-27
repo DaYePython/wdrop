@@ -47,6 +47,7 @@ unicode-segmentation.workspace = true
 uuid.workspace = true
 rusqlite.workspace = true
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+resvg = { version = "=0.45.1", default-features = false }
 base64 = "0.22"
 percent-encoding = "2"
 

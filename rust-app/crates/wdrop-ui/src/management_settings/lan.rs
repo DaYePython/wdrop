@@ -16,25 +16,29 @@ impl Form<'_, '_> {
         let detail = self.t(
             "Share new non-sensitive text, images and files with paired devices. Copying a shared item in wdrop also updates their clipboard while online.",
         );
-        let mut rows = vec![row(
-            &self.t("Sync on local network"),
-            Some(&detail),
-            toggle,
-            self.dark,
-        )];
+        let mut rows =
+            vec![self.labeled("network", "Sync on local network", Some(&detail), toggle)];
         if let Some(status) = status {
             if let Some(problem) = status.problem {
-                let message = match problem {
-                    Problem::Network => {
-                        "Check the selected network, firewall and local network permission."
-                    }
-                    Problem::Pairing => {
-                        "Pairing did not complete. Check the other device and try again."
-                    }
-                    Problem::Storage => "Couldn’t read or save device sync information.",
-                    Problem::Clipboard => "Couldn’t write the shared content to this clipboard.",
+                let (icon, message) = match problem {
+                    Problem::Network => (
+                        "wifi.slash",
+                        "Check the selected network, firewall and local network permission.",
+                    ),
+                    Problem::Pairing => (
+                        "exclamationmark.triangle",
+                        "Pairing did not complete. Check the other device and try again.",
+                    ),
+                    Problem::Storage => (
+                        "exclamationmark.circle",
+                        "Couldn’t read or save device sync information.",
+                    ),
+                    Problem::Clipboard => (
+                        "exclamationmark.circle",
+                        "Couldn’t write the shared content to this clipboard.",
+                    ),
                 };
-                rows.push(error_text(self.t(message)));
+                rows.push(self.problem_row(icon, self.t(message)));
             }
             if enabled {
                 rows.push(self.network_picker(status));
@@ -42,16 +46,9 @@ impl Form<'_, '_> {
                     rows.push(self.confirm_pairing(index, confirmation));
                 }
                 if status.devices.is_empty() {
-                    rows.push(
-                        div()
-                            .text_color(secondary_text_color(self.dark))
-                            .child(
-                                self.t(
-                                    "Open Clipboard settings and turn on sync on the other device.",
-                                ),
-                            )
-                            .into_any_element(),
-                    );
+                    rows.push(self.hint_row(
+                        self.t("Open Clipboard settings and turn on sync on the other device."),
+                    ));
                 }
                 for (index, device) in status.devices.iter().enumerate() {
                     rows.push(self.device_row(index, device));
@@ -92,7 +89,8 @@ impl Form<'_, '_> {
             |_, _, cx| Lan::send(cx, Command::Refresh),
         );
         let local = format!("{} · {}", self.t("This device"), status.name);
-        row(
+        self.labeled(
+            "antenna.radiowaves.left.and.right",
             &local,
             Some(&self.t("Network interface")),
             div()
@@ -101,7 +99,6 @@ impl Form<'_, '_> {
                 .gap(px(8.))
                 .child(picker)
                 .child(refresh),
-            self.dark,
         )
     }
 
@@ -123,7 +120,8 @@ impl Form<'_, '_> {
             "Confirm only if both devices show the same code."
         };
         let title = format!("{} · {}", confirmation.name, confirmation.code);
-        row(
+        self.labeled(
+            "lock.shield",
             &title,
             Some(&self.t(message)),
             div()
@@ -132,7 +130,6 @@ impl Form<'_, '_> {
                 .gap(px(8.))
                 .child(reject)
                 .child(approve),
-            self.dark,
         )
     }
 
@@ -172,6 +169,62 @@ impl Form<'_, '_> {
         } else {
             detail.push(self.t("Offline"));
         }
-        row(&device.name, Some(&detail.join(" · ")), action, self.dark)
+        let icon = device_icon(device);
+        self.labeled(icon, &device.name, Some(&detail.join(" · ")), action)
+    }
+
+    fn problem_row(&self, icon: &'static str, message: String) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .w(px(26.))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(tinted_symbol(icon, rgb(0xe54842), 15.)),
+            )
+            .child(error_text(message))
+            .into_any_element()
+    }
+
+    fn hint_row(&self, message: String) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .w(px(26.))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(tinted_symbol(
+                        "info.circle",
+                        secondary_text_color(self.dark),
+                        14.,
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(secondary_text_color(self.dark))
+                    .child(message),
+            )
+            .into_any_element()
+    }
+}
+
+fn device_icon(device: &Device) -> &'static str {
+    let name = device.name.to_lowercase();
+    if name.contains("iphone") || name.contains("ipad") {
+        "iphone"
+    } else if name.contains("macbook") || name.contains("laptop") {
+        "laptopcomputer"
+    } else {
+        "desktopcomputer"
     }
 }

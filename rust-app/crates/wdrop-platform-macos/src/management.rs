@@ -2,8 +2,8 @@ use crate::{PlatformCapabilities, paste};
 use dispatch2::DispatchQueue;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSImage, NSImageSymbolConfiguration, NSModalResponseOK,
-    NSOpenPanel, NSSecureTextField, NSTextField, NSWorkspace,
+    NSAlert, NSAlertFirstButtonReturn, NSImage, NSModalResponseOK, NSOpenPanel, NSSecureTextField,
+    NSTextField, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSBundle, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
@@ -150,47 +150,7 @@ impl PlatformCapabilities {
         points: f32,
         weight: SymbolWeight,
     ) -> Option<Retained<NSImage>> {
-        use objc2_app_kit::{
-            NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
-        };
-        // SAFETY: These AppKit font weights are immutable constants.
-        let weight = unsafe {
-            match weight {
-                SymbolWeight::Regular => NSFontWeightRegular,
-                SymbolWeight::Medium => NSFontWeightMedium,
-                SymbolWeight::Semibold => NSFontWeightSemibold,
-                SymbolWeight::Bold => NSFontWeightBold,
-            }
-        };
-        let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(
-            f64::from(points),
-            weight,
-        );
-        Self::tinted_symbol(name, color, &config)
-    }
-
-    fn tinted_symbol(
-        name: &str,
-        color: u32,
-        style: &NSImageSymbolConfiguration,
-    ) -> Option<Retained<NSImage>> {
-        use objc2_app_kit::NSColor;
-        let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(name),
-            None,
-        )?;
-        let channel = |offset: u32| f64::from((color >> offset) & 255) / 255.;
-        let tint =
-            NSColor::colorWithSRGBRed_green_blue_alpha(channel(16), channel(8), channel(0), 1.);
-        let config =
-            NSImageSymbolConfiguration::configurationWithPaletteColors(&NSArray::from_slice(&[
-                &*tint,
-            ]))
-            .configurationByApplyingConfiguration(style)
-            .configurationByApplyingConfiguration(
-                &NSImageSymbolConfiguration::configurationPreferringMonochrome(),
-            );
-        symbol.imageWithSymbolConfiguration(&config)
+        crate::symbol_assets::tinted_image(name, points, weight, color)
     }
 
     pub fn present_manager(window: &gpui::Window) {

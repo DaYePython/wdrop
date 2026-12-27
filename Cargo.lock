@@ -7829,6 +7829,7 @@ dependencies = [
  "objc2-uniform-type-identifiers",
  "percent-encoding",
  "png 0.18.1",
+ "resvg",
  "rusqlite",
  "serde",
  "serde_json",

@@ -126,6 +126,19 @@ The full Sheet check sends AppKit events to the test app and invokes its text in
 
 The bundle test requires Python 3. It opens the Sheet via a directory argument and via `WDROP_DATA_DIRECTORY`, then opens management and settings. Each launch checks read-only database access and verifies that the pending files and database contents stay intact.
 
+### Interface functional icons
+
+All interface functional icons (GPUI on macOS/Windows/Linux, macOS AppKit native views and the SwiftUI image preview controls) share the bundled SF Symbols SVG catalog in `wdrop-icons/symbols/`, embedded in `wdrop-platform-api::symbols`. The legacy SF Symbol names used in call sites are mapped to the catalog's current names via `ALIASES`.
+
+Add or refresh icons from the repository root (never hand-edit the generated tables in `symbols.rs` or `wdrop/Shared/SharedSymbolImage.swift`):
+
+```sh
+python3 Scripts/sync-symbols.py <symbol.name> [<another.name> ...]
+cargo test --locked -p wdrop-platform-api -p wdrop-ui --lib symbol
+```
+
+See `Design/Icons/UI_ICON_GUIDELINES.md` and `docs/adr/0002-shared-interface-icons.md` for sizing, weight, state and licensing notes.
+
 Run the following optional checks individually. The APFS test mounts and ejects a temporary image. The login test registers and unregisters a uniquely named test app. The bridge test uses the installed Swift helper with an isolated socket and a temporary application support directory.
 
 ```sh

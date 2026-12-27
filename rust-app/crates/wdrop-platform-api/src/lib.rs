@@ -1,3 +1,5 @@
+pub mod symbols;
+
 use std::{path::PathBuf, time::Duration};
 pub use wdrop_domain::Zone;
 pub use wdrop_domain::{ClipboardSnapshot, Representation};

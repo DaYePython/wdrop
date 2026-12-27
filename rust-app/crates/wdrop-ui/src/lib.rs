@@ -35,6 +35,7 @@ mod preview;
 mod services;
 mod sheet_state;
 mod sheet_view;
+mod symbol;
 #[cfg(test)]
 mod tests;
 mod text_input;

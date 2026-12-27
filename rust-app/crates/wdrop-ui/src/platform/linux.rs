@@ -1,5 +1,5 @@
 use crate::SymbolWeight;
-use gpui::{Canvas, canvas, prelude::*, px};
+use gpui::Canvas;
 
 pub(crate) const SOURCE_ICON: (f32, f32, f32, f32) = (60., -18., -4., 46.);
 
@@ -11,17 +11,10 @@ pub(crate) fn source_application_name(_source_app: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn control_symbol(_name: &'static str, points: u8, _weight: SymbolWeight) -> Canvas<()> {
-    empty_symbol(f32::from(points))
+pub(crate) fn control_symbol(name: &'static str, points: u8, weight: SymbolWeight) -> Canvas<()> {
+    crate::symbol::control_symbol(name, points, weight)
 }
 
-pub(crate) fn symbol_canvas(_name: &'static str, points: f32, _weight: SymbolWeight) -> Canvas<()> {
-    empty_symbol(points)
-}
-
-fn empty_symbol(points: f32) -> Canvas<()> {
-    canvas(|_, _, _| (), |_, _, _, _| ())
-        .w(px(points + 2.))
-        .h(px(16.))
-        .flex_shrink_0()
+pub(crate) fn symbol_canvas(name: &'static str, points: f32, weight: SymbolWeight) -> Canvas<()> {
+    crate::symbol::symbol_canvas(name, points, weight)
 }
