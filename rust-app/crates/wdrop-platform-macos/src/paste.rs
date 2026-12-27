@@ -75,6 +75,13 @@ impl PasteRequest {
         Ok(self)
     }
 
+    pub fn write_copy(mut self, formats: &[Representation]) -> Result<Self, String> {
+        let board = self.board();
+        write_to_pasteboard(&board, formats).map_err(|error| error.to_string())?;
+        self.pasteboard_count = board.changeCount();
+        Ok(self)
+    }
+
     /// Called on the main thread after the UI has yielded focus to the target.
     pub fn finish(self) -> PasteOutcome {
         self.attempt(false).unwrap_or(PasteOutcome::CopyOnly)

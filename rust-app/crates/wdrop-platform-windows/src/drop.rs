@@ -305,6 +305,7 @@ fn snapshot(data: &IDataObject) -> Option<(ClipboardSnapshot, usize)> {
         file_paths,
         source_app,
         source_app_name,
+        allow_external_processing: true,
     };
     if !snapshot.file_paths.is_empty() {
         return Some((snapshot, 0));

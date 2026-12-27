@@ -9,13 +9,12 @@ use gpui::{
     hsla, http_client::Url, img, point, prelude::*, px, rgb, rgba,
 };
 use std::borrow::Cow;
-use wdrop_domain::{SearchHighlight, SheetCardSize, StorageMode, Zone};
+use wdrop_domain::{Item, SearchHighlight, SheetCardSize, StorageMode, Zone};
 use wdrop_persistence::ItemSummary;
 
 const RADIUS: f32 = 14.;
 pub(super) const HEADER: f32 = 40.;
 const FOOTER: f32 = 30.;
-const REMOTE: &str = "com.apple.is-remote-clipboard";
 
 pub(super) fn is_masked(item: &ItemSummary, selected: bool, hovered: bool) -> bool {
     item.is_sensitive && !selected && !hovered
@@ -221,8 +220,15 @@ impl Card<'_> {
             ("••••••••".into(), false)
         } else if item.is_renamed {
             (item.title.as_str().into(), true)
-        } else if item.source_app.as_deref() == Some(REMOTE) {
-            (self.label("Other Device").into(), false)
+        } else if item.source_app.as_deref() == Some(Item::OTHER_DEVICE_SOURCE) {
+            (
+                item.source_app_name
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| self.label("Other Device"))
+                    .into(),
+                false,
+            )
         } else if let Some(name) = &item.source_app_name {
             let resolved = item
                 .source_app
@@ -779,11 +785,17 @@ mod tests {
     }
 
     #[test]
-    fn remote_clipboard_items_use_the_swift_display_name() {
+    fn remote_clipboard_items_show_the_paired_device_name() {
         let mut item = note();
-        item.source_app = Some("com.apple.is-remote-clipboard".into());
+        item.source_app = Some(Item::OTHER_DEVICE_SOURCE.into());
+        item.source_app_name = Some("MacBook Pro".into());
         let mut content = card(&item);
-        assert_eq!(content.header_name().0, "Other Device");
+        assert_eq!(content.header_name().0, "MacBook Pro");
+        content.chinese = true;
+        assert_eq!(content.header_name().0, "MacBook Pro");
+        item.source_app_name = None;
+        assert_eq!(card(&item).header_name().0, "Other Device");
+        let mut content = card(&item);
         content.chinese = true;
         assert_eq!(content.header_name().0, "其他设备");
     }

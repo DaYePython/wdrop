@@ -43,6 +43,7 @@ pub struct ClassificationCandidate {
 }
 
 const ELIGIBLE: &str = "deletedAt IS NULL AND isStack = 0 AND isSensitive = 0 AND kind != 'image'
+    AND classificationRequest IS NOT 'external-opt-out'
     AND NOT (zone = 'clipboard' AND kind IN ('text','richText') AND length(trim(searchText)) < 8)
     AND NOT wdrop_app_excluded(sourceApp, ?4)
     AND CASE zone WHEN 'clipboard' THEN ?1 WHEN 'shelf' THEN ?2 WHEN 'library' THEN ?3 END IS NOT NULL";
@@ -327,7 +328,9 @@ impl ClassificationStore {
     pub fn cancel(&self, zone: Option<&str>) -> Result<(), PersistenceError> {
         self.connection.execute(
             "UPDATE item SET classificationRequest=NULL, classificationForcesRequest=0
-             WHERE classificationRequest IS NOT NULL AND (?1 IS NULL OR zone=?1)",
+             WHERE classificationRequest IS NOT NULL
+               AND classificationRequest IS NOT 'external-opt-out'
+               AND (?1 IS NULL OR zone=?1)",
             [zone],
         )?;
         Ok(())
@@ -357,7 +360,8 @@ impl ClassificationStore {
         } else {
             tx.execute(
                 "UPDATE item SET classificationRequest=NULL, classificationForcesRequest=0
-                 WHERE classificationRequest IS NOT NULL",
+                 WHERE classificationRequest IS NOT NULL
+                   AND classificationRequest IS NOT 'external-opt-out'",
                 [],
             )?;
             tx.execute(

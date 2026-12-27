@@ -26,6 +26,34 @@ pub(crate) const CREATED_AT_SECONDS: &str = "CASE
     WHEN typeof(createdAt) IN ('integer', 'real') THEN createdAt
     WHEN typeof(createdAt) = 'text' THEN unixepoch(createdAt, 'subsec') END";
 
+pub(crate) const EXTERNAL_PROCESSING_OPT_OUT: &str = "external-opt-out";
+
+pub(crate) fn set_external_processing_policy(
+    db: &Connection,
+    row: i64,
+    allow: bool,
+) -> Result<(), PersistenceError> {
+    db.execute(
+        "UPDATE item SET
+         category=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE category END,
+         categorySource=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE categorySource END,
+         classifiedAt=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE classifiedAt END,
+         categoryConfidence=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE categoryConfidence END,
+         categoryModel=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE categoryModel END,
+         categorySuggestion=CASE WHEN NOT ?1 AND categorySource='jev' THEN NULL ELSE categorySuggestion END,
+         classificationRequest=CASE WHEN ?1 THEN
+             CASE WHEN classificationRequest=?2 THEN NULL ELSE classificationRequest END ELSE ?2 END,
+         classificationForcesRequest=CASE WHEN ?1 THEN classificationForcesRequest ELSE 0 END,
+         linkFetchedAt=CASE
+             WHEN NOT ?1 AND kind='link' THEN COALESCE(linkFetchedAt,createdAt)
+             WHEN ?1 AND classificationRequest=?2 AND kind='link' THEN NULL
+             ELSE linkFetchedAt END
+         WHERE rowID=?3 AND zone='clipboard'",
+        rusqlite::params![allow, EXTERNAL_PROCESSING_OPT_OUT, row],
+    )?;
+    Ok(())
+}
+
 /// Metadata shared by format and file writes, including the original time on replay.
 #[derive(Clone, Copy)]
 pub(crate) struct Capture<'a> {
@@ -34,6 +62,7 @@ pub(crate) struct Capture<'a> {
     pub source_app: Option<&'a str>,
     pub source_app_name: Option<&'a str>,
     pub pending: bool,
+    pub allow_external_processing: bool,
 }
 
 impl<'a> Capture<'a> {
@@ -44,6 +73,7 @@ impl<'a> Capture<'a> {
             source_app,
             source_app_name,
             pending: false,
+            allow_external_processing: true,
         }
     }
 
@@ -117,6 +147,7 @@ impl DatabaseWriter {
         crate::migrations::migrate(&mut connection, database)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         crate::reader::register_query_functions(&connection)?;
+        crate::lan::observe(&connection, database);
         let writer = Self {
             connection,
             root: root.to_owned(),
@@ -129,6 +160,7 @@ impl DatabaseWriter {
     }
 
     pub(crate) fn transaction(&self) -> Result<Transaction<'_>, PersistenceError> {
+        crate::lan::observe(&self.connection, &self.database_path());
         Ok(Transaction::new_unchecked(
             &self.connection,
             TransactionBehavior::Immediate,
@@ -183,6 +215,8 @@ impl DatabaseWriter {
             Some(id) => capture.update_duplicate(&db, id, entry.sensitive)?,
             None => entry.insert(&db, Zone::Clipboard, capture)?,
         };
+        crate::lan::captured(&db, id, capture, None)?;
+        set_external_processing_policy(&db, id, capture.allow_external_processing)?;
         db.commit()?;
         Ok(Some(id))
     }

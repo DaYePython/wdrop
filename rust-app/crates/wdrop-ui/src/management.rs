@@ -307,6 +307,14 @@ impl ManagementWindow {
         manager.open_destination(destination, cx);
         manager.refresh(cx);
         manager.observe_changes(cx);
+        if writable && cx.has_global::<crate::lan::Lan>() {
+            cx.observe_global::<crate::lan::Lan>(|manager, cx| {
+                if manager.section == Section::Settings(SettingsPage::Clipboard) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         window.focus(&manager.focus);
         cx.observe_window_activation(window, |manager, window, cx| {
             if !window.is_window_active() {

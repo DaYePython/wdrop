@@ -30,4 +30,5 @@ pub struct ClipboardSnapshot {
     pub file_paths: Vec<PathBuf>,
     pub source_app: Option<String>,
     pub source_app_name: Option<String>,
+    pub allow_external_processing: bool,
 }

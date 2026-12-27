@@ -847,6 +847,69 @@ async fn test_card_menu(
     handle.update(cx, |s, _, _| s.writable = writable).unwrap();
 }
 
+async fn test_menu_and_copy_resilience(handle: WindowHandle<SheetWindow>, cx: &mut AsyncApp) {
+    handle
+        .update(cx, |s, window, cx| {
+            s.writable = true;
+            s.native = true;
+            if !s.shown {
+                s.show(Zone::Clipboard, window, cx);
+            }
+        })
+        .unwrap();
+    check(
+        wait_until(&handle, cx, |s| {
+            s.shown && !s.loading && s.items().len() >= 2
+        })
+        .await,
+        "resilience test loads cards",
+    );
+    let board = handle
+        .read_with(cx, |s, _| s.pasteboard.clone().unwrap())
+        .unwrap();
+
+    // Pure copy must not be discarded when another writer touches the pasteboard during export.
+    let second = handle
+        .read_with(cx, |s, _| s.items()[1].search_text.clone())
+        .unwrap();
+    handle
+        .update(cx, |s, window, cx| {
+            s.selection.select(1);
+            s.export_selection(None, false, false, window, cx);
+            publish(
+                &board,
+                &[&[("public.utf8-plain-text", b"interleaved copy")]],
+            );
+        })
+        .unwrap();
+    Timer::after(Duration::from_millis(500)).await;
+    check(
+        data(&board, 0, "public.utf8-plain-text").as_deref() == Some(second.as_bytes()),
+        "pure copy completes even when the clipboard changes during export",
+    );
+
+    let target_row = handle.read_with(cx, |s, _| s.items()[1].row_id).unwrap();
+    let copy_title = handle.read_with(cx, |s, _| s.t("Copy")).unwrap();
+    let measured = Platform::select_next_menu_item(copy_title, |_| {});
+    publish(
+        &board,
+        &[&[("public.utf8-plain-text", b"before menu copy")]],
+    );
+    handle
+        .update(cx, |s, window, cx| {
+            s.card_menu(target_row, point(px(40.), px(40.)), window, cx);
+            s.refresh(true, cx);
+        })
+        .unwrap();
+    let clicked = measured.recv().await.is_ok();
+    check(clicked, "menu copy driver clicked during tracking");
+    Timer::after(Duration::from_millis(600)).await;
+    check(
+        data(&board, 0, "public.utf8-plain-text").as_deref() == Some(second.as_bytes()),
+        "menu Copy still writes the clicked card after a background refresh",
+    );
+}
+
 async fn test_input(handle: WindowHandle<SheetWindow>, panel: &NSWindow, cx: &mut AsyncApp) {
     key(panel, "w", 13, false);
     key(panel, "a", 0, false);
@@ -1008,6 +1071,7 @@ fn run_checks(
                 handle.update(cx, |sheet, window, cx| sheet.show(Zone::Clipboard, window, cx)).unwrap();
                 check(wait_until(&handle, cx, |s| !s.loading && s.items().first().is_some_and(|item| item.title == "Review is Friday at 3 PM.")).await,
                     "transformed export preserves original card after reopening");
+                test_menu_and_copy_resilience(handle, cx).await;
             }
             test_clipboard(handle, &panel, &paths, failure_image, check_focus, cx).await;
             if check_focus {

@@ -73,6 +73,9 @@ pub(super) fn start(
         .read_with(cx, |sheet, _| sheet.database.clone())
         .expect("Sheet window is open during service startup");
     cx.set_global(Runtime(handle));
+    if writable && CAPABILITIES.clipboard.available() {
+        crate::lan::start(&database, cx);
+    }
     let mut installed =
         if CAPABILITIES.tray.available() || CAPABILITIES.global_shortcuts.available() {
             StatusItem::install(chinese, writable, move |action| {
@@ -428,6 +431,7 @@ async fn run_recorder(
         match command {
             Command::Save(copy) => {
                 let snapshot = copy.snapshot;
+                let allow_external_processing = snapshot.allow_external_processing;
                 if let Err(error) = queue.enqueue(PendingClipboardCapture {
                     capture_id: uuid::Uuid::new_v4(),
                     captured_at: copy.at,
@@ -435,6 +439,7 @@ async fn run_recorder(
                     file_paths: snapshot.file_paths,
                     source_app: snapshot.source_app,
                     source_app_name: snapshot.source_app_name,
+                    allow_external_processing,
                 }) {
                     eprintln!("Invalid Clipboard capture: {error}");
                     continue;

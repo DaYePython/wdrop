@@ -175,6 +175,40 @@ impl<'a> Batch<'a> {
             operation: None,
         }
     }
+
+    /// Network copies have no source path or bookmark on this computer.
+    /// Only locally generated names are used inside the managed blob store.
+    pub fn install_bytes(
+        &mut self,
+        name: &str,
+        data: &[u8],
+    ) -> Result<PreparedFile, PersistenceError> {
+        let blobs = self.root.join("blobs");
+        lifecycle::ensure_directory(&blobs)?;
+        let staging = blobs.join(".staging");
+        lifecycle::ensure_directory(&staging)?;
+        let lock = lifecycle::open_lock(&self.root.join(".staging.lock"))?;
+        lock.lock_shared()?;
+        let directory = tempfile::Builder::new()
+            .prefix(".wdrop-copy-")
+            .tempdir_in(staging)?;
+        let temporary = directory.path().join("content");
+        fs::write(&temporary, data)?;
+        let (hash, size) = hash_file(&temporary)?;
+        let file = PreparedFile {
+            name: name.to_owned(),
+            path: name.to_owned(),
+            kind: kind(&directory.path().join(name)),
+            size,
+            hash: Some(hash),
+            bookmark: None,
+            staging: Some(directory),
+            operation: None,
+            _stage_lock: Some(lock),
+        };
+        self.install(&file)?;
+        Ok(file)
+    }
     pub fn install(&mut self, file: &PreparedFile) -> Result<(), PersistenceError> {
         let (Some(hash), Some(stage)) = (&file.hash, &file.staging) else {
             return Ok(());

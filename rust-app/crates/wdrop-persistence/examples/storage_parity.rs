@@ -21,6 +21,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::copy(&files[0], folder.join("nested.txt"))?;
         #[cfg(unix)]
         std::os::unix::fs::symlink("nested.txt", folder.join("link"))?;
+        // Exercise Swift's schema comparison with an initialized LAN store.
+        fs::create_dir_all(path.parent().unwrap())?;
+        let _lan = wdrop_persistence::lan::Store::open(&path, [1; 32])?;
         let writer = DatabaseWriter::open(&path)?;
         let formats = [
             Representation {

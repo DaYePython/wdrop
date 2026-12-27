@@ -186,7 +186,7 @@ impl ManagementWindow {
             .gap(px(6.))
             .when_some(self.browser_source(item), |el, name| {
                 el.when(
-                    item.source_app.as_deref() == Some("com.apple.is-remote-clipboard"),
+                    item.source_app.as_deref() == Some(wdrop_domain::Item::OTHER_DEVICE_SOURCE),
                     |el| el.child(symbol("iphone", icon_color, 14.)),
                 )
                 .when_some(

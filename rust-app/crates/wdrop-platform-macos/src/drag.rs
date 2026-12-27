@@ -8,7 +8,7 @@ use objc2_app_kit::{
     NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSWindow,
 };
 use objc2_foundation::{
-    NSArray, NSMouseInRect, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, ns_string,
+    NSArray, NSMouseInRect, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
 };
 use wdrop_domain::Representation;
 pub use wdrop_platform_api::DragResult;
@@ -135,8 +135,13 @@ impl CardDrag {
             image.addRepresentation(&bitmap);
             image
         } else {
-            NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("doc"), None)
-                .ok_or(crate::ClipboardError::ItemCreation)?
+            crate::symbol_assets::tinted_image(
+                "doc",
+                32.,
+                wdrop_platform_api::SymbolWeight::Regular,
+                0x808080,
+            )
+            .ok_or(crate::ClipboardError::ItemCreation)?
         };
         let mut items = Vec::new();
         for writer in pasteboard_items(formats)? {

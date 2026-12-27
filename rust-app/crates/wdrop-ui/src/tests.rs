@@ -659,6 +659,7 @@ fn recovery_retries_from_disk_even_when_new_recording_is_disabled(cx: &mut TestA
             file_paths: Vec::new(),
             source_app: None,
             source_app_name: None,
+            allow_external_processing: true,
         })
         .unwrap();
     assert!(queue.flush(&policy, chrono::Utc::now()).is_err());

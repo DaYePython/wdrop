@@ -30,6 +30,7 @@ fn capture() -> PendingClipboardCapture {
         file_paths: Vec::new(),
         source_app: Some("com.example.restart-test".into()),
         source_app_name: Some("Restart test".into()),
+        allow_external_processing: true,
     }
 }
 

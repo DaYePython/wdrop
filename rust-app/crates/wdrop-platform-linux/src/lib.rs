@@ -57,6 +57,7 @@ impl ClipboardReader {
             file_paths: Vec::new(),
             source_app: None,
             source_app_name: None,
+            allow_external_processing: true,
         })
     }
 }

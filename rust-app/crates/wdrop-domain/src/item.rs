@@ -126,6 +126,8 @@ pub fn item_excerpt(search_text: &str, is_file: bool) -> Option<&str> {
 }
 
 impl Item {
+    pub const OTHER_DEVICE_SOURCE: &'static str = "com.apple.is-remote-clipboard";
+
     pub fn is_file(&self) -> bool {
         self.storage != StorageMode::Copy || self.blob_hash.is_some() || self.is_stack
     }

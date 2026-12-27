@@ -47,6 +47,7 @@ impl Form<'_, '_> {
                 ),
             ],
         ));
+        sections.push(self.lan());
         let retention = vec![
             self.picker(
                 "clock",

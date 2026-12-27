@@ -205,6 +205,7 @@ impl SwiftManifest {
             file_path_encoding: None,
             source_app: item.source_app,
             source_app_name: item.source_app_name,
+            allow_external_processing: true,
             formats: self
                 .formats
                 .into_iter()

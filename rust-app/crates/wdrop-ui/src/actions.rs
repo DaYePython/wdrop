@@ -54,29 +54,6 @@ impl SheetWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.export_cards(index, paste, plain, None, window, cx);
-    }
-
-    pub(super) fn paste_transformed(
-        &mut self,
-        transform: TextTransform,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.selection.ordered.len() == 1 {
-            self.export_cards(None, true, true, Some(transform), window, cx);
-        }
-    }
-
-    fn export_cards(
-        &mut self,
-        index: Option<usize>,
-        paste: bool,
-        plain: bool,
-        transform: Option<TextTransform>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
         if self.loading || !self.shown || self.browse.scope == Scope::RecentlyDeleted {
             return;
         }
@@ -88,12 +65,59 @@ impl SheetWindow {
             .iter()
             .filter_map(|&i| self.items().get(i).cloned())
             .collect();
+        self.export_items(items, paste, plain, None, window, cx);
+    }
+
+    pub(super) fn export_menu_items(
+        &mut self,
+        items: Vec<ItemSummary>,
+        plain: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() || self.browse.scope == Scope::RecentlyDeleted {
+            return;
+        }
+        self.export_items(items, false, plain, None, window, cx);
+    }
+
+    pub(super) fn paste_transformed(
+        &mut self,
+        transform: TextTransform,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selection.ordered.len() == 1 {
+            if self.loading || !self.shown || self.browse.scope == Scope::RecentlyDeleted {
+                return;
+            }
+            self.export_items(
+                self.selected_cards(),
+                true,
+                true,
+                Some(transform),
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn export_items(
+        &mut self,
+        items: Vec<ItemSummary>,
+        paste: bool,
+        plain: bool,
+        transform: Option<TextTransform>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if items.is_empty() {
             return;
         }
         let now = Utc::now();
         let path = self.database.clone();
         let outbox = self.outbox();
+        let share = !paste && self.writable && crate::lan::enabled(&path, cx);
         let pending = PasteRequest::prepare(self.pasteboard.clone());
         #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         let pending = pending.with_fixture(self.paste_fixture.clone());
@@ -113,10 +137,15 @@ impl SheetWindow {
                 };
                 format.data = output.into_bytes();
             }
-            Ok(Ok(export))
+            let copy = if share {
+                wdrop_lan::Command::from_export(&items, &export)
+            } else {
+                None
+            };
+            Ok(Ok((export, copy)))
         });
         self.export_task = Some(cx.spawn_in(window, async move |weak, cx| {
-            let ClipboardExport { formats, included } = match read.await {
+            let (ClipboardExport { formats, included }, copy) = match read.await {
                 Ok(Ok(export)) => export,
                 Ok(Err(message)) => {
                     let _ = weak.update(cx, |sheet, cx| sheet.show_notice(message, cx));
@@ -130,14 +159,24 @@ impl SheetWindow {
             };
             #[cfg(windows)]
             let written = cx
-                .background_spawn(async move { pending.write(&formats) })
+                .background_spawn(async move {
+                    if paste {
+                        pending.write(&formats)
+                    } else {
+                        pending.write_copy(&formats)
+                    }
+                })
                 .await;
             let _ = weak.update_in(cx, |sheet, window, cx| {
-                if !sheet.shown {
+                if paste && !sheet.shown {
                     return;
                 }
                 #[cfg(not(windows))]
-                let written = pending.write(&formats);
+                let written = if paste {
+                    pending.write(&formats)
+                } else {
+                    pending.write_copy(&formats)
+                };
                 let request = match written {
                     Ok(request) => request,
                     Err(error) => {
@@ -147,6 +186,7 @@ impl SheetWindow {
                     }
                 };
                 if sheet.writable {
+                    crate::lan::copied(&sheet.database, copy, cx);
                     let path = sheet.database.clone();
                     let moves =
                         paste && Platform::clipboard_preferences().clipboard_moves_pasted_to_front;

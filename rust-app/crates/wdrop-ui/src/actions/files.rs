@@ -19,7 +19,15 @@ impl SheetWindow {
         self.file_action(vec![item], Some(reveal), window, cx);
     }
     pub(crate) fn copy_paths(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.file_action(self.selected_cards(), None, window, cx);
+        self.copy_paths_for(self.selected_cards(), window, cx);
+    }
+    pub(crate) fn copy_paths_for(
+        &mut self,
+        items: Vec<ItemSummary>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_action(items, None, window, cx);
     }
     fn file_action(
         &mut self,
@@ -76,7 +84,7 @@ impl SheetWindow {
         self.export_task = Some(cx.spawn_in(window, async move |weak, cx| {
             let result = read.await;
             let _ = weak.update_in(cx, |s, w, cx| {
-                if !s.shown {
+                if reveal.is_some() && !s.shown {
                     return;
                 }
                 if let Ok(urls) = result
@@ -84,7 +92,7 @@ impl SheetWindow {
                 {
                     if let Some(request) = request {
                         if request
-                            .write(&[Representation::plain_text(&urls.join("\n"))])
+                            .write_copy(&[Representation::plain_text(&urls.join("\n"))])
                             .is_ok()
                         {
                             s.show_notice("Copied to the clipboard", cx);

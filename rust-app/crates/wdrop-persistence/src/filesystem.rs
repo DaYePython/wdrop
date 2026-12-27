@@ -10,6 +10,35 @@ pub(crate) use metadata::{
 pub(crate) use references::{bookmark, copy, kind, resolve_alias, resolve_bookmark, trash};
 use std::path::PathBuf;
 
+/// Clipboard URLs may also denote directories, links, pipes or devices.
+pub(crate) fn read_regular_file(path: &std::path::Path, limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !path.is_absolute() || !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > limit as u64 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 == meta.len()).then_some(bytes)
+}
+
 pub(crate) fn data_directory() -> Result<PathBuf, std::env::VarError> {
     #[cfg(target_os = "macos")]
     let base = std::env::var_os("HOME")

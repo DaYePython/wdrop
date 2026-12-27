@@ -60,6 +60,7 @@ fn build_image_canvas() {
         "../../../wdrop/Sheet/ZoomableImageView.swift",
         "../../../wdrop/Sheet/QuickLookGlassSurface.swift",
         "../../../wdrop/Shared/LegacyUI.swift",
+        "../../../wdrop/Shared/SharedSymbolImage.swift",
     ];
     for file in sources {
         println!("cargo:rerun-if-changed={file}");

@@ -1,0 +1,22 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSLocalNetworkUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discover nearby wdrop devices and sync clipboard text with devices you pair."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发现附近的 wdrop 设备，并与已配对的设备同步剪贴板文本。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.1"
+}

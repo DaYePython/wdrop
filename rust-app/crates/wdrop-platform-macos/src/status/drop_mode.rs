@@ -283,6 +283,7 @@ fn snapshot(board: &NSPasteboard, finder: bool, hover: &Hover) -> Option<Clipboa
         file_paths: paths,
         source_app,
         source_app_name,
+        allow_external_processing: true,
     })
 }
 

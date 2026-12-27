@@ -138,7 +138,8 @@ private struct ImagePreviewControls: View {
         HStack(spacing: 10) {
             HStack(spacing: 4) {
                 Button(action: onZoomOut) {
-                    Image(systemName: "minus.magnifyingglass")
+                    SharedSymbolImage(name: "minus.magnifyingglass")
+                        .padding(5)
                         .frame(width: 32, height: 32)
                         .contentShape(.capsule)
                 }
@@ -155,7 +156,8 @@ private struct ImagePreviewControls: View {
                 .accessibilityValue(
                     Text(Double(state.magnification), format: .percent.precision(.fractionLength(0))))
                 Button(action: onZoomIn) {
-                    Image(systemName: "plus.magnifyingglass")
+                    SharedSymbolImage(name: "plus.magnifyingglass")
+                        .padding(5)
                         .frame(width: 32, height: 32)
                         .contentShape(.capsule)
                 }
@@ -173,10 +175,11 @@ private struct ImagePreviewControls: View {
             Divider()
                 .frame(height: 18)
             Button(action: onToggleCheckerboard) {
-                Image(systemName: "checkerboard.rectangle")
+                SharedSymbolImage(name: "checkerboard.rectangle")
                     .foregroundStyle(
                         state.showsCheckerboard ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary)
                     )
+                    .padding(5)
                     .frame(width: 32, height: 32)
                     .contentShape(.capsule)
             }
@@ -185,10 +188,11 @@ private struct ImagePreviewControls: View {
             .accessibilityAddTraits(state.showsCheckerboard ? .isSelected : [])
             if state.hasSelectableText {
                 Button(action: onToggleTextSelection) {
-                    Image(systemName: "text.viewfinder")
+                    SharedSymbolImage(name: "text.viewfinder")
                         .foregroundStyle(
                             state.selectsText ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary)
                         )
+                        .padding(5)
                         .frame(width: 32, height: 32)
                         .contentShape(.capsule)
                 }

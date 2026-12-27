@@ -18,6 +18,7 @@ mod menu;
 mod paste;
 mod preferences;
 mod status;
+mod symbol_assets;
 pub use integration::{PromptFocus, confirm_cut, copy_item, large_file_choice};
 
 pub use agent::{MacAgentAuthorizer, agent_authorizer};
