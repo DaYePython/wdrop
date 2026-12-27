@@ -1,7 +1,6 @@
 use gpui::{App, Global};
 use std::path::{Path, PathBuf};
 use wdrop_lan::{Command, Event, Problem, Service, Status};
-use wdrop_persistence::Representation;
 
 pub(crate) struct Lan {
     database: PathBuf,
@@ -43,9 +42,8 @@ pub(super) fn start(database: &Path, cx: &mut App) {
                         // The native writer marks the write as ours. Only a local
                         // Copy command calls copied(), never the capture monitor.
                         if lan.status.enabled
-                            && let Some(text) = copy.text()
-                            && wdrop_platform::write_clipboard(&[Representation::plain_text(text)])
-                                .is_err()
+                            && let Some(formats) = copy.formats()
+                            && wdrop_platform::write_clipboard(formats).is_err()
                         {
                             lan.status.problem = Some(Problem::Clipboard);
                         }

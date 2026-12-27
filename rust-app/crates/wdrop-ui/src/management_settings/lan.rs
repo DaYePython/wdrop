@@ -14,7 +14,7 @@ impl Form<'_, '_> {
             move |_, _, cx| Lan::send(cx, Command::Enable(!enabled)),
         );
         let detail = self.t(
-            "Share new non-sensitive text with paired devices. Copying a shared item in wdrop also updates their clipboard while online.",
+            "Share new non-sensitive text, images and files with paired devices. Copying a shared item in wdrop also updates their clipboard while online.",
         );
         let mut rows = vec![row(
             &self.t("Sync on local network"),
@@ -32,7 +32,7 @@ impl Form<'_, '_> {
                         "Pairing did not complete. Check the other device and try again."
                     }
                     Problem::Storage => "Couldn’t read or save device sync information.",
-                    Problem::Clipboard => "Couldn’t write the shared text to this clipboard.",
+                    Problem::Clipboard => "Couldn’t write the shared content to this clipboard.",
                 };
                 rows.push(error_text(self.t(message)));
             }

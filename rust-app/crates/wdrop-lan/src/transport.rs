@@ -1,5 +1,6 @@
 //! Versioned, length-bounded messages over an authenticated Noise stream.
 use crate::DeviceId;
+use crate::connection::Packet;
 use serde::{Serialize, de::DeserializeOwned};
 use snow::{Builder, TransportState};
 use std::{
@@ -10,6 +11,7 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
+use wdrop_persistence::lan::{MAX_MEDIA_BYTES, MAX_SELECTION};
 
 const PROTOCOL: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
 const CHUNK: usize = 60_000;
@@ -147,6 +149,17 @@ impl Channel {
         if payload.len() > MAX_MESSAGE {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        self.send_bytes(&payload)
+    }
+
+    fn send_bytes(&mut self, payload: &[u8]) -> io::Result<()> {
+        if payload.is_empty() {
+            let mut encrypted = [0; 17];
+            self.noise
+                .write_message(&[0], &mut encrypted)
+                .map_err(io::Error::other)?;
+            return write_frame(&mut self.stream, &encrypted);
+        }
         let mut chunks = payload.chunks(CHUNK).peekable();
         while let Some(bytes) = chunks.next() {
             let mut plain = Vec::with_capacity(bytes.len() + 1);
@@ -163,6 +176,10 @@ impl Channel {
     }
 
     pub fn receive<T: DeserializeOwned>(&mut self, limit: usize) -> io::Result<T> {
+        Ok(serde_json::from_slice(&self.receive_bytes(limit)?)?)
+    }
+
+    fn receive_bytes(&mut self, limit: usize) -> io::Result<Vec<u8>> {
         let mut message = Vec::new();
         loop {
             let ciphertext = read_frame(&mut self.stream, CHUNK.min(limit) + 17)?;
@@ -171,12 +188,12 @@ impl Channel {
                 .noise
                 .read_message(&ciphertext, &mut buf)
                 .map_err(io::Error::other)?;
-            if count < 2 || message.len() + count - 1 > limit || buf[0] > 1 {
+            if count == 0 || message.len() + count - 1 > limit || buf[0] > 1 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             message.extend_from_slice(&buf[1..count]);
             if buf[0] == 0 {
-                return Ok(serde_json::from_slice(&message)?);
+                return Ok(message);
             }
             if count != CHUNK + 1 {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -184,7 +201,26 @@ impl Channel {
         }
     }
 
-    pub fn packet<T: DeserializeOwned>(&mut self) -> io::Result<T> {
-        self.receive(MAX_MESSAGE)
+    // Preserve the v1 JSON limit. Each negotiated attachment follows its
+    // metadata on the same authenticated stream before the next receipt.
+    pub fn send_packet(&mut self, packet: &mut Packet) -> io::Result<()> {
+        self.send(packet)?;
+        for part in packet.parts_mut() {
+            self.send_bytes(&std::mem::take(&mut part.data))?;
+        }
+        Ok(())
+    }
+
+    pub fn packet(&mut self, media: bool) -> io::Result<Packet> {
+        let mut packet: Packet = self.receive(MAX_MESSAGE)?;
+        let mut remaining = MAX_MEDIA_BYTES;
+        for (index, part) in packet.parts_mut().enumerate() {
+            if !media || index >= MAX_SELECTION {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            part.data = self.receive_bytes(remaining)?;
+            remaining -= part.data.len();
+        }
+        Ok(packet)
     }
 }

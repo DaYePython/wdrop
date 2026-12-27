@@ -215,7 +215,7 @@ impl DatabaseWriter {
             Some(id) => capture.update_duplicate(&db, id, entry.sensitive)?,
             None => entry.insert(&db, Zone::Clipboard, capture)?,
         };
-        crate::lan::captured(&db, id, capture.at, capture.allow_external_processing)?;
+        crate::lan::captured(&db, id, capture, None)?;
         set_external_processing_policy(&db, id, capture.allow_external_processing)?;
         db.commit()?;
         Ok(Some(id))

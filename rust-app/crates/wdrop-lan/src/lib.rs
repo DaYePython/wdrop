@@ -20,7 +20,10 @@ use std::{
 };
 use uuid::Uuid;
 pub use wdrop_persistence::lan::DeviceId;
-use wdrop_persistence::{ClipboardExport, ItemSummary, lan::Store};
+use wdrop_persistence::{
+    ClipboardExport, ItemSummary, Representation,
+    lan::{Body, Store},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -67,22 +70,51 @@ pub enum Command {
     Decide(Uuid, bool),
     Unpair(DeviceId),
     Copy(Vec<Uuid>),
-    CopyText { id: Uuid, text: String },
-    CopySelection { ids: Vec<Uuid>, text: String },
+    CopyText {
+        id: Uuid,
+        text: String,
+    },
+    CopySelection {
+        ids: Vec<Uuid>,
+        text: String,
+    },
+    CopyMedia {
+        ids: Vec<Uuid>,
+        fingerprint: [u8; 32],
+    },
 }
 
 impl Command {
-    /// Bind the complete selection to the text exported before the local write.
+    /// Bind the complete selection to the export before the local write.
     pub fn from_export(items: &[ItemSummary], export: &ClipboardExport) -> Option<Self> {
         // A local text export can silently skip images or files.
         if items.is_empty()
-            || items.iter().any(|item| item.is_sensitive || item.is_file)
+            || items
+                .iter()
+                .any(|item| item.is_sensitive || item.is_preview_only)
             || items
                 .iter()
                 .map(|item| item.id)
                 .ne(export.included.iter().copied().map(Some))
         {
             return None;
+        }
+        if items
+            .iter()
+            .any(|item| item.is_file || item.kind == "image")
+        {
+            let files = items.iter().all(|item| item.is_file);
+            if !files
+                && !items
+                    .iter()
+                    .all(|item| !item.is_file && item.kind == "image")
+            {
+                return None;
+            }
+            return Some(Self::CopyMedia {
+                ids: export.included.clone(),
+                fingerprint: Body::export_fingerprint(&export.formats, files)?,
+            });
         }
         let text = if let [item] = items
             && item.kind == "color"
@@ -108,14 +140,25 @@ impl Command {
 
 #[derive(Clone)]
 pub struct RemoteCopy {
-    text: String,
+    formats: Arc<[Representation]>,
     live: Arc<AtomicBool>,
     expires: Instant,
 }
 
 impl RemoteCopy {
+    pub fn formats(&self) -> Option<&[Representation]> {
+        (self.live.load(Ordering::Acquire) && Instant::now() < self.expires)
+            .then_some(&self.formats)
+    }
+
     pub fn text(&self) -> Option<&str> {
-        (self.live.load(Ordering::Acquire) && Instant::now() < self.expires).then_some(&self.text)
+        let [format] = self.formats()? else {
+            return None;
+        };
+        if format.type_id != "public.utf8-plain-text" {
+            return None;
+        }
+        std::str::from_utf8(&format.data).ok()
     }
 }
 

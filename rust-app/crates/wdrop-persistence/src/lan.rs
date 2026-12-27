@@ -1,21 +1,26 @@
 //! Pair-scoped change tracking for the writable Clipboard store.
 use crate::{
-    DatabaseWriter, PersistenceError, Representation, representations::Entry, writer::Capture,
+    DatabaseWriter, PersistenceError, Representation, content, representations::Entry,
+    writer::Capture,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use uuid::Uuid;
 use wdrop_domain::{Item, Zone, contains_sensitive_content};
+
+mod media;
+pub(crate) use media::snapshot_files;
+pub use media::{Body, MAX_MEDIA_BYTES, Part};
 
 #[cfg(test)]
 mod tests;
 
 const FILE: &str = "lan.sqlite";
 const MAX_BYTES: usize = 400_000;
-const MAX_SELECTION: usize = 64;
+pub const MAX_SELECTION: usize = 64;
 type Result<T> = std::result::Result<T, PersistenceError>;
 pub type DeviceId = [u8; 32];
 
@@ -30,14 +35,77 @@ pub struct Pair {
 pub struct Change {
     pub key: Uuid,
     pub revision: i64,
-    pub value: Option<Text>,
+    pub value: Option<Value>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Text {
-    pub text: String,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Value {
+    pub body: Body,
     pub title: Option<String>,
     pub captured_ms: i64,
+}
+
+// Keep text peers on the original v1 wire shape. Media adds a discriminator
+// and binary attachments after both peers advertise media support.
+impl Serialize for Value {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            text: Option<&'a str>,
+            title: &'a Option<String>,
+            captured_ms: i64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            media: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            parts: Option<&'a [Part]>,
+        }
+        let (text, media, parts) = match &self.body {
+            Body::Text(text) => (Some(text.as_str()), None, None),
+            Body::Images(parts) => (None, Some("images"), Some(parts.as_slice())),
+            Body::Files(parts) => (None, Some("files"), Some(parts.as_slice())),
+        };
+        Wire {
+            text,
+            title: &self.title,
+            captured_ms: self.captured_ms,
+            media,
+            parts,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Value {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            #[serde(default)]
+            text: Option<String>,
+            #[serde(default)]
+            title: Option<String>,
+            captured_ms: i64,
+            #[serde(default)]
+            media: Option<String>,
+            #[serde(default)]
+            parts: Vec<Part>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let body = match wire.media.as_deref() {
+            Some("images") if wire.text.is_none() => Body::Images(wire.parts),
+            Some("files") if wire.text.is_none() => Body::Files(wire.parts),
+            None => Body::Text(
+                wire.text
+                    .ok_or_else(|| serde::de::Error::custom("missing text"))?,
+            ),
+            _ => return Err(serde::de::Error::custom("invalid LAN value")),
+        };
+        Ok(Self {
+            body,
+            title: wire.title,
+            captured_ms: wire.captured_ms,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -55,13 +123,9 @@ fn eligible(value: &str) -> bool {
         && !contains_sensitive_content(value)
 }
 
-impl Text {
-    fn fingerprint(&self) -> [u8; 32] {
-        Sha256::digest(self.text.as_bytes()).into()
-    }
-
+impl Value {
     fn valid(&self) -> bool {
-        eligible(&self.text)
+        self.body.valid()
             && self
                 .title
                 .as_deref()
@@ -110,6 +174,7 @@ fn attach(db: &Connection, path: &Path) -> Result<()> {
     tx.prepare("SELECT peer,shared,revision,localID,pending,removed,localAuthor,detached FROM lan.lan_entry")?;
     tx.prepare("SELECT peer,session,pairedAt FROM lan.lan_peer")?;
     tx.prepare("SELECT enabled FROM lan.lan_config")?;
+    tx.execute_batch(include_str!("lan/files.sql"))?;
     let version: i64 = tx.query_row("PRAGMA lan.user_version", [], |row| row.get(0))?;
     if version < 1 {
         tx.execute(
@@ -163,13 +228,13 @@ pub(crate) fn trimming(db: &Connection, active: bool) -> Result<()> {
 pub(crate) fn captured(
     db: &Connection,
     row: i64,
-    at: DateTime<Utc>,
-    allow_external_processing: bool,
+    capture: Capture<'_>,
+    files: Option<&[Part]>,
 ) -> Result<()> {
     if !observed(db)? {
         return Ok(());
     }
-    if !allow_external_processing {
+    if !capture.allow_external_processing {
         db.execute(
             "UPDATE lan_entry SET detached=1, pending=0
              WHERE localID=(SELECT id FROM item WHERE rowID=?) AND NOT detached
@@ -178,13 +243,16 @@ pub(crate) fn captured(
         )?;
         return Ok(());
     }
+    if files.is_some_and(<[Part]>::is_empty) {
+        return Ok(());
+    }
     let pairs = db
         .prepare_cached(
             "SELECT peer, session FROM lan_peer
          WHERE CASE WHEN pairedAt < 100000000000000 THEN pairedAt * 1000 ELSE pairedAt END <= ?
            AND (SELECT enabled FROM lan_config)",
         )?
-        .query_map([at.timestamp_micros()], |r| {
+        .query_map([capture.at.timestamp_micros()], |r| {
             Ok((r.get::<_, DeviceId>(0)?, r.get::<_, [u8; 16]>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -192,8 +260,18 @@ pub(crate) fn captured(
         return Ok(());
     }
     let id: [u8; 16] = db.query_row("SELECT id FROM item WHERE rowID=?", [row], |r| r.get(0))?;
-    let Some(value) = read_text(db, &id)? else {
+    if let Some(files) = files {
+        media::save_snapshot(db, &id, files)?;
+    }
+    let Some(value) = read_value(db, &id)? else {
+        if files.is_some() {
+            db.execute("DELETE FROM lan_file WHERE localID=?", [id])?;
+        }
         return Ok(());
+    };
+    let identity = match &value.body {
+        Body::Text(text) => text.as_bytes().to_vec(),
+        _ => value.body.fingerprint().to_vec(),
     };
     for (peer, session) in pairs {
         if db.execute(
@@ -208,7 +286,7 @@ pub(crate) fn captured(
         // one key, even if the native clipboard representations differ.
         let digest = Sha256::new()
             .chain_update(session)
-            .chain_update(value.text.as_bytes())
+            .chain_update(&identity)
             .finalize();
         let mut key = [0; 16];
         key.copy_from_slice(&digest[..16]);
@@ -239,28 +317,39 @@ pub(crate) fn captured(
     Ok(())
 }
 
-fn read_text(db: &Connection, id: &[u8; 16]) -> Result<Option<Text>> {
+fn read_value(db: &Connection, id: &[u8; 16]) -> Result<Option<Value>> {
     let row = db.query_row(
-        "SELECT CASE WHEN kind='color' THEN CAST(searchText AS BLOB) ELSE
-            (SELECT CASE WHEN length(data)<=?2 THEN data END FROM representation
-             WHERE itemRowID=i.rowID AND type='public.utf8-plain-text' ORDER BY itemIndex,position LIMIT 1) END,
+        "SELECT rowID, storage='reference' OR blobHash IS NOT NULL OR isStack, kind,
             CASE WHEN isRenamed THEN title END, CAST(round(unixepoch(createdAt,'subsec')*1000) AS INTEGER)
          FROM item i WHERE id=?1 AND zone='clipboard' AND deletedAt IS NULL AND NOT isSensitive
-          AND storage='copy' AND kind IN ('text','link','color','richText') AND NOT isPreviewOnly
-          AND parentRowID IS NULL AND NOT isStack AND blobHash IS NULL AND originalPath IS NULL
+          AND storage IN ('copy','reference') AND NOT isPreviewOnly
+          AND parentRowID IS NULL AND originalPath IS NULL
           AND NOT EXISTS (SELECT 1 FROM representation WHERE itemRowID=i.rowID AND type='public.file-url')",
-        params![id, MAX_BYTES as i64], |r| {
-            Ok((r.get::<_, Option<Vec<u8>>>(0)?,r.get(1)?,r.get::<_,Option<i64>>(2)?))
+        [id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?, r.get::<_, String>(2)?,r.get(3)?,r.get::<_,Option<i64>>(4)?))
         }
     ).optional()?;
-    let Some((Some(bytes), title, Some(captured_ms))) = row else {
+    let Some((row, is_file, kind, title, Some(captured_ms))) = row else {
         return Ok(None);
     };
-    let Ok(text) = String::from_utf8(bytes) else {
-        return Ok(None);
+    let body = match kind.as_str() {
+        _ if is_file => Body::Files(media::read_files(db, row, id)?),
+        "image" => Body::Images(media::read_images(db, row)?),
+        "text" | "link" | "color" | "richText" => {
+            let bytes: Option<Vec<u8>> = db.query_row(
+                "SELECT CASE WHEN kind='color' THEN CAST(searchText AS BLOB) ELSE
+                   (SELECT CASE WHEN length(data)<=?2 THEN data END FROM representation
+                    WHERE itemRowID=?1 AND type='public.utf8-plain-text' ORDER BY itemIndex,position LIMIT 1) END
+                 FROM item WHERE rowID=?1", params![row, MAX_BYTES as i64], |r| r.get(0))?;
+            let Some(text) = bytes.and_then(|b| String::from_utf8(b).ok()) else {
+                return Ok(None);
+            };
+            Body::Text(text)
+        }
+        _ => return Ok(None),
     };
-    let value = Text {
-        text,
+    let value = Value {
+        body,
         title,
         captured_ms,
     };
@@ -287,7 +376,7 @@ fn current_change(
     let Some((id, removed)) = entry else {
         return Ok(None);
     };
-    let value = if removed { None } else { read_text(db, &id)? };
+    let value = if removed { None } else { read_value(db, &id)? };
     Ok(Some(Change {
         key,
         revision,
@@ -382,21 +471,34 @@ impl Store {
     }
 
     pub fn pending(&self, peer: DeviceId) -> Result<Vec<Change>> {
+        self.pending_for(peer, true)
+    }
+
+    pub fn pending_for(&self, peer: DeviceId, media: bool) -> Result<Vec<Change>> {
         let tx = self.writer.connection.unchecked_transaction()?;
         let mut pending = Vec::new();
         let mut size = 0;
         let rows = tx
             .prepare_cached(
                 "SELECT shared,revision FROM lan_entry
-                 WHERE peer=? AND pending=1 AND NOT detached ORDER BY rowid LIMIT 32",
+                 WHERE peer=? AND pending=1 AND NOT detached
+                   AND (? OR removed OR EXISTS (SELECT 1 FROM item WHERE id=localID AND storage='copy'
+                       AND blobHash IS NULL AND NOT isStack AND kind IN ('text','color','richText','link')))
+                 ORDER BY rowid LIMIT 32",
             )?
-            .query_map([peer], |r| Ok((Uuid::from_bytes(r.get(0)?), r.get(1)?)))?
+            .query_map(params![peer, media], |r| Ok((Uuid::from_bytes(r.get(0)?), r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (key, revision) in rows {
             let Some(change) = current_change(&tx, peer, key, revision)? else {
                 continue;
             };
-            size += change.value.as_ref().map_or(0, |item| item.text.len());
+            if let Some(value) = &change.value {
+                match &value.body {
+                    Body::Text(text) => size += text.len(),
+                    // Limit each turn to one media payload, even with many small files.
+                    _ => size = MAX_BYTES,
+                }
+            }
             pending.push(change);
             if size >= MAX_BYTES {
                 break;
@@ -442,6 +544,12 @@ impl Store {
     }
 
     pub fn receive(&self, pair: &Pair, changes: &[Change]) -> Result<()> {
+        let has_files = changes
+            .iter()
+            .any(|change| matches!(change.value.as_ref().map(|v| &v.body), Some(Body::Files(_))));
+        let _guard = has_files
+            .then(|| self.writer.file_operation_guard())
+            .transpose()?;
         // A packet with no history changes can still carry an active copy.
         let tx = if changes.is_empty() {
             self.writer.connection.unchecked_transaction()?
@@ -452,14 +560,23 @@ impl Store {
         if changes.len() > 32 {
             return Err(PersistenceError::ItemUnavailable);
         }
+        let mut batch = content::Batch::new(self.writer.root());
         for change in changes {
-            self.merge(&tx, pair.peer, &pair.name, change)?;
+            self.merge(&tx, pair.peer, &pair.name, change, &mut batch)?;
         }
         tx.commit()?;
+        batch.finish();
         Ok(())
     }
 
-    fn merge(&self, db: &Connection, peer: DeviceId, name: &str, change: &Change) -> Result<()> {
+    fn merge(
+        &self,
+        db: &Connection,
+        peer: DeviceId,
+        name: &str,
+        change: &Change,
+        batch: &mut content::Batch<'_>,
+    ) -> Result<()> {
         if !(1..=i64::MAX / 2).contains(&change.revision)
             || change.value.as_ref().is_some_and(|value| !value.valid())
         {
@@ -484,11 +601,15 @@ impl Store {
             // A wire key is never used as a local database ID.
             Uuid::new_v4().into_bytes()
         };
-        let mut existing=db.query_row(
-            "SELECT rowID,zone='clipboard' AND NOT isSensitive AND parentRowID IS NULL
-            AND storage='copy' AND kind IN ('text','link','color','richText') AND NOT isStack AND blobHash IS NULL
-            FROM item WHERE id=?", [local_id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?)),
-        ).optional()?;
+        let mut existing = db
+            .query_row(
+                "SELECT rowID,zone='clipboard' AND NOT isSensitive AND parentRowID IS NULL
+            AND storage IN ('copy','reference') AND originalPath IS NULL
+            FROM item WHERE id=?",
+                [local_id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?;
         if matches!(existing, Some((_, false))) {
             return Ok(());
         }
@@ -511,7 +632,7 @@ impl Store {
                 existing = None;
                 preserve_other_peer_pending = true;
             }
-            write_text(db, local_id, existing.map(|v| v.0), value)?;
+            write_value(db, local_id, existing.map(|v| v.0), value, name, batch)?;
             db.execute(
                 "UPDATE item SET sourceApp=?,sourceAppName=? WHERE id=?",
                 params![Item::OTHER_DEVICE_SOURCE, name, local_id],
@@ -572,48 +693,89 @@ impl Store {
             refs.push(CopyRef {
                 key,
                 revision,
-                fingerprint: value.fingerprint(),
+                fingerprint: value.body.fingerprint(),
             });
         }
         Ok(Some(refs))
     }
 
     pub fn copy_text(&self, peer: DeviceId, refs: &[CopyRef]) -> Result<Option<String>> {
+        Ok(match self.copy_body(peer, refs)? {
+            Some(Body::Text(text)) => Some(text),
+            _ => None,
+        })
+    }
+
+    pub fn copy_body(&self, peer: DeviceId, refs: &[CopyRef]) -> Result<Option<Body>> {
         if refs.is_empty() || refs.len() > MAX_SELECTION {
             return Ok(None);
         }
         let tx = self.writer.connection.unchecked_transaction()?;
-        let mut parts = Vec::new();
+        let mut body: Option<Body> = None;
         for item in refs {
             let change = current_change(&tx, peer, item.key, item.revision)?;
             let Some(value) = change.and_then(|c| c.value) else {
                 return Ok(None);
             };
-            if value.fingerprint() != item.fingerprint {
+            if value.body.fingerprint() != item.fingerprint {
                 return Ok(None);
             }
-            parts.push(value.text);
+            if let Some(joined) = &mut body {
+                if !joined.append(value.body) {
+                    return Ok(None);
+                }
+            } else {
+                body = Some(value.body);
+            }
         }
-        Ok(Some(parts.join("\n")))
+        Ok(body)
     }
 }
 
-fn write_text(db: &Connection, id: [u8; 16], row: Option<i64>, value: &Text) -> Result<()> {
+fn write_value(
+    db: &Connection,
+    id: [u8; 16],
+    row: Option<i64>,
+    value: &Value,
+    name: &str,
+    batch: &mut content::Batch<'_>,
+) -> Result<()> {
     let at = DateTime::from_timestamp_millis(value.captured_ms)
         .ok_or(PersistenceError::ItemUnavailable)?;
-    let formats = [Representation::plain_text(&value.text)];
+    let capture = Capture {
+        id: Uuid::from_bytes(id),
+        at,
+        source_app: Some(Item::OTHER_DEVICE_SOURCE),
+        source_app_name: Some(name),
+        pending: false,
+        allow_external_processing: true,
+    };
+    if let Some(row) = row {
+        let (file, image): (bool, bool) = db.query_row(
+            "SELECT storage='reference' OR blobHash IS NOT NULL OR isStack, kind='image' FROM item WHERE rowID=?",
+            [row], |r| Ok((r.get(0)?,r.get(1)?)))?;
+        if file != matches!(value.body, Body::Files(_))
+            || (!file && image != matches!(value.body, Body::Images(_)))
+        {
+            return Err(PersistenceError::ItemUnavailable);
+        }
+    }
+    let Body::Text(text) = &value.body else {
+        return media::write(db, capture, row, value, batch);
+    };
+    let formats = [Representation::plain_text(text)];
     let entry = Entry::new(&formats).ok_or(PersistenceError::ItemUnavailable)?;
     let row = if let Some(row) = row {
         // Preserve rich formats on a rename, recapture or unchanged conflict winner.
         let same: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM representation WHERE itemRowID=? AND type='public.utf8-plain-text' AND data=?)",
-            params![row,value.text.as_bytes()],|r|r.get(0),
+            params![row,text.as_bytes()],|r|r.get(0),
         )?;
         if !same {
             db.execute("DELETE FROM representation WHERE itemRowID=?", [row])?;
             db.execute(
                 "INSERT INTO representation(itemRowID,itemIndex,position,type,data) VALUES (?,0,0,'public.utf8-plain-text',?)",
-                params![row,value.text.as_bytes()],
+                params![row,text.as_bytes()],
             )?;
             db.execute(
                 "UPDATE item SET kind=?,searchText=?,contentHash=?,linkFetchedAt=NULL WHERE rowID=?",
@@ -622,18 +784,7 @@ fn write_text(db: &Connection, id: [u8; 16], row: Option<i64>, value: &Text) -> 
         }
         row
     } else {
-        entry.insert(
-            db,
-            Zone::Clipboard,
-            Capture {
-                id: Uuid::from_bytes(id),
-                at,
-                source_app: Some(Item::OTHER_DEVICE_SOURCE),
-                source_app_name: None,
-                pending: false,
-                allow_external_processing: true,
-            },
-        )?
+        entry.insert(db, Zone::Clipboard, capture)?
     };
     db.execute(
         "UPDATE item SET title=?,isRenamed=?,createdAt=?,deletedAt=NULL WHERE rowID=?",

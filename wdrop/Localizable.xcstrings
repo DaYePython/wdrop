@@ -33,18 +33,18 @@
         }
       }
     },
-    "Share new non-sensitive text with paired devices. Copying a shared item in wdrop also updates their clipboard while online.": {
+    "Share new non-sensitive text, images and files with paired devices. Copying a shared item in wdrop also updates their clipboard while online.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share new non-sensitive text with paired devices. Copying a shared item in wdrop also updates their clipboard while online."
+            "value": "Share new non-sensitive text, images and files with paired devices. Copying a shared item in wdrop also updates their clipboard while online."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "向配对设备同步新增的非敏感文本。在 wdrop 中复制共享条目时，也会更新在线配对设备的剪贴板。"
+            "value": "向配对设备同步新增的非敏感文本、图片和文件。在 wdrop 中复制共享条目时，也会更新在线配对设备的剪贴板。"
           }
         }
       }
@@ -97,18 +97,18 @@
         }
       }
     },
-    "Couldn’t write the shared text to this clipboard.": {
+    "Couldn’t write the shared content to this clipboard.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t write the shared text to this clipboard."
+            "value": "Couldn’t write the shared content to this clipboard."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法将共享文本写入本机剪贴板。"
+            "value": "无法将共享内容写入本机剪贴板。"
           }
         }
       }

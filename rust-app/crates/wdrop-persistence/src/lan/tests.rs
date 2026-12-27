@@ -65,6 +65,124 @@ impl Node {
 }
 
 #[test]
+fn paired_image_history_round_trips_pixels_without_private_formats() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(2, 3)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let image = Representation {
+        item_index: 0,
+        type_id: "public.png".into(),
+        data: png.into_inner(),
+    };
+    let metadata = Representation {
+        item_index: 0,
+        type_id: "com.example.private".into(),
+        data: b"local".to_vec(),
+    };
+    let row =
+        a.db.save_clipboard(&[metadata, image.clone()], None, None)
+            .unwrap()
+            .unwrap();
+    assert!(a.store.pending_for(a.pair.peer, false).unwrap().is_empty());
+    a.send(&b);
+    assert_eq!(b.items().len(), 1);
+    let item = &b.items()[0];
+    assert_eq!(item.kind, "image");
+    assert!(!item.is_file);
+    assert_eq!(item.source_app.as_deref(), Some(Item::OTHER_DEVICE_SOURCE));
+    assert_eq!(item.source_app_name.as_deref(), Some("test"));
+    let reader = DatabaseReader::open(&b.db.database_path()).unwrap();
+    assert_eq!(reader.representations(item.row_id).unwrap(), [image]);
+    assert!(b.store.pending(b.pair.peer).unwrap().is_empty());
+    a.db.mark_deleted(&[row]).unwrap();
+    a.send(&b);
+    assert!(b.items().is_empty());
+    a.db.restore(&[row]).unwrap();
+    a.send(&b);
+    assert_eq!(b.items().len(), 1);
+}
+
+#[test]
+fn paired_files_survive_restart_and_export_locally_in_order() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [dir.path().join("文 档.bin"), dir.path().join("zero.txt")];
+    std::fs::write(&paths[0], [0, 255, 1]).unwrap();
+    std::fs::write(&paths[1], []).unwrap();
+    let row = a.db.save_clipboard_files(&paths, None, None).unwrap();
+    std::fs::write(&paths[0], "later edit").unwrap();
+    std::fs::remove_file(&paths[1]).unwrap();
+    let a = a.restart(1);
+    let changes = a.store.pending(a.pair.peer).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert!(
+        !serde_json::to_string(&changes)
+            .unwrap()
+            .contains(dir.path().to_str().unwrap())
+    );
+    b.store.receive(&b.pair, &changes).unwrap();
+    a.send(&b);
+    let b = b.restart(2);
+    assert_eq!(b.items().len(), 1);
+    let item = &b.items()[0];
+    assert!(item.is_file && item.is_stack);
+    let reader = DatabaseReader::open(&b.db.database_path()).unwrap();
+    let files = reader.file_paths(item.row_id).unwrap();
+    assert_eq!(files.len(), 2);
+    for (local, original) in files.iter().zip(&paths) {
+        assert!(
+            local
+                .canonicalize()
+                .unwrap()
+                .starts_with(b._dir.path().join("outbox").canonicalize().unwrap())
+        );
+        assert_eq!(local.file_name(), original.file_name());
+    }
+    assert_eq!(std::fs::read(&files[0]).unwrap(), [0, 255, 1]);
+    assert_eq!(std::fs::read(&files[1]).unwrap(), b"");
+    a.db.mark_deleted(&[row]).unwrap();
+    a.send(&b);
+    assert!(b.items().is_empty());
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), b"later edit");
+    a.db.restore(&[row]).unwrap();
+    a.send(&b);
+    let restored = b.items();
+    assert_eq!(restored.len(), 1);
+    let paths = DatabaseReader::open(&b.db.database_path())
+        .unwrap()
+        .file_paths(restored[0].row_id)
+        .unwrap();
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), [0, 255, 1]);
+    assert_eq!(std::fs::read(&paths[1]).unwrap(), b"");
+}
+
+#[test]
+fn oversized_files_stay_local_without_revoking_older_shared_content() {
+    let a = Node::new(1, 2);
+    let b = Node::new(2, 1);
+    let shared = a.capture("existing shared text");
+    a.send(&b);
+
+    let source = a._dir.path().join("too-large.bin");
+    std::fs::write(&source, vec![7; MAX_MEDIA_BYTES + 1]).unwrap();
+    let file =
+        a.db.save_clipboard_files(&[source.clone()], None, None)
+            .unwrap();
+    assert_ne!(file, shared);
+    assert!(a.store.pending(a.pair.peer).unwrap().is_empty());
+    assert_eq!(a.items().len(), 2);
+    assert_eq!(b.items().len(), 1);
+    assert_eq!(
+        std::fs::metadata(source).unwrap().len(),
+        (MAX_MEDIA_BYTES + 1) as u64
+    );
+}
+
+#[test]
 fn existing_writer_tracks_captures_after_lan_storage_is_created() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wdrop.sqlite");
@@ -551,12 +669,12 @@ fn concurrent_recapture_after_pinning_converges_without_changing_detached_record
     assert_eq!(a_changes[0].revision, b_changes[0].revision);
     assert_eq!(a_changes[0].key, b_changes[0].key);
     assert_eq!(
-        a_changes[0].value.as_ref().unwrap().text,
-        "same text after pinning"
+        a_changes[0].value.as_ref().unwrap().body,
+        Body::Text("same text after pinning".into())
     );
     assert_eq!(
-        b_changes[0].value.as_ref().unwrap().text,
-        "same text after pinning"
+        b_changes[0].value.as_ref().unwrap().body,
+        Body::Text("same text after pinning".into())
     );
 
     b.store.receive(&b.pair, &a_changes).unwrap();
@@ -669,8 +787,8 @@ fn remote_tombstone_preserves_a_local_item_shared_with_another_peer() {
             .value
             .as_ref()
             .unwrap()
-            .text,
-        "middle device revision"
+            .body,
+        Body::Text("middle device revision".into())
     );
 
     a.db.mark_deleted(&[a_row]).unwrap();
@@ -683,8 +801,8 @@ fn remote_tombstone_preserves_a_local_item_shared_with_another_peer() {
             .value
             .as_ref()
             .unwrap()
-            .text,
-        "middle device revision"
+            .body,
+        Body::Text("middle device revision".into())
     );
     assert!(
         b.store
@@ -1193,7 +1311,7 @@ fn revoked_receipt_cannot_clear_a_reused_key_and_revision_after_repair() {
 
     // Shared keys are peer supplied. The new grant can reuse an old key.
     let mut incoming = original;
-    incoming[0].value.as_mut().unwrap().text = "new grant".into();
+    incoming[0].value.as_mut().unwrap().body = Body::Text("new grant".into());
     a.store.receive(&fresh, &incoming).unwrap();
     let item = &a.items()[0];
     a.db.manage(

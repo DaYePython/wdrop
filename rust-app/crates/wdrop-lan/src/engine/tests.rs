@@ -381,6 +381,105 @@ fn multicast_pair_reject_replay_reconnect_copy_and_unpair() {
 }
 
 #[test]
+fn paired_media_sync_survives_reconnect_and_copy_exports_local_files() {
+    let mut a = DeviceFixture::new();
+    let mut b = DeviceFixture::new();
+    let peer = b.engine.identity.key;
+    until(&mut a, &mut b, |a, b| a.sees(b) && b.sees(a));
+    a.engine.command(Command::Pair(peer));
+    until(&mut a, &mut b, |a, b| {
+        !a.engine.status().confirmations.is_empty() && !b.engine.status().confirmations.is_empty()
+    });
+    a.decide(true);
+    b.decide(true);
+    until(&mut a, &mut b, |a, b| a.connected() && b.connected());
+
+    let formats = [wdrop_persistence::Representation {
+        item_index: 0,
+        type_id: "public.png".into(),
+        data: vec![137, 80, 78, 71, 13, 10, 26, 10, 255, 0, 1],
+    }];
+    DatabaseWriter::open(&a.db)
+        .unwrap()
+        .save_clipboard(&formats, None, None)
+        .unwrap();
+    until(&mut a, &mut b, |a, b| {
+        a.engine.store.pending(peer).unwrap().is_empty()
+            && b.items().iter().any(|item| item.kind == "image")
+    });
+    let image = b
+        .items()
+        .into_iter()
+        .find(|item| item.kind == "image")
+        .unwrap();
+    let image_data = DatabaseReader::open(&b.db)
+        .unwrap()
+        .representations(image.row_id)
+        .unwrap();
+    assert_eq!(image_data, formats);
+    let image_item = a
+        .items()
+        .into_iter()
+        .find(|item| item.kind == "image")
+        .unwrap();
+    let image_reader = DatabaseReader::open(&a.db).unwrap();
+    let image_export = image_reader
+        .clipboard_export(&[image_item.clone()], false, &a._dir.path().join("outbox"))
+        .unwrap();
+    a.engine
+        .command(Command::from_export(&[image_item], &image_export).unwrap());
+
+    let until_copy = |a: &mut DeviceFixture, b: &mut DeviceFixture| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            a.engine.tick();
+            b.engine.tick();
+            if let Ok(Event::Copy(copy)) = b.events.try_recv() {
+                return copy;
+            }
+            assert!(Instant::now() < deadline, "media clipboard copy timed out");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let image_copy = until_copy(&mut a, &mut b);
+    assert_eq!(image_copy.formats(), Some(formats.as_slice()));
+
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("remote export.txt");
+    let expected = vec![b'c'; 120_001];
+    std::fs::write(&file, &expected).unwrap();
+    DatabaseWriter::open(&a.db)
+        .unwrap()
+        .save_clipboard_files(&[file], None, None)
+        .unwrap();
+    until(&mut a, &mut b, |a, b| {
+        a.engine.store.pending(peer).unwrap().is_empty()
+            && b.items().iter().any(|item| item.is_file)
+    });
+    let received = b.items().into_iter().find(|item| item.is_file).unwrap();
+    let reader = DatabaseReader::open(&b.db).unwrap();
+    let path = reader.file_paths(received.row_id).unwrap().remove(0);
+    assert_eq!(std::fs::read(path).unwrap(), expected);
+    let file_item = a.items().into_iter().find(|item| item.is_file).unwrap();
+    let file_reader = DatabaseReader::open(&a.db).unwrap();
+    let file_export = file_reader
+        .clipboard_export(&[file_item.clone()], false, &a._dir.path().join("outbox"))
+        .unwrap();
+    a.engine
+        .command(Command::from_export(&[file_item], &file_export).unwrap());
+    let file_copy = until_copy(&mut a, &mut b);
+    let [url] = file_copy.formats().unwrap() else {
+        panic!("file copy did not produce one URL")
+    };
+    assert_eq!(url.type_id, "public.file-url");
+    assert!(
+        std::str::from_utf8(&url.data)
+            .unwrap()
+            .starts_with("file://")
+    );
+}
+
+#[test]
 fn delayed_copy_cannot_substitute_an_edit_for_the_exported_text() {
     check_delayed_copy(false);
 }
@@ -413,6 +512,7 @@ fn check_delayed_copy(multiple: bool) {
         engine.links.insert(
             session,
             Link {
+                media: true,
                 peer: Some(peer),
                 route: Route {
                     network: loopback(),
@@ -525,6 +625,7 @@ fn remote_copy_retries_when_the_ui_event_queue_is_full() {
     let now = Instant::now();
     let network = loopback();
     let mut link = Link {
+        media: true,
         peer: None,
         route: Route {
             network: network.clone(),
@@ -539,7 +640,9 @@ fn remote_copy_retries_when_the_ui_event_queue_is_full() {
         last_activity: now,
         outgoing: VecDeque::new(),
         incoming: VecDeque::from([RemoteCopy {
-            text: "delivered once".into(),
+            formats: Arc::from([wdrop_persistence::Representation::plain_text(
+                "delivered once",
+            )]),
             live,
             expires: now + COPY_LIFETIME,
         }]),

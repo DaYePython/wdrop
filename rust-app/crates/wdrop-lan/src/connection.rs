@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
-use wdrop_persistence::lan::{Change, CopyRef};
+use wdrop_persistence::lan::{Change, CopyRef, Part};
 
 pub(crate) const CONFIRM_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -30,6 +30,8 @@ pub(crate) enum Endpoint {
 struct Hello {
     name: String,
     session: Option<Uuid>,
+    #[serde(default)]
+    media: bool,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -51,8 +53,18 @@ pub(crate) struct Packet {
     pub copy: Option<Action>,
 }
 
+impl Packet {
+    pub fn parts_mut(&mut self) -> impl Iterator<Item = &mut Part> {
+        self.changes
+            .iter_mut()
+            .filter_map(|change| change.value.as_mut())
+            .flat_map(|value| value.body.parts_mut())
+    }
+}
+
 pub(crate) struct Request {
     pub peer: DeviceId,
+    pub media: bool,
     pub name: String,
     pub session: Option<Uuid>,
     pub ticket: Uuid,
@@ -111,7 +123,11 @@ fn run(
             socket.bind(&SocketAddrV4::new(route.network.ip, 0).into())?;
             socket.connect_timeout(&route.address.into(), Duration::from_secs(2))?;
             let mut channel = Channel::handshake(socket.into(), local, Some(peer))?;
-            channel.send(&Hello { name, session })?;
+            channel.send(&Hello {
+                name,
+                session,
+                media: true,
+            })?;
             let hello: Hello = channel.receive(1024)?;
             if hello.session != session {
                 return Err(io::ErrorKind::PermissionDenied.into());
@@ -124,6 +140,7 @@ fn run(
             channel.send(&Hello {
                 name,
                 session: hello.session,
+                media: true,
             })?;
             (channel, hello, false)
         }
@@ -135,6 +152,7 @@ fn run(
     }
     notify(Message::Open(Request {
         peer: channel.peer,
+        media: hello.media,
         name: hello.name,
         session: hello.session,
         ticket: channel.ticket,
@@ -193,7 +211,7 @@ fn run(
     let mut received: Packet = if initiator {
         Packet::default()
     } else {
-        channel.packet()?
+        channel.packet(hello.media)?
     };
     let mut ack = Vec::new();
     loop {
@@ -204,14 +222,14 @@ fn run(
             ack,
             reply,
         })?;
-        let outgoing = next
+        let mut outgoing = next
             .recv_timeout(TIMEOUT)
             .map_err(|_| io::ErrorKind::TimedOut)?;
-        channel.send(&outgoing)?;
+        channel.send_packet(&mut outgoing)?;
         ack = outgoing.changes;
         if initiator && idle && ack.is_empty() && outgoing.copy.is_none() {
             thread::sleep(Duration::from_millis(300));
         }
-        received = channel.packet()?;
+        received = channel.packet(hello.media)?;
     }
 }

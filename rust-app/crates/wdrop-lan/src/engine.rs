@@ -19,7 +19,7 @@ use std::{
 use uuid::Uuid;
 use wdrop_persistence::{
     PersistenceError,
-    lan::{CopyRef, Pair, Store},
+    lan::{Body, CopyRef, Pair, Store},
 };
 
 const COPY_LIFETIME: Duration = Duration::from_secs(5);
@@ -44,6 +44,7 @@ struct Pending {
 
 struct Link {
     peer: Option<DeviceId>,
+    media: bool,
     route: Route,
     socket: Option<TcpStream>,
     pair: Option<Pair>,
@@ -262,19 +263,24 @@ impl Engine {
             }
             Command::Unpair(peer) => self.unpair(peer),
             Command::Copy(ids) => self.queue_copy(&ids, None),
-            Command::CopyText { id, text } => self.queue_copy(&[id], Some(&text)),
-            Command::CopySelection { ids, text } => self.queue_copy(&ids, Some(&text)),
+            Command::CopyText { id, text } => {
+                self.queue_copy(&[id], Some(Body::Text(text).fingerprint()))
+            }
+            Command::CopySelection { ids, text } => {
+                self.queue_copy(&ids, Some(Body::Text(text).fingerprint()))
+            }
+            Command::CopyMedia { ids, fingerprint } => self.queue_copy(&ids, Some(fingerprint)),
         }
     }
 
-    fn queue_copy(&mut self, ids: &[Uuid], exported: Option<&str>) {
+    fn queue_copy(&mut self, ids: &[Uuid], exported: Option<[u8; 32]>) {
         for link in self.links.values_mut().filter(|l| l.connected()) {
             let Some(pair) = &link.pair else { continue };
             match self.store.copy_refs(pair.peer, ids) {
                 Ok(Some(items)) if link.outgoing.len() < 64 => {
                     if let Some(expected) = exported {
-                        match self.store.copy_text(pair.peer, &items) {
-                            Ok(Some(text)) if text == expected => {}
+                        match self.store.copy_body(pair.peer, &items) {
+                            Ok(Some(body)) if body.fingerprint() == expected => {}
                             Ok(_) => continue,
                             Err(_) => {
                                 self.problem = Some(Problem::Storage);
@@ -517,6 +523,7 @@ impl Engine {
             id,
             Link {
                 peer,
+                media: false,
                 route,
                 socket: None,
                 pair: None,
@@ -539,6 +546,7 @@ impl Engine {
         }
         self.pending_pairs.remove(&key);
         link.peer = Some(key);
+        link.media = request.media;
         link.socket = Some(request.socket);
         let name = discovery::device_name(&request.name);
         if let Some(session) = request.session {
@@ -657,9 +665,9 @@ impl Engine {
             && action.sequence > link.received
         {
             link.received = action.sequence;
-            if let Some(text) = self.store.copy_text(pair.peer, &action.items)? {
+            if let Some(formats) = self.store.copy_formats(pair.peer, &action.items)? {
                 let copy = RemoteCopy {
-                    text,
+                    formats: formats.into(),
                     live: link.live.clone(),
                     expires: Instant::now() + COPY_LIFETIME,
                 };
@@ -671,12 +679,17 @@ impl Engine {
             .pair
             .as_ref()
             .ok_or(PersistenceError::ItemUnavailable)?;
-        let changes = self.store.pending(pair.peer)?;
+        let changes = self.store.pending_for(pair.peer, link.media)?;
         let mut copy = None;
         // First deliver the data, then send a reference to the exact version.
         if changes.is_empty() {
             while let Some((expires, items)) = link.outgoing.pop_front() {
-                if expires > Instant::now() && self.store.copy_text(pair.peer, &items)?.is_some() {
+                if expires > Instant::now()
+                    && self
+                        .store
+                        .copy_body(pair.peer, &items)?
+                        .is_some_and(|body| link.media || matches!(body, Body::Text(_)))
+                {
                     link.sent += 1;
                     copy = Some(Action {
                         sequence: link.sent,
@@ -691,7 +704,7 @@ impl Engine {
 
     fn deliver_remote_copies(events: &async_channel::Sender<Event>, link: &mut Link) {
         while let Some(copy) = link.incoming.front() {
-            if copy.text().is_none() {
+            if copy.formats().is_none() {
                 link.incoming.pop_front();
                 continue;
             }
