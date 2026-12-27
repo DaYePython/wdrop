@@ -98,6 +98,11 @@ jobs:
           if (-not $sdk) { throw 'Could not find a complete Windows SDK.' }
           $sdk.FullName >> $env:GITHUB_PATH
           "GPUI_FXC_PATH=$($sdk.FullName)\fxc.exe" >> $env:GITHUB_ENV
+      - name: Cache Windows Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-bin: false
+          env-vars: GPUI_FXC_PATH
       - name: Read Windows signing publisher
         if: env.WDROP_SIGN_RELEASE == 'true'
         shell: pwsh
@@ -178,6 +183,7 @@ jobs:
     permissions:
       contents: write
     env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL || format('https://raw.githubusercontent.com/{0}/gh-pages/appcast.xml', github.repository) }}
       VERSION: ${{ needs.windows.outputs.version }}
@@ -232,6 +238,11 @@ jobs:
         uses: dtolnay/rust-toolchain@1.98.1
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Cache universal macOS Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-bin: false
+          env-vars: DEVELOPER_DIR
       - name: Resolve Sparkle 2 package
         if: env.WDROP_SIGN_RELEASE == 'true'
         run: |
