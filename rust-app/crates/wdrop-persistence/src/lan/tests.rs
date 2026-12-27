@@ -348,6 +348,65 @@ fn legacy_millisecond_pairing_time_remains_eligible() {
 }
 
 #[test]
+fn reopening_legacy_history_labels_only_received_clipboard_items() {
+    let sender = Node::new(1, 2);
+    let receiver = Node::new(2, 1);
+    sender.capture("received text");
+    sender.capture("known source");
+    sender.send(&receiver);
+    receiver.capture("local text");
+    receiver.store.disable().unwrap();
+    receiver
+        .db
+        .connection
+        .execute_batch(
+            "UPDATE item SET sourceApp=NULL,
+                sourceAppName=CASE WHEN searchText='received text' THEN NULL ELSE sourceAppName END;
+             UPDATE item SET sourceAppName='Notes' WHERE searchText='known source';
+             PRAGMA lan.user_version=0;",
+        )
+        .unwrap();
+
+    let path = receiver.db.database_path();
+    DatabaseWriter::open(&path).unwrap();
+    let items = receiver.items();
+    let item = |text: &str| items.iter().find(|item| item.search_text == text).unwrap();
+    assert_eq!(
+        item("received text").source_app.as_deref(),
+        Some(Item::OTHER_DEVICE_SOURCE)
+    );
+    assert_eq!(
+        item("received text").source_app_name.as_deref(),
+        Some("test")
+    );
+    assert_eq!(item("local text").source_app, None);
+    assert_eq!(item("known source").source_app, None);
+    assert_eq!(
+        item("known source").source_app_name.as_deref(),
+        Some("Notes")
+    );
+    assert!(!Store::enabled(&path).unwrap());
+    assert_eq!(receiver.store.pending(receiver.pair.peer).unwrap().len(), 1);
+
+    receiver
+        .db
+        .connection
+        .execute_batch(
+            "UPDATE item SET sourceAppName=NULL
+             WHERE sourceApp=?;
+             PRAGMA lan.user_version=1;",
+        )
+        .unwrap();
+    DatabaseWriter::open(&path).unwrap();
+    let recovered = receiver
+        .items()
+        .into_iter()
+        .find(|item| item.search_text == "received text")
+        .unwrap();
+    assert_eq!(recovered.source_app_name.as_deref(), Some("test"));
+}
+
+#[test]
 fn capture_restart_replay_edit_clear_and_revoke() {
     let a = Node::new(1, 2);
     let b = Node::new(2, 1);
@@ -358,7 +417,13 @@ fn capture_restart_replay_edit_clear_and_revoke() {
     assert_eq!(batch.len(), 1);
     b.store.receive(&b.pair, &batch).unwrap();
     b.store.receive(&b.pair, &batch).unwrap();
-    assert_eq!(b.items().len(), 1);
+    let items = b.items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].source_app.as_deref(),
+        Some(Item::OTHER_DEVICE_SOURCE)
+    );
+    assert_eq!(items[0].source_app_name.as_deref(), Some("test"));
     assert!(b.store.pending(b.pair.peer).unwrap().is_empty());
     a.db.manage(
         &[(row, a.items()[0].id.unwrap())],

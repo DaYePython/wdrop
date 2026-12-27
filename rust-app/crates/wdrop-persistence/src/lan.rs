@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use uuid::Uuid;
-use wdrop_domain::{Zone, contains_sensitive_content};
+use wdrop_domain::{Item, Zone, contains_sensitive_content};
 
 #[cfg(test)]
 mod tests;
@@ -110,6 +110,35 @@ fn attach(db: &Connection, path: &Path) -> Result<()> {
     tx.prepare("SELECT peer,shared,revision,localID,pending,removed,localAuthor,detached FROM lan.lan_entry")?;
     tx.prepare("SELECT peer,session,pairedAt FROM lan.lan_peer")?;
     tx.prepare("SELECT enabled FROM lan.lan_config")?;
+    let version: i64 = tx.query_row("PRAGMA lan.user_version", [], |row| row.get(0))?;
+    if version < 1 {
+        tx.execute(
+            "UPDATE main.item SET sourceApp=?
+             WHERE zone='clipboard' AND sourceApp IS NULL AND sourceAppName IS NULL
+               AND id IN (SELECT localID FROM lan.lan_entry
+                          WHERE NOT localAuthor AND NOT detached AND NOT removed)",
+            [Item::OTHER_DEVICE_SOURCE],
+        )?;
+    }
+    if version < 2 {
+        tx.execute(
+            "UPDATE main.item AS item SET sourceAppName=(
+                 SELECT peer.name FROM lan.lan_entry AS entry
+                 JOIN lan.lan_peer AS peer ON peer.peer=entry.peer
+                 WHERE entry.localID=item.id AND NOT entry.localAuthor
+                   AND NOT entry.detached AND NOT entry.removed
+                 ORDER BY entry.rowid LIMIT 1
+             )
+             WHERE item.sourceApp=? AND item.sourceAppName IS NULL
+               AND EXISTS(
+                   SELECT 1 FROM lan.lan_entry AS entry
+                   WHERE entry.localID=item.id AND NOT entry.localAuthor
+                     AND NOT entry.detached AND NOT entry.removed
+               )",
+            [Item::OTHER_DEVICE_SOURCE],
+        )?;
+        tx.execute_batch("PRAGMA lan.user_version=2")?;
+    }
     tx.execute_batch(include_str!("lan/observe.sql"))?;
     tx.commit()?;
     Ok(())
@@ -424,13 +453,13 @@ impl Store {
             return Err(PersistenceError::ItemUnavailable);
         }
         for change in changes {
-            self.merge(&tx, pair.peer, change)?;
+            self.merge(&tx, pair.peer, &pair.name, change)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    fn merge(&self, db: &Connection, peer: DeviceId, change: &Change) -> Result<()> {
+    fn merge(&self, db: &Connection, peer: DeviceId, name: &str, change: &Change) -> Result<()> {
         if !(1..=i64::MAX / 2).contains(&change.revision)
             || change.value.as_ref().is_some_and(|value| !value.valid())
         {
@@ -483,6 +512,10 @@ impl Store {
                 preserve_other_peer_pending = true;
             }
             write_text(db, local_id, existing.map(|v| v.0), value)?;
+            db.execute(
+                "UPDATE item SET sourceApp=?,sourceAppName=? WHERE id=?",
+                params![Item::OTHER_DEVICE_SOURCE, name, local_id],
+            )?;
         } else if existing.is_some() {
             let shared_with_another_peer: bool = db.query_row(
                 "SELECT EXISTS(
@@ -595,7 +628,7 @@ fn write_text(db: &Connection, id: [u8; 16], row: Option<i64>, value: &Text) -> 
             Capture {
                 id: Uuid::from_bytes(id),
                 at,
-                source_app: None,
+                source_app: Some(Item::OTHER_DEVICE_SOURCE),
                 source_app_name: None,
                 pending: false,
                 allow_external_processing: true,

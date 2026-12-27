@@ -429,8 +429,12 @@ impl ManagementWindow {
         if item.is_sensitive {
             return None;
         }
-        if item.source_app.as_deref() == Some("com.apple.is-remote-clipboard") {
-            Some(self.t("Other Device"))
+        if item.source_app.as_deref() == Some(wdrop_domain::Item::OTHER_DEVICE_SOURCE) {
+            Some(
+                item.source_app_name
+                    .clone()
+                    .unwrap_or_else(|| self.t("Other Device").into()),
+            )
         } else {
             item.source_app_name.clone()
         }

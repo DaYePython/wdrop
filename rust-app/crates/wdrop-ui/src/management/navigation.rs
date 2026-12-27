@@ -827,7 +827,7 @@ impl ManagementWindow {
     }
 
     fn source_label(&self, id: &str) -> String {
-        if id == "com.apple.is-remote-clipboard" {
+        if id == wdrop_domain::Item::OTHER_DEVICE_SOURCE {
             return self.t("Other Device");
         }
         self.facets

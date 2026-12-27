@@ -167,7 +167,7 @@ impl SheetWindow {
     }
 
     fn source_name(&self, id: &str, name: Option<&str>) -> String {
-        if id == "com.apple.is-remote-clipboard" {
+        if id == wdrop_domain::Item::OTHER_DEVICE_SOURCE {
             self.t("Other Device").into()
         } else {
             name.unwrap_or(id).into()

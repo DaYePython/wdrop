@@ -74,7 +74,9 @@ pub(super) struct RichText {
 
 fn app_id(item: &ItemSummary) -> Option<&str> {
     item.source_app.as_deref().filter(|id| {
-        !id.starts_with("agent.") && *id != "com.apple.is-remote-clipboard" && !id.is_empty()
+        !id.starts_with("agent.")
+            && *id != wdrop_domain::Item::OTHER_DEVICE_SOURCE
+            && !id.is_empty()
     })
 }
 
