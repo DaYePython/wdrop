@@ -146,7 +146,7 @@ The main panel measured 1920 × 316 pt, the manager 1120 × 720 pt and onboardin
 
 The reviewed differences include translucent Sheet and Drop Mode surfaces, editor chrome, table selection color, action labels, timestamps, permission state and the disabled development updater. The GPUI-only captures include pause, error, context menus, masked and revealed content and confirmation. The local reports are under `.build/rust/acceptance-dec16/final/` in `comparison`, `comparison-compact` and `comparison-intro`.
 
-The 1× Simplified Chinese dark selection bar uses native SF Symbols. With the same 26 px crops and a contrast threshold of 24, the folder badge grew from 13 × 9 to 17 × 12 px and the copy glyph's vertical offset fell from +1.5 to 0 px. The Dock comparison used 76 × 76 px crops of the running apps. The new bundle uses the Swift Icon Composer artwork and explicitly installs its ICNS image.
+The 1× Simplified Chinese dark selection bar originally used AppKit-native SF Symbols. (Interface functional icons have since been unified across macOS, Windows and Linux onto one bundled SF Symbols SVG catalog; see `docs/adr/0002-shared-interface-icons.md` and `Design/Icons/UI_ICON_GUIDELINES.md`.) With the same 26 px crops and a contrast threshold of 24, the folder badge grew from 13 × 9 to 17 × 12 px and the copy glyph's vertical offset fell from +1.5 to 0 px. The Dock comparison used 76 × 76 px crops of the running apps. The new bundle uses the Swift Icon Composer artwork and explicitly installs its ICNS image.
 
 ## Remaining platform checks
 

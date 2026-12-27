@@ -127,18 +127,17 @@ fn collection_tint(color: &str) -> Retained<NSColor> {
 }
 
 fn symbol(parent: &NSView, name: &str, frame: NSRect, tint: &NSColor) {
-    use objc2_app_kit::{NSImageSymbolConfiguration, NSImageView};
-    let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str(name),
-        None,
-    ) else {
+    use objc2_app_kit::NSImageView;
+    use wdrop_platform_api::SymbolWeight;
+    let points = frame.size.height as f32 * 0.8;
+    let Some(image) =
+        crate::symbol_assets::image_with_color(name, points, SymbolWeight::Regular, tint)
+    else {
         return;
     };
     let view = NSImageView::imageViewWithImage(&image, parent.mtm());
-    view.setSymbolConfiguration(Some(
-        &NSImageSymbolConfiguration::configurationWithPointSize_weight(frame.size.height * 0.8, 0.),
-    ));
-    view.setContentTintColor(Some(tint));
+    view.setImageAlignment(objc2_app_kit::NSImageAlignment::AlignCenter);
+    view.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyDown);
     view.setFrame(frame);
     parent.addSubview(&view);
 }

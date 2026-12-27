@@ -397,6 +397,11 @@ impl Preview {
     }
 }
 
+enum PreviewLabel {
+    Text(String),
+    Icon(&'static str),
+}
+
 #[derive(Clone, Copy)]
 enum Action {
     Out,
@@ -438,10 +443,22 @@ impl ImageCanvas {
     ) -> impl IntoElement {
         let button = |id: &'static str,
                       title: &'static str,
-                      label: String,
+                      label: PreviewLabel,
                       width: f32,
                       action: Action,
                       selected: bool| {
+            let tint = if selected {
+                rgb(0x0a84ff)
+            } else {
+                primary_text_color(dark)
+            };
+            let content = match label {
+                PreviewLabel::Text(text) => div().child(text).into_any_element(),
+                PreviewLabel::Icon(name) => div()
+                    .text_color(tint)
+                    .child(crate::tinted_symbol(name, tint, 15.))
+                    .into_any_element(),
+            };
             div()
                 .id(id)
                 .debug_selector(move || id.into())
@@ -452,11 +469,7 @@ impl ImageCanvas {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .text_color(if selected {
-                    rgb(0x0a84ff)
-                } else {
-                    primary_text_color(dark)
-                })
+                .text_color(tint)
                 .hover(|style| style.bg(tab_track_color(dark)))
                 .tooltip(management_settings::controls::help(
                     localized(title, chinese, false).to_owned(),
@@ -469,7 +482,7 @@ impl ImageCanvas {
                         cx.notify();
                     }
                 }))
-                .child(label)
+                .child(content)
         };
         let separator = || div().w(px(1.)).h(px(18.)).bg(card_border_color(dark));
         let percent = format!("{}%", (self.viewport.scale(area) * 100.).round() as i32);
@@ -503,7 +516,7 @@ impl ImageCanvas {
                             .child(button(
                                 "preview-zoom-out",
                                 "Zoom Out",
-                                "−".into(),
+                                PreviewLabel::Icon("minus.magnifyingglass"),
                                 32.,
                                 Action::Out,
                                 false,
@@ -511,7 +524,7 @@ impl ImageCanvas {
                             .child(button(
                                 "preview-actual-size",
                                 "Actual Size",
-                                percent,
+                                PreviewLabel::Text(percent),
                                 56.,
                                 Action::Actual,
                                 false,
@@ -519,7 +532,7 @@ impl ImageCanvas {
                             .child(button(
                                 "preview-zoom-in",
                                 "Zoom In",
-                                "+".into(),
+                                PreviewLabel::Icon("plus.magnifyingglass"),
                                 32.,
                                 Action::In,
                                 false,
@@ -529,7 +542,7 @@ impl ImageCanvas {
                     .child(button(
                         "preview-zoom-reset",
                         "Fit to Window",
-                        localized("Fit to Window", chinese, false).into(),
+                        PreviewLabel::Text(localized("Fit to Window", chinese, false).into()),
                         92.,
                         Action::Fit,
                         false,
@@ -538,7 +551,7 @@ impl ImageCanvas {
                     .child(button(
                         "preview-grid",
                         "Transparency Grid",
-                        "▦".into(),
+                        PreviewLabel::Icon("checkerboard.rectangle"),
                         32.,
                         Action::Grid,
                         self.checkerboard,
@@ -547,7 +560,7 @@ impl ImageCanvas {
                         bar.child(button(
                             "preview-select-text",
                             "Select Text",
-                            localized("Select Text", chinese, false).into(),
+                            PreviewLabel::Text(localized("Select Text", chinese, false).into()),
                             84.,
                             Action::Text,
                             self.enabled,

@@ -50,6 +50,7 @@ impl DatabaseWriter {
             .max(1)
             .saturating_mul(1_048_576);
         let tx = self.transaction()?;
+        crate::lan::trimming(&tx, true)?;
         let mut removed = tx.execute(
             &format!(
                 "DELETE FROM item WHERE zone='clipboard' AND parentRowID IS NULL
@@ -85,6 +86,7 @@ impl DatabaseWriter {
             tx.execute("DELETE FROM siteIcon WHERE NOT EXISTS (
                 SELECT 1 FROM item WHERE kind='link' AND instr(lower(searchText), '://' || siteIcon.host)>0)", [])?;
         }
+        crate::lan::trimming(&tx, false)?;
         tx.commit()?;
         Ok(removed)
     }

@@ -2,6 +2,34 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
+## 1.5.2 - 2026-12-27
+
+### 简体中文
+
+#### 新增
+
+- 新增局域网同步（默认关闭）：在「设置 → 剪贴板 → 局域网同步」开启后，可与配对设备共享新增的非敏感剪贴板内容（文本、图片及单个文件），在 wdrop 中主动复制共享条目时同步到在线配对设备的剪贴板。首次连接需双端核对验证码确认授权。跨网络换网与睡眠唤醒场景仍在持续验证中。
+- macOS、Windows 和 Linux 统一使用同一套 SF Symbols 界面功能图标，空心和实心状态、图标颜色与字重在各平台保持一致。
+- 局域网同步设置页补齐了网络接口、配对确认和设备状态等图标。
+
+#### 改进
+
+- 图片预览窗口的缩放、棋盘格和选文本按钮统一使用与界面一致的矢量图标。
+- macOS 权限引导卡片和拖放目标视图使用与 GPUI 界面一致的共享图标，颜色跟随系统外观。
+
+### English
+
+#### Added
+
+- Added LAN sync (off by default): turn it on in Settings → Clipboard → LAN Sync to share new non-sensitive clipboard items (text, images and single files) with paired devices. Actively copying a shared item in wdrop also updates online paired devices’ clipboards. First-time pairing requires both devices to confirm the same verification code. Roaming across networks and sleep/wake transitions are still being verified.
+- macOS, Windows and Linux now render interface functional icons from one shared set of SF Symbols vector assets, keeping outline/filled states, tint colors and weights consistent across platforms.
+- Added icons for network interfaces, pairing confirmations and device status in LAN sync settings.
+
+#### Improved
+
+- Image preview controls (zoom, transparency grid and text selection) now use vector icons matching the rest of the interface.
+- macOS permission guide cards and drop target views use shared vector icons with appearance-aware colors.
+
 ## 1.5.1 - 2026-12-25
 
 ### 简体中文

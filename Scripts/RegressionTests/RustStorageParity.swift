@@ -30,7 +30,7 @@ struct RustStorageParity {
         let migrations = try database.writer.read { db in
             try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
         }
-        guard migrations == (1...19).map({ "v\($0)" }) else { throw Mismatch("migration history") }
+        guard migrations == (1...20).map({ "v\($0)" }) else { throw Mismatch("migration history") }
         let history = try database.items(in: .clipboard)
         guard history.count == 2, let note = history.first(where: { $0.kind == .richText }),
             let stack = history.first(where: \.isStack), note.searchText == "Rust → Swift\n🦀",
@@ -113,7 +113,7 @@ struct RustStorageParity {
         else { throw Mismatch("pending file bookmark") }
         try stage(reference, order: 5, in: pending)
         try FileManager.default.moveItem(at: original, to: root.appendingPathComponent("after.txt"))
-        print("Swift accepted GRDB v1–v19, UUIDs, representations, bookmarks, file and folder hashes, and collections")
+        print("Swift accepted GRDB v1–v20, UUIDs, representations, bookmarks, file and folder hashes, and collections")
     }
 
     // Match the private ClipboardPendingStore v1 envelope with real Codable items.

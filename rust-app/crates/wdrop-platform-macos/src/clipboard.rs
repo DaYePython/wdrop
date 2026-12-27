@@ -202,6 +202,7 @@ impl ClipboardMonitor {
                 file_paths,
                 source_app,
                 source_app_name,
+                allow_external_processing: true,
             });
         }
         // Reserve capacity for plain text first, then restore the original type order for replay.
@@ -264,6 +265,7 @@ impl ClipboardMonitor {
             file_paths: Vec::new(),
             source_app,
             source_app_name,
+            allow_external_processing: true,
         })
     }
 }

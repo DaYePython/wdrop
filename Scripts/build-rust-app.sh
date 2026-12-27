@@ -130,6 +130,7 @@ rust-app/native/updates/embed.sh "$app"
 Scripts/build-rust-agent.sh "$app"
 xcrun xcstringstool compile --output-directory "$app/Contents/Resources" wdrop/ServicesMenu.xcstrings
 xcrun xcstringstool compile --output-directory "$app/Contents/Resources" wdrop/Localizable.xcstrings
+xcrun xcstringstool compile --output-directory "$app/Contents/Resources" wdrop/InfoPlist.xcstrings
 # Use the Swift target's Icon Composer artwork, including the macOS mask and optical margins.
 xcrun actool wdrop/AppIcon.icon --compile "$app/Contents/Resources" \
     --output-partial-info-plist "$stage/icon.plist" --app-icon AppIcon \

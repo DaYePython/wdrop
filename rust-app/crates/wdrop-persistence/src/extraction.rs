@@ -275,6 +275,7 @@ impl DatabaseWriter {
         let mut stmt = self.connection.prepare(
             "SELECT id, title, searchText, isRenamed FROM item
              WHERE kind = 'link' AND linkFetchedAt IS NULL AND deletedAt IS NULL AND isSensitive = 0
+               AND classificationRequest IS NOT 'external-opt-out'
                AND COALESCE(addedAt, createdAt) >= ?1
                AND NOT wdrop_app_excluded(sourceApp, ?2)
              ORDER BY createdAt DESC, rowID DESC LIMIT ?3",
@@ -313,6 +314,7 @@ impl DatabaseWriter {
             .query_row(
                 "SELECT searchText FROM item
                  WHERE id = ?1 AND kind = 'link' AND linkFetchedAt IS NULL
+                   AND classificationRequest IS NOT 'external-opt-out'
                    AND deletedAt IS NULL AND isSensitive = 0
                    AND COALESCE(addedAt, createdAt) >= ?2
                    AND NOT wdrop_app_excluded(sourceApp, ?3)",
@@ -356,7 +358,8 @@ impl DatabaseWriter {
         let row: Option<(String, String, bool)> = self.connection
             .query_row(
                 "SELECT title, searchText, isRenamed FROM item
-                 WHERE id = ? AND kind = 'link' AND linkFetchedAt IS NULL AND deletedAt IS NULL AND isSensitive = 0",
+                 WHERE id = ? AND kind = 'link' AND linkFetchedAt IS NULL AND deletedAt IS NULL AND isSensitive = 0
+                   AND classificationRequest IS NOT 'external-opt-out'",
                 [id.as_bytes()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )

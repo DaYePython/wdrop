@@ -52,6 +52,12 @@ pub(super) struct Manifest {
     pub(super) content: Option<CapturedContent>,
     pub(super) source_app: Option<String>,
     pub(super) source_app_name: Option<String>,
+    #[serde(default = "allow_external_processing_by_default")]
+    pub(super) allow_external_processing: bool,
+}
+
+fn allow_external_processing_by_default() -> bool {
+    true
 }
 
 #[derive(Deserialize, Serialize)]
@@ -138,6 +144,7 @@ impl PendingClipboardStore {
             file_path_encoding: Some(file_path_encoding().to_owned()),
             source_app: capture.source_app.clone(),
             source_app_name: capture.source_app_name.clone(),
+            allow_external_processing: capture.allow_external_processing,
         };
         write_file(
             &temp.path().join("manifest.json"),
@@ -288,6 +295,7 @@ impl Manifest {
                 .collect(),
             source_app: self.source_app.clone(),
             source_app_name: self.source_app_name.clone(),
+            allow_external_processing: self.allow_external_processing,
         };
         capture.validate()?;
         Ok(capture)

@@ -7,6 +7,7 @@ mod export;
 mod extraction;
 mod files;
 mod filesystem;
+pub mod lan;
 mod library;
 mod lifecycle;
 mod management;

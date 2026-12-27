@@ -216,8 +216,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSControl, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
-    NSDraggingSource, NSEvent, NSImage, NSImageView, NSPasteboard, NSPasteboardWriting,
-    NSResponder, NSView,
+    NSDraggingSource, NSEvent, NSImageView, NSPasteboard, NSPasteboardWriting, NSResponder, NSView,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol};
 use std::cell::RefCell;
@@ -416,10 +415,14 @@ struct Card {
     events: async_channel::Receiver<bool>,
 }
 
-fn guide_symbol(parent: &NSView, name: &NSString, x: f64, y: f64, tint: &NSColor) {
-    if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(name, None) {
+fn guide_symbol(parent: &NSView, name: &str, x: f64, y: f64, tint: &NSColor) {
+    use wdrop_platform_api::SymbolWeight;
+    if let Some(image) =
+        crate::symbol_assets::image_with_color(name, 15., SymbolWeight::Regular, tint)
+    {
         let icon = NSImageView::imageViewWithImage(&image, parent.mtm());
-        icon.setContentTintColor(Some(tint));
+        icon.setImageAlignment(objc2_app_kit::NSImageAlignment::AlignCenter);
+        icon.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyDown);
         icon.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(16., 16.)));
         parent.addSubview(&icon);
     }
@@ -476,7 +479,7 @@ impl Card {
         } else {
             guide_symbol(
                 &content,
-                ns_string!("arrow.up"),
+                "arrow.up",
                 80.,
                 46.,
                 &NSColor::controlAccentColor(),
@@ -539,11 +542,15 @@ impl Card {
             button.setTitle(&NSString::from_str(close));
             button.setFrame(NSRect::new(NSPoint::new(right, 28.), NSSize::new(68., 28.)));
         } else {
-            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                ns_string!("xmark"),
-                Some(&NSString::from_str(close)),
+            use wdrop_platform_api::SymbolWeight;
+            let image = crate::symbol_assets::image_with_color(
+                "xmark",
+                12.,
+                SymbolWeight::Medium,
+                &NSColor::labelColor(),
             );
-            button.setImage(image.as_deref());
+            button.setImage(image.as_deref().map(|i| i.as_ref()));
+            button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
             button.setBordered(false);
             button.setToolTip(Some(&NSString::from_str(close)));
             button.setFrame(NSRect::new(NSPoint::new(right, 30.), NSSize::new(26., 24.)));
@@ -582,7 +589,7 @@ impl Card {
         let left = (350. - size.width - 22.) / 2.;
         guide_symbol(
             &content,
-            ns_string!("checkmark.circle.fill"),
+            "checkmark.circle.fill",
             left,
             34.,
             &NSColor::systemGreenColor(),

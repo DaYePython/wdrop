@@ -21,6 +21,7 @@ mod cards;
 mod code_syntax;
 mod drag;
 mod drop_view;
+mod lan;
 mod loading;
 mod management;
 mod management_settings;
@@ -34,6 +35,7 @@ mod preview;
 mod services;
 mod sheet_state;
 mod sheet_view;
+mod symbol;
 #[cfg(test)]
 mod tests;
 mod text_input;

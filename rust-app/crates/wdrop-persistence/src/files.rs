@@ -365,14 +365,15 @@ impl FileLifecycle<'_> {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let snapshot = if zone == Zone::Clipboard {
+            crate::lan::snapshot_files(self.writer, paths, capture)?
+        } else {
+            None
+        };
         let Some(db) = capture.begin(self.writer)? else {
             return Ok(None);
         };
         let mut batch = content::Batch::new(&root);
-        let now = timestamp(capture.at);
-        let source_app = capture.source_app;
-        let source_app_name = capture.source_app_name;
-        let names: Vec<_> = prepared.iter().map(|file| file.name.as_str()).collect();
         let locations: Vec<_> = prepared.iter().map(|file| file.path.as_str()).collect();
         let hash = (zone == Zone::Clipboard)
             .then(|| file_paths_fingerprint(&locations, "public.file-url"));
@@ -380,60 +381,27 @@ impl FileLifecycle<'_> {
             && let Some(existing) = duplicate_files(&db, hash, &locations)?
         {
             capture.update_duplicate(&db, existing, false)?;
+            crate::lan::captured(&db, existing, capture, snapshot.as_deref())?;
+            crate::writer::set_external_processing_policy(
+                &db,
+                existing,
+                capture.allow_external_processing,
+            )?;
             db.commit()?;
             return Ok(Some(existing));
         }
-        let mode = match storage {
-            StorageMode::Reference => "reference",
-            StorageMode::Copy => "copy",
-            StorageMode::Moved => "moved",
-        };
-        let health = (storage == StorageMode::Reference).then_some("ok");
-        let parent = if prepared.len() > 1 {
-            let kind = if prepared.iter().all(|file| file.kind == prepared[0].kind) {
-                prepared[0].kind
-            } else {
-                "file"
-            };
-            let mut title = names.join(", ");
-            let mut search = locations.join("\n");
-            if zone == Zone::Clipboard {
-                title = title.graphemes(true).take(200).collect();
-                search = search.graphemes(true).take(100_000).collect();
-            }
-            let bytes = (zone != Zone::Clipboard)
-                .then(|| prepared.iter().map(|file| file.size).sum::<i64>());
-            db.execute("INSERT INTO item (id, zone, storage, kind, title, searchText, isStack, sourceApp, sourceAppName, contentHash,
-                        byteSize, health, isSensitive, isPreviewOnly, createdAt, lastUsedAt, useCount, syncVersion)
-                        VALUES (?1,?2,?3,?4,?5,?6,1,?7,?8,?9,?10,?11,0,0,?12,?12,0,0)",
-                params![capture.id.as_bytes(),zone.as_db_value(),mode,kind,title,search,source_app,source_app_name,hash,bytes,health,now])?;
-            Some(db.last_insert_rowid())
-        } else {
-            None
-        };
-        let mut ids = Vec::with_capacity(prepared.len());
-        for (index, file) in prepared.iter().enumerate() {
+        for file in &prepared {
             batch.install(file)?;
-            let path = (storage != StorageMode::Moved).then_some(&file.path);
-            let original = (storage == StorageMode::Moved).then_some(&file.path);
-            let bytes = (zone != Zone::Clipboard).then_some(file.size);
-            let fingerprint = hash.as_deref().filter(|_| parent.is_none());
-            let item_id = if parent.is_none() {
-                capture.id
-            } else {
-                files
-                    .get(index)
-                    .map_or_else(Uuid::new_v4, |member| member.id)
-            };
-            ids.push(item_id);
-            db.execute("INSERT INTO item (id,zone,storage,kind,title,searchText,sourceApp,sourceAppName,contentHash,
-                        byteSize,health,bookmark,lastKnownPath,blobHash,originalPath,parentRowID,
-                        isSensitive,isPreviewOnly,createdAt,lastUsedAt,useCount,syncVersion)
-                        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,0,0,?17,?17,0,0)",
-                params![item_id.as_bytes(),zone.as_db_value(),mode,file.kind,file.name,file.path,source_app,
-                    source_app_name,fingerprint,bytes,health,file.bookmark,path,file.hash,original,parent,now])?;
         }
-        let id = parent.unwrap_or_else(|| db.last_insert_rowid());
+        let (id, ids) = insert_prepared(
+            &db,
+            &prepared,
+            zone,
+            storage,
+            capture,
+            files,
+            hash.as_deref(),
+        )?;
         let mut roots = vec![id];
         if let Some(entry) = companion {
             roots.push(entry.insert(
@@ -448,9 +416,86 @@ impl FileLifecycle<'_> {
         if let Some(collection) = collection {
             collections::add_items(&db, &roots, collection)?;
         }
+        if zone == Zone::Clipboard {
+            for &row in &roots {
+                crate::lan::captured(&db, row, capture, snapshot.as_deref())?;
+                crate::writer::set_external_processing_policy(
+                    &db,
+                    row,
+                    capture.allow_external_processing,
+                )?;
+            }
+        }
         self.commit_files(db, batch, &prepared, &ids, storage)?;
         Ok(Some(id))
     }
+}
+
+pub(crate) fn insert_prepared(
+    db: &Connection,
+    prepared: &[content::PreparedFile],
+    zone: Zone,
+    storage: StorageMode,
+    capture: Capture<'_>,
+    files: &[CapturedFile],
+    hash: Option<&str>,
+) -> Result<(i64, Vec<Uuid>), PersistenceError> {
+    let now = timestamp(capture.at);
+    let source_app = capture.source_app;
+    let source_app_name = capture.source_app_name;
+    let names: Vec<_> = prepared.iter().map(|file| file.name.as_str()).collect();
+    let locations: Vec<_> = prepared.iter().map(|file| file.path.as_str()).collect();
+    let mode = match storage {
+        StorageMode::Reference => "reference",
+        StorageMode::Copy => "copy",
+        StorageMode::Moved => "moved",
+    };
+    let health = (storage == StorageMode::Reference).then_some("ok");
+    let parent = if prepared.len() > 1 {
+        let kind = if prepared.iter().all(|file| file.kind == prepared[0].kind) {
+            prepared[0].kind
+        } else {
+            "file"
+        };
+        let mut title = names.join(", ");
+        let mut search = locations.join("\n");
+        if zone == Zone::Clipboard {
+            title = title.graphemes(true).take(200).collect();
+            search = search.graphemes(true).take(100_000).collect();
+        }
+        let bytes = (zone != Zone::Clipboard || storage == StorageMode::Copy)
+            .then(|| prepared.iter().map(|file| file.size).sum::<i64>());
+        db.execute("INSERT INTO item (id, zone, storage, kind, title, searchText, isStack, sourceApp, sourceAppName, contentHash,
+                        byteSize, health, isSensitive, isPreviewOnly, createdAt, lastUsedAt, useCount, syncVersion)
+                        VALUES (?1,?2,?3,?4,?5,?6,1,?7,?8,?9,?10,?11,0,0,?12,?12,0,0)",
+                params![capture.id.as_bytes(),zone.as_db_value(),mode,kind,title,search,source_app,source_app_name,hash,bytes,health,now])?;
+        Some(db.last_insert_rowid())
+    } else {
+        None
+    };
+    let mut ids = Vec::with_capacity(prepared.len());
+    for (index, file) in prepared.iter().enumerate() {
+        let path = (storage != StorageMode::Moved).then_some(&file.path);
+        let original = (storage == StorageMode::Moved).then_some(&file.path);
+        let bytes = (zone != Zone::Clipboard || storage == StorageMode::Copy).then_some(file.size);
+        let fingerprint = hash.filter(|_| parent.is_none());
+        let item_id = if parent.is_none() {
+            capture.id
+        } else {
+            files
+                .get(index)
+                .map_or_else(Uuid::new_v4, |member| member.id)
+        };
+        ids.push(item_id);
+        db.execute("INSERT INTO item (id,zone,storage,kind,title,searchText,sourceApp,sourceAppName,contentHash,
+                        byteSize,health,bookmark,lastKnownPath,blobHash,originalPath,parentRowID,
+                        isSensitive,isPreviewOnly,createdAt,lastUsedAt,useCount,syncVersion)
+                        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,0,0,?17,?17,0,0)",
+                params![item_id.as_bytes(),zone.as_db_value(),mode,file.kind,file.name,file.path,source_app,
+                    source_app_name,fingerprint,bytes,health,file.bookmark,path,file.hash,original,parent,now])?;
+    }
+    let id = parent.unwrap_or_else(|| db.last_insert_rowid());
+    Ok((id, ids))
 }
 
 fn duplicate_files(

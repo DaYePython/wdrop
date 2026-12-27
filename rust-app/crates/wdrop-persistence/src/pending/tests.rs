@@ -58,7 +58,55 @@ fn capture(text: &str, captured_at: DateTime<Utc>) -> PendingClipboardCapture {
         file_paths: Vec::new(),
         source_app: Some("com.example.editor".into()),
         source_app_name: Some("Editor".into()),
+        allow_external_processing: true,
     }
+}
+
+#[test]
+fn external_processing_opt_out_survives_pending_capture_restart() {
+    let root = tempdir().unwrap();
+    let mut original = capture("keep only in local history", Utc::now());
+    original.allow_external_processing = false;
+    let store = PendingClipboardStore::lock(root.path()).unwrap();
+    let record = store.persist(&original, 1).unwrap().unwrap();
+    assert!(
+        !store
+            .read(&record)
+            .unwrap()
+            .capture
+            .allow_external_processing
+    );
+    drop(store);
+
+    let restarted = PendingClipboardStore::lock(root.path()).unwrap();
+    let record = restarted.records().unwrap().pop().unwrap();
+    assert!(
+        !restarted
+            .read(&record)
+            .unwrap()
+            .capture
+            .allow_external_processing
+    );
+}
+
+#[test]
+fn legacy_pending_manifest_defaults_to_external_processing_allowed() {
+    let root = tempdir().unwrap();
+    let store = PendingClipboardStore::lock(root.path()).unwrap();
+    let capture = capture("legacy pending text", Utc::now());
+    store.persist(&capture, 1).unwrap();
+    let manifest = store.pending_path(capture.capture_id).join("manifest.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("allow_external_processing");
+    fs::write(&manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+
+    let migrated = store.records().unwrap().pop().unwrap();
+    let capture = store.read(&migrated).unwrap().capture;
+    assert!(capture.allow_external_processing);
 }
 
 #[test]

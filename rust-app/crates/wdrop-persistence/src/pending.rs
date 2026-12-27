@@ -27,6 +27,7 @@ pub struct PendingClipboardCapture {
     pub file_paths: Vec<PathBuf>,
     pub source_app: Option<String>,
     pub source_app_name: Option<String>,
+    pub allow_external_processing: bool,
 }
 
 impl PendingClipboardCapture {
@@ -202,6 +203,7 @@ impl DatabaseWriter {
             source_app: capture.source_app.as_deref(),
             source_app_name: capture.source_app_name.as_deref(),
             pending: true,
+            allow_external_processing: capture.allow_external_processing,
         };
         if !capture.file_paths.is_empty() {
             self.store_files(
