@@ -110,6 +110,11 @@ impl PasteRequest {
         Ok(self)
     }
 
+    pub fn write_copy(self, formats: &[Representation]) -> Result<Self, String> {
+        write_clipboard(formats).map_err(|error| error.to_string())?;
+        Ok(self)
+    }
+
     pub fn finish(self) -> PasteOutcome {
         #[cfg(windows)]
         if let Some(target) = self.target

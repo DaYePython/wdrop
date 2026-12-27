@@ -536,24 +536,33 @@ impl SheetWindow {
                 return;
             };
             let entries = self.native_card_entries(&popup.entries);
-            let generation = self.generation;
             let targets = self.selection.ordered.clone();
+            let target_ids: Vec<_> = targets
+                .iter()
+                .filter_map(|&i| self.items().get(i))
+                .map(|item| (item.row_id, item.id))
+                .collect();
             cx.spawn_in(window, async move |weak, cx| {
                 let selected = Platform::popup_above(entries, screen).await;
                 let _ = weak.update_in(cx, |sheet, window, cx| {
-                    if !sheet.shown
-                        || sheet.generation != generation
-                        || !sheet
-                            .popup
-                            .as_ref()
-                            .is_some_and(|p| p.menu == Menu::Cards && p.position == anchor)
-                    {
+                    if !sheet.shown {
                         return;
                     }
-                    if let Some(command) = selected
-                        && sheet.selection.ordered == targets
-                    {
-                        sheet.invoke(command, window, cx);
+                    if let Some(command) = selected {
+                        let resolved: Vec<_> = target_ids
+                            .iter()
+                            .filter_map(|(row_id, id)| {
+                                sheet
+                                    .items()
+                                    .iter()
+                                    .find(|item| item.row_id == *row_id && item.id == *id)
+                                    .cloned()
+                            })
+                            .collect();
+                        if !resolved.is_empty() {
+                            sheet.popup = None;
+                            sheet.invoke_for(command, Some(resolved), window, cx);
+                        }
                     } else {
                         sheet.close_card_menu();
                         cx.notify();
@@ -601,12 +610,58 @@ impl SheetWindow {
         let Some(popup) = self.popup.take() else {
             return;
         };
+        self.run_command(command, None, popup.position, window, cx);
+    }
+
+    fn invoke_for(
+        &mut self,
+        command: Command,
+        targets: Option<Vec<wdrop_persistence::ItemSummary>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = self
+            .popup
+            .take()
+            .map_or_else(|| point(px(0.), px(0.)), |popup| popup.position);
+        self.run_command(command, targets, position, window, cx);
+    }
+
+    fn run_command(
+        &mut self,
+        command: Command,
+        targets: Option<Vec<wdrop_persistence::ItemSummary>>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(items) = &targets {
+            let indices: Vec<usize> = items
+                .iter()
+                .filter_map(|target| {
+                    self.items()
+                        .iter()
+                        .position(|item| item.row_id == target.row_id && item.id == target.id)
+                })
+                .collect();
+            if indices.is_empty() {
+                cx.notify();
+                return;
+            }
+            self.selection.select(indices[0]);
+            for &index in &indices[1..] {
+                self.selection.click(index, true, false);
+            }
+        }
         match command {
             Command::Browse(choice) => self.choose(choice, cx),
-            Command::Submenu(menu) => self.show_card_menu(menu, popup.position),
+            Command::Submenu(menu) => self.show_card_menu(menu, position),
             Command::Transform(transform) => self.paste_transformed(transform, window, cx),
             Command::Paste(plain) => self.export_selection(None, true, plain, window, cx),
-            Command::Copy => self.export_selection(None, false, false, window, cx),
+            Command::Copy => match targets {
+                Some(items) => self.export_menu_items(items, false, window, cx),
+                None => self.export_selection(None, false, false, window, cx),
+            },
             Command::Change(action) => self.change_cards(action, window, cx),
             Command::Preview => {
                 if self.quick_look.is_none() {
@@ -619,7 +674,10 @@ impl SheetWindow {
             Command::File(action) => self.storage_action(action, window, cx),
             Command::Open => self.open_card(false, window, cx),
             Command::Reveal => self.open_card(true, window, cx),
-            Command::CopyPaths => self.copy_paths(window, cx),
+            Command::CopyPaths => match targets {
+                Some(items) => self.copy_paths_for(items, window, cx),
+                None => self.copy_paths(window, cx),
+            },
         }
         cx.notify();
     }
