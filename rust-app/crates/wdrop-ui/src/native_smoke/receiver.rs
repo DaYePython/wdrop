@@ -233,7 +233,11 @@ async fn drag_out(
         );
         check(
             wait_until(&handle, cx, |s| {
-                ended.exists() && !s.drag.active && !s.mutation_busy
+                ended.exists()
+                    && !s.drag.active
+                    && !s.mutation_busy
+                    && !s.motion.exiting()
+                    && panel.isVisible() != remove
             })
             .await,
             "card drag ended",

@@ -1,5 +1,8 @@
 use super::*;
-use objc2_app_kit::{NSAutoresizingMaskOptions as Mask, NSResponder, NSView};
+use objc2_app_kit::{
+    NSAnimatablePropertyContainer, NSAnimationContext, NSAutoresizingMaskOptions as Mask,
+    NSResponder, NSView,
+};
 use objc2_foundation::NSRect;
 
 #[path = "targets.rs"]
@@ -19,6 +22,7 @@ struct SheetState {
     collections: Box<dyn Fn() -> Vec<Collection>>,
     session: RefCell<Option<Session>>,
     overlay: RefCell<Option<Retained<NSView>>>,
+    indicator: Cell<Option<NSRect>>,
     shake: Cell<Option<u64>>,
     accepted: Cell<bool>,
 }
@@ -73,8 +77,15 @@ impl SheetDropView {
 
     fn end(&self) {
         self.ivars().session.take();
+        self.ivars().indicator.set(None);
         if let Some(overlay) = self.ivars().overlay.take() {
-            overlay.removeFromSuperview();
+            NSAnimationContext::beginGrouping();
+            let context = NSAnimationContext::currentContext();
+            context.setDuration(0.16);
+            overlay.animator().setAlphaValue(0.);
+            let remove = block2::RcBlock::new(move || overlay.removeFromSuperview());
+            context.setCompletionHandler(Some(&remove));
+            NSAnimationContext::endGrouping();
         }
     }
 
@@ -170,6 +181,7 @@ impl StatusItem {
             collections: Box::new(collections),
             session: RefCell::default(),
             overlay: RefCell::default(),
+            indicator: Cell::new(None),
             shake: Cell::new(None),
             accepted: Cell::new(false),
         });

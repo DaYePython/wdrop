@@ -261,7 +261,7 @@ impl Preview {
         let area = window.viewport_size();
         let zoom = image.viewport.scale(area);
         if matches!(key, "escape" | "space") || (primary && key == "w") {
-            window.remove_window();
+            self.dismiss(window, cx);
         } else if primary && !mods.alt {
             match key {
                 "=" | "+" => image
@@ -470,7 +470,7 @@ impl ImageCanvas {
                 .justify_center()
                 .cursor_pointer()
                 .text_color(tint)
-                .hover(|style| style.bg(tab_track_color(dark)))
+                .feedback(tab_track_color(dark), 16.)
                 .tooltip(management_settings::controls::help(
                     localized(title, chinese, false).to_owned(),
                     dark,
@@ -486,7 +486,7 @@ impl ImageCanvas {
         };
         let separator = || div().w(px(1.)).h(px(18.)).bg(card_border_color(dark));
         let percent = format!("{}%", (self.viewport.scale(area) * 100.).round() as i32);
-        div()
+        let bar = div()
             .absolute()
             .bottom(px(20.))
             .w_full()
@@ -566,7 +566,11 @@ impl ImageCanvas {
                             self.enabled,
                         ))
                     }),
-            )
+            );
+        motion::enter("image-tools", motion::SNAPPY, move |amount| {
+            bar.opacity(amount.clamp(0., 1.))
+                .bottom(px(20. - motion::distance(6. * (1. - amount))))
+        })
     }
 
     pub(super) fn render(

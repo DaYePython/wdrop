@@ -64,22 +64,17 @@ impl ManagementWindow {
                     },
                 };
                 let active = self.sort.field == field;
-                let chevron = if self.sort.ascending {
-                    "chevron.up"
-                } else {
-                    "chevron.down"
-                };
                 cell(field)
                     .id(key)
                     .debug_selector(|| format!("sort-{key}"))
                     .gap(px(3.))
                     .cursor_pointer()
                     .rounded(px(4.))
-                    .hover(|el| el.bg(tab_track_color(dark)))
+                    .feedback(tab_track_color(dark), 4.)
                     .when(!active, |el| el.text_color(secondary_text_color(dark)))
                     .child(div().truncate().child(self.t(key)))
                     .when(active, |el| {
-                        el.child(symbol(chevron, if dark { 0xdddddf } else { 0x404043 }, 9.))
+                        el.child(motion::chevron(self.sort.ascending, 8., 180.))
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -133,10 +128,21 @@ impl ManagementWindow {
             .flex()
             .items_center()
             .text_size(px(12.))
-            .when(selected, |el| {
-                el.bg(rgb(if dark { 0x235aaf } else { 0x0065cf }))
-                    .text_color(rgb(0xffffff))
-            });
+            .relative()
+            .child(motion::animate(
+                "row-selection",
+                selected as u8 as f32,
+                motion::HOVER,
+                move |amount| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(6.))
+                        .bg(rgb(if dark { 0x235aaf } else { 0x0065cf }))
+                        .opacity(amount)
+                },
+            ))
+            .when(selected, |el| el.text_color(rgb(0xffffff)));
         if item.is_sensitive {
             row = row.child(
                 cell(Title)
@@ -224,7 +230,7 @@ impl ManagementWindow {
             );
         self.browser_item(item.row_id, row, cx)
             .debug_selector(|| format!("row-{index}"))
-            .when(!selected, |el| el.hover(|el| el.bg(tab_track_color(dark))))
+            .when(!selected, |el| el.feedback(tab_track_color(dark), 6.))
     }
 }
 

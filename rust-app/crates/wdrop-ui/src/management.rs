@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, FontWeight, MouseButton, MouseDownEvent, Window, WindowAppearance, WindowBounds,
     WindowOptions, div, rgb, rgba, size,
 };
+use motion::Feedback;
 use std::{collections::HashSet, path::Path};
 use wdrop_persistence::{
     DatabaseWriter, ItemQuery, ManagementAction, QueryScope, QuerySort, QuerySortField,
@@ -185,6 +186,7 @@ pub(super) struct ManagementWindow {
     anchor: Option<i64>,
     sidebar_focus: FocusHandle,
     browser: browser::Browser,
+    displayed: Option<(Browse, QuerySort)>,
     browse: Browse,
     facets: ItemFacets,
     filter_date: DateTime<chrono::Local>,
@@ -268,6 +270,7 @@ impl ManagementWindow {
             anchor: None,
             sidebar_focus: cx.focus_handle(),
             browser: browser::Browser::default(),
+            displayed: None,
             browse: Browse::new(Scope::Library),
             facets: ItemFacets::default(),
             filter_date: chrono::Local::now(),
@@ -632,6 +635,7 @@ impl ManagementWindow {
                             .map(|row| (row.row_id, row.id))
                             .collect();
                         this.rows = snapshot.rows;
+                        this.displayed = Some((this.browse.clone(), this.sort));
                         this.total = snapshot.total;
                         this.selected = this
                             .rows
@@ -746,6 +750,23 @@ impl Render for ManagementWindow {
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
+        let selection = motion::presence(
+            window,
+            cx,
+            "bulk-actions",
+            (!self.selected.is_empty()).then_some(self.selected.len()),
+            motion::SELECTION,
+        );
+        let filter_bar = motion::presence(
+            window,
+            cx,
+            "active-filters",
+            self.browse.filtered().then(|| self.browse.clone()),
+            motion::SNAPPY,
+        );
+        let page_progress =
+            motion::changed(window, cx, "manager-section", self.section.clone(), false);
+        let notice = motion::notice(window, cx, self.notice.as_deref());
         let content = match self.section {
             Section::Settings(page) => div()
                 .size_full()
@@ -757,13 +778,39 @@ impl Render for ManagementWindow {
                 .flex()
                 .flex_col()
                 .size_full()
-                .child(self.toolbar(dark, cx))
-                .when(self.browse.filtered(), |body| {
-                    body.child(self.active_filters(dark, cx))
+                .child(self.toolbar(dark, window, cx))
+                .when_some(filter_bar, |body, (filters, amount)| {
+                    body.child(
+                        div()
+                            .relative()
+                            .h(px(30. * amount))
+                            .w_full()
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .opacity(amount)
+                            .child(self.active_filters(&filters, dark, cx))
+                            .when(!self.browse.filtered(), |strip| {
+                                strip.child(div().absolute().inset_0().occlude())
+                            }),
+                    )
                 })
                 .child(self.browser_content(dark, cx))
-                .when(!self.selected.is_empty(), |body| {
-                    body.child(self.selection_bar(dark, cx))
+                .when_some(selection, |body, (count, amount)| {
+                    body.child(
+                        div()
+                            .relative()
+                            .h(px(50. * amount))
+                            .flex_shrink_0()
+                            .opacity(amount)
+                            .child(
+                                self.selection_bar(count, dark, cx)
+                                    .relative()
+                                    .top(px(motion::distance(12. * (1. - amount)))),
+                            )
+                            .when(self.selected.is_empty(), |slot| {
+                                slot.child(div().absolute().inset_0().occlude())
+                            }),
+                    )
                 })
                 .child(self.status_bar(dark, cx))
                 .into_any_element(),
@@ -778,11 +825,19 @@ impl Render for ManagementWindow {
             .text_size(px(13.))
             .text_color(primary_text_color(dark))
             .bg(rgb(if dark { 0x242426 } else { 0xffffff }))
-            .child(self.sidebar(dark, cx))
-            .child(div().flex_1().min_w_0().h_full().child(content))
-            .when_some(self.notice.clone(), |el, notice| {
+            .child(self.sidebar(dark, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .opacity(page_progress)
+                    .child(content),
+            )
+            .when_some(notice, |el, (notice, opacity)| {
                 el.child(
                     div()
+                        .opacity(opacity)
                         .absolute()
                         .bottom(px(42.))
                         .left(px(240.))
@@ -806,7 +861,7 @@ impl Render for ManagementWindow {
                 root.child(self.confirmation_overlay(dark, cx))
             })
             .when(self.text_prompt.is_some(), |root| {
-                root.child(self.text_prompt_overlay(dark, cx))
+                root.child(self.text_prompt_overlay(dark, window, cx))
             })
     }
 }

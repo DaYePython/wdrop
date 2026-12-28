@@ -1,4 +1,5 @@
 use super::bridge;
+use crate::motion::{self, Feedback};
 use crate::theme::{card_border_color, card_fill_color, primary_text_color, secondary_text_color};
 use gpui::{
     App, Context, FocusHandle, IntoElement, ParentElement, Render, Styled, Window,
@@ -33,6 +34,7 @@ fn exclusion_summary(apps: usize, collections: usize, chinese: bool) -> String {
 
 pub(super) struct AgentApproval {
     card: ApprovalCard,
+    dismissal: Option<gpui::Task<()>>,
     chinese: bool,
     focus: FocusHandle,
 }
@@ -53,6 +55,7 @@ impl AgentApproval {
         .detach();
         Self {
             card,
+            dismissal: None,
             chinese,
             focus,
         }
@@ -125,6 +128,19 @@ impl Render for AgentApproval {
             .label("Times out in %llds")
             .replace("%lld", &remaining.ceil().to_string());
         let card_id = self.card.id;
+        let entering = motion::changed(window, cx, "approval", card_id, true);
+        let closing = self.dismissal.is_some();
+        let exit = motion::value(
+            window,
+            cx,
+            "approval-exit",
+            closing as u8 as f32,
+            motion::HOVER,
+        );
+        let visible = entering * (1. - exit);
+        let tick = motion::PROGRESS.duration().as_secs_f64();
+        let fraction = ((remaining / tick).floor() * tick / 30.).min(1.) as f32;
+        let fraction = motion::value(window, cx, card_id, fraction, motion::PROGRESS);
         let verified = self.card.record.signing_identifier.is_some();
         let identity = self
             .card
@@ -144,6 +160,7 @@ impl Render for AgentApproval {
                 .py(px(6.))
                 .rounded(px(7.))
                 .cursor_pointer()
+                .feedback(gpui::rgba(0x88888828), 7.)
                 .text_size(px(12.))
                 .text_color(if primary {
                     gpui::rgba(0xffffffff)
@@ -166,6 +183,9 @@ impl Render for AgentApproval {
             .child(
                 div()
                     .w(px(400.))
+                    .opacity(visible)
+                    .relative()
+                    .top(px(motion::distance((1. - visible) * 10.)))
                     .p(px(16.))
                     .flex()
                     .flex_col()
@@ -272,10 +292,13 @@ impl Render for AgentApproval {
                     .child(
                         div()
                             .h(px(3.))
-                            .w(gpui::relative((remaining / 30.).min(1.) as f32))
+                            .w(gpui::relative(fraction))
                             .bg(gpui::rgb(if verified { 0x0a84ff } else { 0xff9f0a })),
                     ),
             )
+            .when(closing, |root| {
+                root.child(div().absolute().inset_0().occlude())
+            })
     }
 }
 
@@ -286,6 +309,7 @@ pub(super) fn present(cx: &mut App, card: ApprovalCard) {
         .find_map(|window| window.downcast::<AgentApproval>())
     {
         let _ = handle.update(cx, |view, _, cx| {
+            view.dismissal = None;
             view.card = card;
             cx.notify();
         });
@@ -318,7 +342,23 @@ pub(super) fn dismiss(cx: &mut App) {
         .into_iter()
         .filter_map(|window| window.downcast::<AgentApproval>())
     {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        let _ = handle.update(cx, |view, window, cx| {
+            if view.dismissal.is_some() {
+                return;
+            }
+            let card = view.card.id;
+            view.dismissal = Some(cx.spawn_in(window, async move |weak, cx| {
+                cx.background_executor()
+                    .timer(motion::HOVER.duration())
+                    .await;
+                let _ = weak.update_in(cx, |view, window, _| {
+                    if view.card.id == card && view.dismissal.is_some() {
+                        window.remove_window();
+                    }
+                });
+            }));
+            cx.notify();
+        });
     }
 }
 

@@ -5,8 +5,9 @@ use objc2::{
     rc::Retained,
 };
 use objc2_app_kit::{
-    NSBackingStoreType, NSImage, NSImageCacheMode, NSImageView, NSPanel, NSScrollView,
-    NSStatusWindowLevel, NSTextView, NSView, NSWindow, NSWindowStyleMask,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSImage,
+    NSImageCacheMode, NSImageView, NSPanel, NSScrollView, NSStatusWindowLevel, NSTextView, NSView,
+    NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL};
 
@@ -139,7 +140,10 @@ impl SheetWindow {
     }
 
     pub(super) fn toggle_preview(&mut self, cx: &mut Context<Self>) {
-        if self.quick_look.take().is_none() && !self.loading && self.selection.current().is_some() {
+        if self.quick_look.is_some() {
+            return self.close_preview(cx);
+        }
+        if !self.loading && self.selection.current().is_some() {
             self.quick_look = Some(QuickLook::default());
         }
         cx.notify();
@@ -218,7 +222,33 @@ impl SheetWindow {
     }
 
     pub(super) fn close_preview(&mut self, cx: &mut Context<Self>) {
-        self.quick_look = None;
+        if let Some(mut preview) = self.quick_look.take()
+            && let Some(panel) = preview.panel.as_ref()
+            && panel.isVisible()
+            && self.shown
+            && self
+                .selection
+                .current()
+                .and_then(|index| self.items().get(index))
+                .is_some_and(|item| {
+                    !item.is_sensitive && preview.selection == Some((self.generation, item.row_id))
+                })
+        {
+            preview.commands = None;
+            panel.setIgnoresMouseEvents(true);
+            NSAnimationContext::beginGrouping();
+            NSAnimationContext::currentContext()
+                .setDuration(motion::HOVER.duration().as_secs_f64());
+            panel.animator().setAlphaValue(0.);
+            NSAnimationContext::endGrouping();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor()
+                    .timer(motion::HOVER.duration())
+                    .await;
+                drop(preview);
+            })
+            .detach();
+        }
         cx.notify();
     }
 }
@@ -230,6 +260,19 @@ fn native_frame(bitmap: card_media::Bitmap) -> Retained<NSImage> {
 }
 
 impl QuickLook {
+    fn appear(panel: &NSPanel, key: bool) {
+        panel.setAlphaValue(0.);
+        if key {
+            panel.makeKeyAndOrderFront(None);
+        } else {
+            panel.orderFront(None);
+        }
+        NSAnimationContext::beginGrouping();
+        NSAnimationContext::currentContext().setDuration(motion::FADE.duration().as_secs_f64());
+        panel.animator().setAlphaValue(1.);
+        NSAnimationContext::endGrouping();
+    }
+
     fn show(
         &mut self,
         sheet: NSRect,
@@ -295,7 +338,7 @@ impl QuickLook {
                     }
                 }
             }));
-            panel.makeKeyAndOrderFront(None);
+            Self::appear(&panel, true);
             self.panel = Some(panel);
             return;
         }
@@ -305,7 +348,7 @@ impl QuickLook {
                 FilePreview::new(&path, NSRect::new(NSPoint::new(0., 0.), frame.size))
         {
             panel.setContentView(Some(&view.0));
-            panel.orderFront(None);
+            Self::appear(&panel, false);
             self.file = Some(view);
             self.panel = Some(panel);
             return;
@@ -321,7 +364,7 @@ impl QuickLook {
             view.setTextContainerInset(NSSize::new(12., 12.));
         }
         panel.setContentView(Some(&scroll));
-        panel.orderFront(None);
+        Self::appear(&panel, false);
         self.panel = Some(panel);
     }
 }

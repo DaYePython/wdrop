@@ -26,6 +26,7 @@ mod loading;
 mod management;
 mod management_settings;
 mod menus;
+mod motion;
 #[cfg(all(feature = "native-smoke", target_os = "macos"))]
 pub mod native_smoke;
 mod platform;
@@ -33,6 +34,7 @@ mod platform;
 #[cfg_attr(not(target_os = "macos"), path = "platform/desktop/preview.rs")]
 mod preview;
 mod services;
+mod sheet_motion;
 mod sheet_state;
 mod sheet_view;
 mod symbol;
@@ -203,6 +205,9 @@ fn open_sheet(
                     cx,
                 );
                 sheet.native = true;
+                if initially_shown {
+                    sheet.begin_presentation(window, cx);
+                }
                 cx.observe_window_activation(window, |this, window, cx| {
                     #[cfg(target_os = "macos")]
                     if this.preview_is_visible() {
@@ -246,6 +251,7 @@ struct SheetWindow {
     database: PathBuf,
     native: bool,
     shown: bool,
+    motion: sheet_motion::SheetMotion,
     chinese: bool,
     size: SheetCardSize,
     layout: CardLayout,
@@ -360,6 +366,7 @@ impl SheetWindow {
             database,
             native: false,
             shown,
+            motion: Default::default(),
             chinese,
             size,
             layout: size.into(),
@@ -438,8 +445,7 @@ impl SheetWindow {
                         eprintln!("无法显示底部栏：{error}");
                         let _ = weak.update(cx, |sheet, cx| {
                             sheet.shown = false;
-                            sheet.drop_session = None;
-                            cx.notify();
+                            sheet.finish_hiding(cx);
                         });
                     }
                 })
@@ -447,11 +453,12 @@ impl SheetWindow {
             });
         #[cfg(not(windows))]
         let result = {
-            let _ = (activate, cx);
+            let _ = activate;
             Platform::show_sheet(window, self.layout.window_height())
         };
         if let Err(error) = result {
             self.shown = false;
+            self.finish_hiding(cx);
             eprintln!("Cannot present Sheet: {error}");
         }
     }
@@ -474,7 +481,9 @@ impl SheetWindow {
         if self.shown {
             return;
         }
+        self.begin_presentation(window, cx);
         if self.browse.scope.zone() != tab {
+            self.release_cards(cx);
             self.browse = Browse::new(tab.into());
             self.query.clear();
         }
@@ -500,14 +509,12 @@ impl SheetWindow {
             return;
         }
         if self.native {
-            if let Err(error) = Platform::hide_sheet(window) {
+            if let Err(error) = Platform::begin_sheet_dismissal(window) {
                 eprintln!("Cannot hide Sheet: {error}");
                 return;
             }
             Platform::remember_sheet_tab(self.browse.scope.zone());
         }
-        #[cfg(windows)]
-        Platform::end_sheet_drop(window);
         self.shown = false;
         if !self.drag.active {
             self.drag = drag::CardGesture::default();
@@ -519,16 +526,26 @@ impl SheetWindow {
         self.cancel_queries();
         self.observation = None;
         self.popup = None;
-        self.expanded = None;
         self.hovered = None;
         self.command_held = false;
+        window.focus(&self.focus_handle);
+        self.begin_dismissal(window, cx);
+        cx.notify();
+    }
+
+    fn release_cards(&mut self, cx: &mut Context<Self>) {
+        self.expanded = None;
         self.retain_sheet_images(cx);
         self.rows.clear();
         self.header_colors.clear();
         self.previews.clear();
         self.selection.reset(0);
+    }
+
+    fn finish_hiding(&mut self, cx: &mut Context<Self>) {
+        self.release_cards(cx);
         self.drop_session = None;
-        window.focus(&self.focus_handle);
+        self.motion = Default::default();
         cx.notify();
     }
 
@@ -554,7 +571,7 @@ impl SheetWindow {
             return;
         }
         self.selection.step(self.items().len(), delta, extend);
-        self.reveal_selection();
+        self.scroll_to_selection(cx);
         cx.notify();
     }
 

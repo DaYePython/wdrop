@@ -19,6 +19,10 @@ thread_local! {
 }
 
 impl PlatformCapabilities {
+    pub fn prefers_reduced_motion() -> bool {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+
     /// An asynchronous import may finish after the Sheet was hidden and reopened.
     pub fn sheet_presentation() -> u64 {
         PRESENTATION.get()
@@ -57,6 +61,8 @@ impl PlatformCapabilities {
         PRESENTATION.set(Self::sheet_presentation().wrapping_add(1));
         update_sheet(window, move |panel, view| {
             Self::configure_sheet_window(panel);
+            panel.setIgnoresMouseEvents(false);
+            panel.setAlphaValue(1.);
             panel.setFrame_display(frame, false);
             panel.makeKeyAndOrderFront(None);
             // Changing the window style can leave the panel itself as first responder.
@@ -67,9 +73,36 @@ impl PlatformCapabilities {
 
     /// Hide without disposing the GPUI view, so the same panel can be presented again.
     pub fn hide_sheet(window: &gpui::Window) -> Result<(), String> {
+        Self::begin_sheet_dismissal(window)?;
+        Self::finish_sheet_dismissal(window)
+    }
+
+    pub fn begin_sheet_dismissal(window: &gpui::Window) -> Result<(), String> {
         PRESENTATION.set(Self::sheet_presentation().wrapping_add(1));
         Self::end_sheet_drop(window);
-        update_sheet(window, |panel, _| panel.orderOut(None))
+        update_sheet(window, |panel, _| {
+            panel.setIgnoresMouseEvents(true);
+            if panel.isKeyWindow() {
+                let app = NSApplication::sharedApplication(panel.mtm());
+                let external = objc2_app_kit::NSWorkspace::sharedWorkspace()
+                    .frontmostApplication()
+                    .is_some_and(|target| target.processIdentifier() != std::process::id() as i32);
+                if external {
+                    app.deactivate();
+                } else if let Some(main) = app.mainWindow()
+                    && &*main != panel
+                {
+                    main.makeKeyWindow();
+                }
+            }
+        })
+    }
+
+    pub fn finish_sheet_dismissal(window: &gpui::Window) -> Result<(), String> {
+        update_sheet(window, |panel, _| {
+            panel.orderOut(None);
+            panel.setIgnoresMouseEvents(false);
+        })
     }
 
     /// Swift ItemCard's `.relative(presentation: .named)`, with both dates in Unix seconds.

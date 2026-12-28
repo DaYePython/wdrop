@@ -9,12 +9,7 @@ fn category_chevron(expanded: bool, tint: u32) -> impl IntoElement {
         .items_center()
         .justify_center()
         .text_color(rgb(tint))
-        .child(crate::symbol::rotated_symbol_canvas(
-            "chevron.right",
-            9.,
-            SymbolWeight::Bold,
-            if expanded { 90. } else { 0. },
-        ))
+        .child(motion::chevron(expanded, 9., 90.))
 }
 
 impl ManagementWindow {
@@ -206,7 +201,12 @@ impl ManagementWindow {
         }
     }
 
-    pub(super) fn sidebar(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn sidebar(
+        &self,
+        dark: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut rows = div()
             .id("management-sidebar-scroll")
             .flex_1()
@@ -306,15 +306,28 @@ impl ManagementWindow {
                             })),
                     ),
                 );
-                if self.categories_expanded {
+                let expanded = motion::value(
+                    window,
+                    cx,
+                    "category-rows",
+                    self.categories_expanded as u8 as f32,
+                    motion::SNAPPY,
+                );
+                if self.categories_expanded || expanded > 0. {
                     for (key, count) in &self.categories {
-                        rows = rows.child(self.sidebar_row(
+                        let row = self.sidebar_row(
                             Section::Category(key.clone()),
                             "tag",
                             *count,
                             dark,
                             cx,
-                        ));
+                        );
+                        rows = rows.child(
+                            row.h(px(30. * expanded.max(0.)))
+                                .mb(px(-2. * (1. - expanded)))
+                                .overflow_hidden()
+                                .opacity(expanded.clamp(0., 1.)),
+                        );
                     }
                 }
             }
@@ -339,7 +352,11 @@ impl ManagementWindow {
                 }
             }
         }
+        let pill = motion::Pill::default();
         let mut picker = div()
+            .id("management-area")
+            .relative()
+            .child(pill.background(rgb(if dark { 0x56565a } else { 0xffffff }), motion::SNAPPY))
             .flex()
             .gap(px(2.))
             .p(px(2.))
@@ -373,10 +390,9 @@ impl ManagementWindow {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(color)
+                    .relative()
                     .when(active, |el| {
-                        el.bg(rgb(if dark { 0x56565a } else { 0xffffff }))
-                            .shadow_sm()
-                            .font_weight(FontWeight::MEDIUM)
+                        el.child(pill.anchor()).font_weight(FontWeight::MEDIUM)
                     })
                     .child(symbol(icon, if dark { 0xd8d8dd } else { 0x454549 }, 13.))
                     .child(self.t(label))
@@ -431,11 +447,22 @@ impl ManagementWindow {
             .rounded(px(7.))
             .cursor_pointer()
             .text_size(px(13.))
-            .when(active, |el| {
-                el.bg(rgb(if dark { 0x29364f } else { 0xdce8fc }))
-                    .font_weight(FontWeight::MEDIUM)
-            })
-            .when(!active, |el| el.hover(|el| el.bg(tab_track_color(dark))))
+            .relative()
+            .child(motion::animate(
+                "row-active",
+                active as u8 as f32,
+                motion::FADE,
+                move |amount| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(7.))
+                        .opacity(amount)
+                        .bg(rgb(if dark { 0x29364f } else { 0xdce8fc }))
+                },
+            ))
+            .when(active, |el| el.font_weight(FontWeight::MEDIUM))
+            .when(!active, |el| el.feedback(tab_track_color(dark), 7.))
             .child(sized_symbol(
                 icon,
                 rgb(tint),
@@ -533,7 +560,15 @@ impl ManagementWindow {
             .child(self.t(detail))
     }
 
-    pub(super) fn toolbar(&self, dark: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn toolbar(&self, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let focused = self.search_input.read(cx).focus_handle().is_focused(window);
+        let focus = motion::value(
+            window,
+            cx,
+            "search-focus",
+            focused as u8 as f32,
+            motion::FADE,
+        );
         let tint = if dark { 0xe3e3e8 } else { 0x37373c };
         let control = |id: &'static str, icon, active| {
             div()
@@ -551,7 +586,7 @@ impl ManagementWindow {
                 } else {
                     tab_track_color(dark)
                 })
-                .hover(|el| el.bg(rgba(0x88888858)))
+                .feedback(rgba(0x88888838), 12.)
                 .text_color(rgb(if active { 0x0a84ff } else { tint }))
                 .child(control_symbol(icon, 11, SymbolWeight::Medium).w(px(16.)))
         };
@@ -607,7 +642,11 @@ impl ManagementWindow {
                     .on_click(cx.listener(|m, _, _, cx| m.sort_menu(cx))),
             );
         }
+        let pill = motion::Pill::default();
         let mut layouts = div()
+            .id("management-layout")
+            .relative()
+            .child(pill.background(selected_tab_color(dark), motion::SNAPPY))
             .flex()
             .flex_shrink_0()
             .rounded_full()
@@ -621,10 +660,10 @@ impl ManagementWindow {
                 control(label, name, false)
                     .w(px(23.))
                     .h(px(20.))
-                    .bg(if self.layout == layout {
-                        selected_tab_color(dark)
-                    } else {
-                        rgba(0)
+                    .relative()
+                    .bg(rgba(0))
+                    .when(self.layout == layout, |control| {
+                        control.child(pill.anchor())
                     })
                     .on_click(cx.listener(move |m, _, _, cx| m.set_layout(layout, cx))),
             );
@@ -645,6 +684,8 @@ impl ManagementWindow {
             .child(
                 div()
                     .id("management-search")
+                    .border_1()
+                    .border_color(motion::mix(rgba(0), rgba(0x0a84ff99), focus))
                     .w(px(210.))
                     .min_w(px(100.))
                     .h(px(24.))
@@ -845,8 +886,13 @@ impl ManagementWindow {
         self.restart_query(cx);
     }
 
-    pub(super) fn active_filters(&self, dark: bool, cx: &mut Context<Self>) -> Div {
-        let f = &self.browse.filter;
+    pub(super) fn active_filters(
+        &self,
+        browse: &Browse,
+        dark: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let f = &browse.filter;
         let labels = [
             f.kind
                 .map(|k| (self.t(menus::kind_key(k)), Choice::Kind(k))),
@@ -861,7 +907,7 @@ impl ManagementWindow {
             f.source_app
                 .as_ref()
                 .map(|id| (self.source_label(id), Choice::Source(None))),
-            self.browse
+            browse
                 .period
                 .map(|period| (self.t(period.title()), Choice::Time(None))),
         ];
@@ -873,26 +919,32 @@ impl ManagementWindow {
             .h(px(30.))
             .items_center()
             .text_size(px(11.));
-        for (index, (title, choice)) in labels.into_iter().flatten().enumerate() {
-            strip = strip.child(
-                div()
-                    .id(("filter-chip", index))
-                    .rounded_full()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .bg(rgba(0x0a84ff28))
-                    .min_w_0()
-                    .max_w(px(150.))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .cursor_pointer()
-                    .child(div().min_w_0().truncate().child(title))
-                    .child(tinted_symbol("xmark", secondary_text_color(dark), 9.))
-                    .on_click(
-                        cx.listener(move |m, _, _, cx| m.choose_filter(Some(choice.clone()), cx)),
-                    ),
-            );
+        for (index, label) in labels.into_iter().enumerate() {
+            let Some((title, choice)) = label else {
+                continue;
+            };
+            let chip = div()
+                .id(("filter-chip", index))
+                .rounded_full()
+                .px(px(8.))
+                .py(px(3.))
+                .bg(rgba(0x0a84ff28))
+                .min_w_0()
+                .max_w(px(150.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .cursor_pointer()
+                .child(motion::Label(title))
+                .child(tinted_symbol("xmark", secondary_text_color(dark), 9.))
+                .on_click(
+                    cx.listener(move |m, _, _, cx| m.choose_filter(Some(choice.clone()), cx)),
+                );
+            strip = strip.child(motion::enter(
+                ("filter-in", index),
+                motion::FADE,
+                move |amount| chip.opacity(amount).max_w(px(150. * amount)),
+            ));
         }
         strip.child(
             div()

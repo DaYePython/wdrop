@@ -58,6 +58,16 @@ pub(crate) fn key(panel: &NSWindow, text: &str, code: u16, cmd: bool) {
         let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             kind, NSPoint::ZERO, flags, 0., panel.windowNumber(), None, &chars, &chars, false, code,
         ).unwrap();
+        if cmd
+            && kind == NSEventType::KeyDown
+            && app.keyWindow().is_none()
+            && panel
+                .firstResponder()
+                .is_some_and(|view| view.performKeyEquivalent(&event))
+        {
+            println!("Dispatched ⌘{text} to the test window's first responder (no key window)");
+            continue;
+        }
         app.sendEvent(&event);
     }
 }
@@ -938,7 +948,7 @@ async fn test_input(handle: WindowHandle<SheetWindow>, panel: &NSWindow, cx: &mu
     );
     key(panel, "\u{1b}", 53, false);
     check(
-        wait_until(&handle, cx, |s| !s.shown).await && !panel.isVisible(),
+        wait_until(&handle, cx, |s| !s.shown && !panel.isVisible()).await,
         "hide",
     );
     handle
@@ -987,17 +997,22 @@ async fn test_input(handle: WindowHandle<SheetWindow>, panel: &NSWindow, cx: &mu
 }
 
 pub fn run(paths: AppPaths, destination: Option<PathBuf>, cleanup: impl FnOnce() + 'static) {
-    run_checks(paths, destination, true, cleanup);
+    run_checks(paths, destination, true, None, cleanup);
 }
 
 pub fn run_clipboard(paths: AppPaths, cleanup: impl FnOnce() + 'static) {
-    run_checks(paths, None, false, cleanup);
+    run_checks(paths, None, false, None, cleanup);
+}
+
+pub fn run_motion(paths: AppPaths, frames: PathBuf, cleanup: impl FnOnce() + 'static) {
+    run_checks(paths, None, false, Some(frames), cleanup);
 }
 
 fn run_checks(
     paths: AppPaths,
     destination: Option<PathBuf>,
     check_focus: bool,
+    frames: Option<PathBuf>,
     cleanup: impl FnOnce() + 'static,
 ) {
     Platform::isolate_smoke_preferences();
@@ -1029,6 +1044,13 @@ fn run_checks(
                 "load seeded cards",
             );
             Timer::after(Duration::from_millis(500)).await;
+            if let Some(folder) = frames {
+                visual::motion_frames(handle, &panel, folder, cx).await;
+                Platform::clear_smoke_preferences();
+                cleanup();
+                let _ = cx.update(|app| app.quit());
+                return;
+            }
             let failure_image = destination
                 .as_ref()
                 .map(|path| path.with_extension("save-failure.png"));

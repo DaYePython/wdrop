@@ -94,6 +94,14 @@ impl SheetWindow {
                     task.detach();
                 }
             });
+            let tucked = session.leaves_sheet().await;
+            if tucked {
+                let _ = weak.update_in(cx, |sheet, window, cx| {
+                    if sheet.shown {
+                        sheet.slide_out(window, cx);
+                    }
+                });
+            }
             let result = session.finish().await;
             let delivered = result != DragResult::Cancelled;
             let command_move = result == DragResult::CommandMove;
@@ -107,6 +115,8 @@ impl SheetWindow {
                     && Platform::preference_bool(PreferenceKey::SHEET_HIDES_AFTER_DRAG, true)
                 {
                     sheet.hide(window, cx);
+                } else if tucked && sheet.shown {
+                    sheet.begin_presentation(window, cx);
                 }
                 cx.notify();
             });

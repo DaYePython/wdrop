@@ -46,8 +46,8 @@ pub use tray::Tray;
 use wdrop_platform_api::{ClipboardError, ClipboardSnapshot, MenuEntry, StatusAction};
 pub use wdrop_platform_api::{DropEvent, Hover, IncomingDrop, SendToRequest, Zone};
 pub use window::{
-    hide_sheet, native_hwnd, prepare_sheet, present_manager, present_startup_notice,
-    previous_foreground, restore_foreground, show_sheet,
+    begin_sheet_dismissal, finish_sheet_dismissal, hide_sheet, native_hwnd, prepare_sheet,
+    present_manager, present_startup_notice, previous_foreground, restore_foreground, show_sheet,
 };
 
 pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
@@ -65,8 +65,25 @@ pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
         agent_access: Native,
         native_dialogs: Native,
         text_recognition: Native,
+        reduced_motion: Native,
     }
 };
+
+pub fn prefers_reduced_motion() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut enabled = 0i32;
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            std::ptr::addr_of_mut!(enabled).cast(),
+            0,
+        )
+    };
+    read == 0 || enabled == 0
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MenuAnchor {

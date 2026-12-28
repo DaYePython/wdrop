@@ -6,11 +6,126 @@ use wdrop_persistence::{DatabaseWriter, ManagementAction};
 type Sheet = WindowHandle<SheetWindow>;
 
 async fn shot(window: &NSWindow, folder: &Path, name: &str) {
-    Timer::after(Duration::from_millis(300)).await;
+    for _ in 0..7 {
+        display_sheet(window);
+        Timer::after(Duration::from_millis(60)).await;
+    }
     if !window.isVisible() {
         fail(&format!("{name} window is hidden"));
     }
     capture(window, folder.join(format!("{name}.png")));
+}
+
+fn display_sheet(window: &NSWindow) {
+    if let Some(view) = window.contentView() {
+        for child in view.subviews().iter() {
+            for layer_view in std::iter::once(child.clone()).chain(child.subviews().iter()) {
+                if let Some(layer) = layer_view.layer() {
+                    layer.setNeedsDisplay();
+                    layer.displayIfNeeded();
+                }
+            }
+        }
+    }
+}
+
+pub(super) async fn motion_frames(
+    handle: Sheet,
+    panel: &NSWindow,
+    folder: PathBuf,
+    cx: &mut AsyncApp,
+) {
+    std::fs::create_dir_all(&folder).unwrap();
+    let start = std::time::Instant::now();
+    let mut index = 0;
+    let mut render_times = Vec::new();
+    for step in 0..13 {
+        handle
+            .update(cx, |sheet, window, cx| match step {
+                0 | 12 => sheet.hide(window, cx),
+                1 => sheet.show(Zone::Clipboard, window, cx),
+                2 => sheet.step(1, false, cx),
+                3 => sheet.step(1, true, cx),
+                4 => sheet.step(0, false, cx),
+                5 => sheet.choose(Choice::Kind(wdrop_domain::ItemKind::Link), cx),
+                6 => sheet.choose(Choice::AllTypes, cx),
+                7 => sheet.choose(Choice::View(Scope::Library), cx),
+                8 => sheet.choose(Choice::View(Scope::Clipboard), cx),
+                9 => sheet.focus_search(window, cx),
+                10 => window.focus(&sheet.focus_handle),
+                11 => sheet.step(2, false, cx),
+                _ => unreachable!(),
+            })
+            .unwrap();
+        let duration = match step {
+            0 => 95,
+            12 => 215,
+            _ => 520,
+        };
+        let phase = std::time::Instant::now();
+        while phase.elapsed() < Duration::from_millis(duration) {
+            let before = std::time::Instant::now();
+            display_sheet(panel);
+            render_times.push(before.elapsed());
+            Timer::after(Duration::from_millis(16)).await;
+            if panel.isVisible() {
+                capture(panel, folder.join(format!("frame-{index:04}.png")));
+                index += 1;
+            }
+        }
+        if step == 0 {
+            check(
+                handle
+                    .read_with(cx, |sheet, _| {
+                        !sheet.shown && sheet.motion.exiting() && !sheet.rows.is_empty()
+                    })
+                    .unwrap(),
+                "dismissal retains the visible frame",
+            );
+        } else if step == 1 {
+            check(
+                handle
+                    .read_with(cx, |sheet, _| {
+                        sheet.shown
+                            && !sheet.motion.exiting()
+                            && !sheet.loading
+                            && sheet.items().len() == 5
+                    })
+                    .unwrap()
+                    && panel.isVisible()
+                    && !panel.ignoresMouseEvents(),
+                "reopening interrupts dismissal",
+            );
+        }
+        if step == 5 {
+            check(
+                handle
+                    .read_with(cx, |sheet, _| {
+                        !sheet.loading
+                            && sheet.items().len() == 1
+                            && sheet.items()[0].kind == "link"
+                    })
+                    .unwrap(),
+                "filtered result committed",
+            );
+        }
+    }
+    check(
+        wait_until(&handle, cx, |sheet| {
+            !sheet.shown && !sheet.motion.exiting() && sheet.rows.is_empty() && !panel.isVisible()
+        })
+        .await,
+        "dismissal releases content",
+    );
+    render_times.sort_unstable();
+    println!(
+        "Forced AppKit layer display p95 {:?}",
+        render_times[render_times.len() * 95 / 100]
+    );
+    println!(
+        "Captured {index} frames in {:.3}s",
+        start.elapsed().as_secs_f32()
+    );
 }
 
 async fn move_pointer(handle: Sheet, panel: &NSWindow, cx: &mut AsyncApp, card: Option<usize>) {
@@ -246,9 +361,17 @@ async fn library(handle: Sheet, panel: &NSWindow, folder: &Path, cx: &mut AsyncA
     handle
         .update(cx, |s, w, cx| s.show(Zone::Library, w, cx))
         .unwrap();
+    let occluded = NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|app| app.bundleIdentifier())
+        .is_some_and(|id| id.to_string() == "com.apple.loginwindow");
     check(
         wait_until(&handle, cx, |s| {
-            s.shown && panel.isKeyWindow() && !s.loading && s.items().len() == 7
+            s.shown
+                && panel.isVisible()
+                && (occluded || panel.isKeyWindow())
+                && !s.loading
+                && s.items().len() == 7
         })
         .await,
         "populated Library",

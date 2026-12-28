@@ -23,8 +23,13 @@ pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
         agent_access: Fallback,
         native_dialogs: Unsupported,
         text_recognition: Fallback,
+        reduced_motion: Fallback,
     }
 };
+
+pub fn prefers_reduced_motion() -> bool {
+    true
+}
 
 pub struct ClipboardReader {
     clipboard: Clipboard,

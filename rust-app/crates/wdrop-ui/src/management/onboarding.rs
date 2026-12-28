@@ -365,6 +365,8 @@ impl Welcome {
 }
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let progress =
+            crate::motion::changed(window, cx, "onboarding", (self.step, self.granted), false);
         let dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -375,6 +377,7 @@ impl Render for Welcome {
                 .child(self.t(s))
         };
         let mut body = div()
+            .opacity(progress)
             .size_full()
             .flex()
             .flex_col()

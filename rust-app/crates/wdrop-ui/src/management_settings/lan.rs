@@ -38,7 +38,13 @@ impl Form<'_, '_> {
                         "Couldn’t write the shared content to this clipboard.",
                     ),
                 };
-                rows.push(self.problem_row(icon, self.t(message)));
+                let problem = self.problem_row(icon, self.t(message));
+                rows.push(
+                    motion::enter(icon, motion::FADE, move |amount| {
+                        div().opacity(amount).child(problem)
+                    })
+                    .into_any_element(),
+                );
             }
             if enabled {
                 rows.push(self.network_picker(status));
@@ -120,7 +126,7 @@ impl Form<'_, '_> {
             "Confirm only if both devices show the same code."
         };
         let title = format!("{} · {}", confirmation.name, confirmation.code);
-        self.labeled(
+        let confirmation_row = self.labeled(
             "lock.shield",
             &title,
             Some(&self.t(message)),
@@ -130,7 +136,21 @@ impl Form<'_, '_> {
                 .gap(px(8.))
                 .child(reject)
                 .child(approve),
-        )
+        );
+        let approved = confirmation.approved;
+        div()
+            .id(ticket)
+            .child(motion::animate(
+                "pairing",
+                approved as u8 as f32,
+                motion::FADE,
+                move |amount| {
+                    div()
+                        .opacity(1. - 0.6 * amount * (1. - amount))
+                        .child(confirmation_row)
+                },
+            ))
+            .into_any_element()
     }
 
     fn device_row(&self, index: usize, device: &Device) -> AnyElement {
@@ -170,7 +190,28 @@ impl Form<'_, '_> {
             detail.push(self.t("Offline"));
         }
         let icon = device_icon(device);
-        self.labeled(icon, &device.name, Some(&detail.join(" · ")), action)
+        let row = self.labeled(icon, &device.name, Some(&detail.join(" · ")), action);
+        let id = gpui::SharedString::from(format!("lan-{peer:?}"));
+        let state = (
+            paired,
+            device.connected,
+            device.connecting,
+            device.route.is_some(),
+        );
+        div()
+            .id(id)
+            .child(motion::enter(
+                gpui::SharedString::from(format!("device-{state:?}")),
+                motion::FADE,
+                move |amount| {
+                    div()
+                        .relative()
+                        .opacity(amount)
+                        .top(px(motion::distance(3. * (1. - amount))))
+                        .child(row)
+                },
+            ))
+            .into_any_element()
     }
 
     fn problem_row(&self, icon: &'static str, message: String) -> AnyElement {

@@ -105,6 +105,9 @@ fn grid_reflows_scrolls_and_shares_selection_with_the_table(cx: &mut TestAppCont
         m.reset_browser(true, cx);
     });
     cx.run_until_parked();
+    cx.executor().advance_clock(motion::BADGE.duration());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
     assert_eq!(
         cx.debug_bounds("browser-inspector").unwrap().size.width,
         px(268.)

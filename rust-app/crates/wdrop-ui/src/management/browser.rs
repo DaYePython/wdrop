@@ -1,4 +1,5 @@
 use super::{Layout, ManagementWindow, Section, intelligence, symbol};
+use crate::motion::{self, Feedback};
 use crate::{
     CardLayout, Platform, card_border_color, cards::Card, secondary_text_color, tab_track_color,
 };
@@ -161,14 +162,31 @@ impl ManagementWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if self.shows_inspector {
-            size.width -= px(INSPECTOR);
-        }
+        let inspector = motion::value(
+            window,
+            cx,
+            "inspector",
+            self.shows_inspector as u8 as f32,
+            motion::BADGE,
+        )
+        .clamp(0., 1.);
+        let inspector_width = px(INSPECTOR * inspector);
+        size.width -= inspector_width;
+        let progress = motion::changed(
+            window,
+            cx,
+            "browser-results",
+            (self.displayed.clone(), self.layout, self.error.is_some()),
+            false,
+        );
         if !window.is_window_active() {
             self.browser.drag = None;
         }
-        self.sync_inspector(window, cx);
+        if self.shows_inspector || inspector == 0. || self.browser.inspector.revealed {
+            self.sync_inspector(window, cx);
+        }
         let mut main = div()
+            .opacity(progress)
             .relative()
             .h_full()
             .flex_1()
@@ -198,14 +216,24 @@ impl ManagementWindow {
                 main = main.child(self.browser_scrollbar(&viewport, dark, cx));
             }
         }
-        div()
-            .size_full()
-            .flex()
-            .overflow_hidden()
-            .child(main)
-            .when(self.shows_inspector, |body| {
-                body.child(self.browser_inspector(dark, cx))
-            })
+        div().size_full().flex().overflow_hidden().child(main).when(
+            self.shows_inspector || inspector > 0.,
+            |body| {
+                body.child(
+                    div()
+                        .relative()
+                        .w(inspector_width)
+                        .h_full()
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .opacity(inspector)
+                        .child(self.browser_inspector(dark, cx))
+                        .when(!self.shows_inspector, |slot| {
+                            slot.child(div().absolute().inset_0().occlude())
+                        }),
+                )
+            },
+        )
     }
 
     fn browser_rows(&self, viewport: &Viewport, dark: bool, cx: &mut Context<Self>) -> Div {
@@ -355,6 +383,7 @@ impl ManagementWindow {
         let category = self.browser_category(item);
         let card = Card {
             item,
+            appearance: 1.,
             zone: self.browse.scope.zone(),
             size: self.browser.size,
             dark,
@@ -501,7 +530,7 @@ impl ManagementWindow {
                     .h(px((height - 6.).max(0.)))
                     .rounded_full()
                     .bg(rgba(if dark { 0xffffff8f } else { 0x00000066 }))
-                    .hover(|el| el.bg(rgba(if dark { 0xffffffb0 } else { 0x00000088 })))
+                    .feedback(rgba(if dark { 0xffffff55 } else { 0x00000044 }), 5.)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {

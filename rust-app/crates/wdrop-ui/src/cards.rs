@@ -3,10 +3,11 @@ use super::{
     Platform, card_border_color, card_fill_color, card_header_color, localized,
     secondary_text_color, sheet_state::CardLayout, tinted_symbol,
 };
+use crate::motion;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use gpui::{
-    BoxShadow, Div, FontWeight, HighlightStyle, ObjectFit, Rgba, StyledImage, StyledText, div,
-    hsla, http_client::Url, img, point, prelude::*, px, rgb, rgba,
+    App, BoxShadow, Div, FontWeight, HighlightStyle, MouseButton, ObjectFit, Rgba, StyledImage,
+    StyledText, Window, div, hsla, http_client::Url, img, point, prelude::*, px, rgb, rgba,
 };
 use std::borrow::Cow;
 use wdrop_domain::{Item, SearchHighlight, SheetCardSize, StorageMode, Zone};
@@ -22,6 +23,7 @@ pub(super) fn is_masked(item: &ItemSummary, selected: bool, hovered: bool) -> bo
 
 pub(super) struct Card<'a> {
     pub item: &'a ItemSummary,
+    pub appearance: f32,
     pub zone: Zone,
     pub size: SheetCardSize,
     pub dark: bool,
@@ -85,6 +87,87 @@ impl Card<'_> {
 
     fn frame(&self, header: Div, preview: Div, footer: Div) -> Div {
         let layout = CardLayout::from(self.size);
+        div()
+            .relative()
+            .top(px(motion::distance(if self.selected { -2. } else { 0. })))
+            .w(px(layout.width))
+            .h(px(layout.height))
+            .flex_shrink_0()
+            .opacity(self.appearance.clamp(0., 1.))
+            .child(CardSurface {
+                appearance: self.appearance,
+                selected: self.selected,
+                hovered: self.hovered,
+                order: self.order,
+                stack: self.item.is_stack,
+                dark: self.dark,
+                layout,
+                identity: self.item.id,
+                header,
+                preview,
+                footer,
+            })
+    }
+}
+
+#[derive(IntoElement)]
+struct CardSurface {
+    appearance: f32,
+    selected: bool,
+    hovered: bool,
+    order: Option<usize>,
+    stack: bool,
+    dark: bool,
+    layout: CardLayout,
+    identity: Option<uuid::Uuid>,
+    header: Div,
+    preview: Div,
+    footer: Div,
+}
+
+impl RenderOnce for CardSurface {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let identity = self
+            .identity
+            .map(gpui::ElementId::from)
+            .unwrap_or_else(|| "card-surface".into());
+        window.with_element_namespace(identity, |window| self.surface(window, cx))
+    }
+}
+
+impl CardSurface {
+    fn surface(self, window: &mut Window, cx: &mut App) -> Div {
+        let layout = self.layout;
+        let selected = motion::value(
+            window,
+            cx,
+            "selection",
+            self.selected as u8 as f32,
+            motion::SELECTION,
+        );
+        let hover = motion::value(
+            window,
+            cx,
+            "hover",
+            self.hovered as u8 as f32,
+            motion::HOVER,
+        );
+        let badge = motion::presence(window, cx, "badge", self.order, motion::BADGE);
+        let pressed = window.use_keyed_state("pressed", cx, |_, _| false);
+        if *pressed.read(cx) && (!self.hovered || !window.is_window_active()) {
+            pressed.update(cx, |state, _| *state = false);
+        }
+        let down = pressed.clone();
+        let outside = pressed.clone();
+        let press = motion::value(
+            window,
+            cx,
+            "pressure",
+            *pressed.read(cx) as u8 as f32,
+            motion::PRESS,
+        );
+        let inset = motion::distance(0.0075 * press + 0.07 * (1. - self.appearance));
+        let lift = motion::distance(2. * (self.selected as u8 as f32 - selected));
         let fill = card_fill_color(self.dark);
         let border = card_border_color(self.dark);
         let accent = rgb(if self.dark { 0x0a84ff } else { 0x007aff });
@@ -96,24 +179,47 @@ impl Card<'_> {
             .overflow_hidden()
             .rounded(px(RADIUS))
             .bg(fill)
-            .child(header)
+            .child(self.header)
             .child(separator())
-            .child(preview)
+            .child(self.preview)
             .child(separator())
-            .child(footer);
+            .child(self.footer);
         let mut card = div()
-            .relative()
-            .w(px(layout.width))
-            .h(px(layout.height))
-            .flex_shrink_0()
+            .absolute()
+            .left(px(layout.width * inset))
+            .right(px(layout.width * inset))
+            .top(px(layout.height * inset + lift))
+            .bottom(px(layout.height * inset - lift))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                down.update(cx, |state, cx| {
+                    *state = true;
+                    cx.notify();
+                });
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                if *pressed.read(cx) {
+                    pressed.update(cx, |state, cx| {
+                        *state = false;
+                        cx.notify();
+                    });
+                }
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                if *outside.read(cx) {
+                    outside.update(cx, |state, cx| {
+                        *state = false;
+                        cx.notify();
+                    });
+                }
+            })
             .rounded(px(RADIUS))
             .shadow(vec![BoxShadow {
-                color: rgba(if self.hovered { 0x0000001f } else { 0x0000000f }).into(),
-                offset: point(px(0.), px(if self.hovered { 6. } else { 2. })),
-                blur_radius: px(if self.hovered { 12. } else { 5. }),
+                color: motion::mix(rgba(0x0000000f), rgba(0x0000001f), hover).into(),
+                offset: point(px(0.), px(2. + 4. * hover)),
+                blur_radius: px(5. + 7. * hover),
                 spread_radius: px(0.),
             }]);
-        if self.item.is_stack {
+        if self.stack {
             for (shrink, rise, opacity) in [(0.1, 8., 0.75), (0.05, 4., 0.92)] {
                 let inset = px(layout.width * shrink / 2.);
                 let top = px(layout.height * shrink * 0.15 - rise);
@@ -141,42 +247,51 @@ impl Card<'_> {
                     .border(px(0.5))
                     .border_color(border),
             )
-            .when(self.selected, |card| {
-                card.top(px(-2.)).child(
+            .when(selected > 0., |card| {
+                let expansion = motion::distance((1. - selected) * 0.025);
+                card.child(
                     div()
                         .absolute()
-                        .inset(px(-3.))
+                        .left(px(-3. - expansion * layout.width))
+                        .right(px(-3. - expansion * layout.width))
+                        .top(px(-3. - expansion * layout.height))
+                        .bottom(px(-3. - expansion * layout.height))
+                        .opacity(selected.clamp(0., 1.))
                         .rounded(px(RADIUS + 3.))
                         .border(px(2.5))
                         .border_color(accent),
                 )
             })
-            .when_some(self.order, |card, order| {
+            .when_some(badge, |card, (order, badge)| {
+                let shrink = motion::distance(0.4 * (1. - badge));
                 card.child(
                     div()
                         .debug_selector(|| format!("order-{order}"))
                         .absolute()
-                        .top(px(-7.))
-                        .left(px(-7.))
+                        .top(px(-7. + 10. * shrink))
+                        .left(px(-7. + 10. * shrink))
+                        .opacity(badge)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .min_w(px(20.))
-                        .h(px(20.))
+                        .min_w(px(20. * (1. - shrink)))
+                        .h(px(20. * (1. - shrink)))
                         .when(order >= 10, |badge| badge.px(px(4.)))
                         .bg(accent)
                         .rounded_full()
                         .border(px(1.5))
                         .border_color(fill)
                         .shadow_sm()
-                        .text_size(px(11.))
+                        .text_size(px(11. * (1. - shrink)))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(0xffffff))
-                        .child(order.to_string()),
+                        .child(motion::Label(order.to_string())),
                 )
             })
     }
+}
 
+impl Card<'_> {
     fn masked(&self) -> bool {
         is_masked(self.item, self.selected, self.hovered)
     }
@@ -357,19 +472,23 @@ impl Card<'_> {
                     ),
             )
             .when_some(self.command_number, |el, n| {
-                el.child(
-                    div()
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(if collection.is_some() {
-                            0xffffff
-                        } else if self.dark {
-                            0x0a84ff
-                        } else {
-                            0x007aff
-                        }))
-                        .child(format!("⌘{n}")),
-                )
+                let number = div()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(if collection.is_some() {
+                        0xffffff
+                    } else if self.dark {
+                        0x0a84ff
+                    } else {
+                        0x007aff
+                    }))
+                    .child(format!("⌘{n}"));
+                el.child(motion::enter("shortcut-in", motion::HOVER, move |amount| {
+                    number
+                        .opacity(amount)
+                        .relative()
+                        .top(px(motion::distance(2. * (1. - amount))))
+                }))
             })
             .when(item.is_sensitive, |el| {
                 el.child(tinted_symbol("lock.fill", secondary, 11.))
@@ -511,7 +630,12 @@ impl Card<'_> {
         }
         let image = self
             .media
-            .and_then(|media| media.preview_image(hovered, false));
+            .and_then(|media| media.preview_image(hovered, false))
+            .map(|image| {
+                motion::enter("thumbnail", motion::FADE, move |progress| {
+                    div().size_full().opacity(progress).child(image)
+                })
+            });
         if self.item.is_file {
             let side = match self.size {
                 SheetCardSize::Small => 64.,
@@ -759,6 +883,7 @@ mod tests {
     fn card(item: &ItemSummary) -> Card<'_> {
         Card {
             item,
+            appearance: 1.,
             zone: Zone::Clipboard,
             size: SheetCardSize::Medium,
             dark: false,

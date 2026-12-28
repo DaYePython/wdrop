@@ -25,7 +25,7 @@ impl Cache {
 // Inspector content, including an explicitly revealed preview, never enters the scrolling cache.
 #[derive(Default)]
 pub(super) struct Inspector {
-    target: Option<(i64, Option<Uuid>, bool)>,
+    pub(super) target: Option<(i64, Option<Uuid>, bool)>,
     pub(super) revealed: bool,
     pub(super) hovering_image: bool,
     pub(super) detail: Option<Detail>,

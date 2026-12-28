@@ -1,12 +1,13 @@
 use super::actions::{StorageAction, TextTransform};
 use super::{
-    CAPABILITIES, SheetWindow, SymbolWeight, card_border_color, card_fill_color, control_symbol,
-    platform, secondary_text_color, tab_track_color,
+    CAPABILITIES, SheetWindow, card_border_color, card_fill_color, platform, secondary_text_color,
+    tab_track_color,
 };
+use crate::motion::{self, Feedback};
 use crate::sheet_state::{Choice, Period, Scope};
 use gpui::{
     AnyElement, ClickEvent, Context, Corner, IntoElement, Pixels, Point, ScrollHandle, Window,
-    anchored, deferred, div, point, prelude::*, px, rgb, rgba,
+    anchored, deferred, div, point, prelude::*, px, rgb,
 };
 use wdrop_domain::{ItemKind, StorageMode, Zone};
 use wdrop_persistence::ManagementAction;
@@ -790,36 +791,53 @@ impl SheetWindow {
                 continue;
             }
             let active = selected.is_some();
-            let tint = if active {
-                rgb(0x0a84ff)
-            } else {
-                secondary_text_color(dark)
-            };
+            let open = self.popup.as_ref().is_some_and(|popup| popup.menu == menu);
+            let accent = rgb(if dark { 0x0a84ff } else { 0x007aff });
             let title = selected.unwrap_or_else(|| self.t(key).to_owned());
             controls = controls.child(
                 div()
                     .id(key)
                     .debug_selector(|| key.into())
+                    .relative()
                     .flex()
                     .items_center()
                     .min_w_0()
                     .rounded_full()
-                    .px(px(9.))
-                    .gap(px(3.))
                     .h(px(26.))
-                    .text_size(px(12.5))
-                    .text_color(tint)
                     .cursor_pointer()
-                    .when(active, |el| {
-                        el.bg(rgba(0x0a84ff24))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
-                    .when(!active, |el| el.hover(|s| s.bg(tab_track_color(dark))))
+                    .when(!active, |el| el.feedback(tab_track_color(dark), 13.))
                     .on_click(cx.listener(move |this, event, window, cx| {
                         this.toggle_menu(menu, event, window, cx)
                     }))
-                    .child(div().max_w(px(120.)).truncate().child(title))
-                    .child(control_symbol("chevron.down", 8, SymbolWeight::Bold)),
+                    .child(motion::animate(
+                        "filter",
+                        active as u8 as f32,
+                        motion::FADE,
+                        move |amount| {
+                            let mut fill = accent;
+                            fill.a = 0.14 * amount;
+                            div()
+                                .flex()
+                                .min_w_0()
+                                .items_center()
+                                .rounded_full()
+                                .h_full()
+                                .gap(px(3.))
+                                .px(px(9.))
+                                .bg(fill)
+                                .text_size(px(12.5))
+                                .text_color(motion::mix(secondary_text_color(dark), accent, amount))
+                                .when(active, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+                                .child(
+                                    div()
+                                        .max_w(px(120.))
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(motion::Label(title)),
+                                )
+                                .child(motion::chevron(open, 8., 180.))
+                        },
+                    )),
             );
         }
         controls
@@ -904,7 +922,14 @@ impl SheetWindow {
                     .anchor(corner)
                     .position(popup.position)
                     .snap_to_window_with_margin(px(6.))
-                    .child(list),
+                    .child(motion::enter(
+                        ("popup", popup.menu as usize),
+                        motion::HOVER,
+                        move |amount| {
+                            list.opacity(amount)
+                                .w(px(246. - motion::distance(5. * (1. - amount))))
+                        },
+                    )),
             )
             .into_any_element(),
         )

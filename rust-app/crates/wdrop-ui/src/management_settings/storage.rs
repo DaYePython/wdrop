@@ -96,14 +96,20 @@ impl Form<'_, '_> {
             .text_size(px(12.));
         for (key, bytes, color) in parts {
             if bytes > 0 && total > 0 {
-                bar = bar.child(
-                    div()
-                        .rounded_full()
-                        .h_full()
-                        .min_w(px(10.))
-                        .w(gpui::relative(bytes as f32 / total as f32))
-                        .bg(color),
-                );
+                let fraction = bytes as f32 / total as f32;
+                bar = bar.child(motion::animate(
+                    key,
+                    fraction,
+                    motion::SCROLL,
+                    move |width| {
+                        div()
+                            .rounded_full()
+                            .h_full()
+                            .min_w(px(10.))
+                            .w(gpui::relative(width))
+                            .bg(color)
+                    },
+                ));
             }
             legend = legend.child(
                 div()
@@ -154,13 +160,11 @@ impl Form<'_, '_> {
                     .bg(card_border_color(self.dark))
                     .when(*bytes > 0 && largest > 0, |bar| {
                         let width = (96. * *bytes as f32 / largest as f32).max(6.);
-                        bar.child(
-                            div()
-                                .h_full()
-                                .w(px(width))
-                                .rounded_full()
-                                .bg(accent(self.dark)),
-                        )
+                        let id = gpui::SharedString::from(format!("{prefix}-{key}"));
+                        let tint = accent(self.dark);
+                        bar.child(motion::animate(id, width, motion::SCROLL, move |width| {
+                            div().h_full().w(px(width)).rounded_full().bg(tint)
+                        }))
                     });
                 div()
                     .flex()

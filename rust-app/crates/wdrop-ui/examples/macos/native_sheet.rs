@@ -46,7 +46,10 @@ pub(super) fn main() {
     db.add_text("Library text", None).unwrap();
     drop(db);
     let argument = std::env::args_os().nth(1);
-    if argument.as_deref() == Some(std::ffi::OsStr::new("--image-preview")) {
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--motion-frames")) {
+        let frames = std::env::args_os().nth(2).expect("motion frame directory");
+        wdrop_ui::native_smoke::run_motion(paths, frames.into(), move || drop(directory));
+    } else if argument.as_deref() == Some(std::ffi::OsStr::new("--image-preview")) {
         wdrop_ui::native_smoke::run_image_preview(paths, move || drop(directory));
     } else if argument.as_deref() == Some(std::ffi::OsStr::new("--image-preview-library")) {
         wdrop_ui::native_smoke::run_image_preview_library(paths, move || drop(directory));

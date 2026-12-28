@@ -153,6 +153,18 @@ impl SheetDropView {
         let text = |en: &'static str, cn: &'static str| if zh { cn } else { en };
         let size = self.bounds().size;
         let overlay = NSView::initWithFrame(NSView::alloc(self.mtm()), self.bounds());
+        let reduced = PlatformCapabilities::prefers_reduced_motion();
+        let previous_indicator = state.indicator.take();
+        let entering = state.overlay.borrow().is_none();
+        if entering {
+            overlay.setAlphaValue(0.);
+        }
+        self.addSubview(&overlay);
+        NSAnimationContext::beginGrouping();
+        NSAnimationContext::currentContext().setDuration(0.2);
+        if entering {
+            overlay.animator().setAlphaValue(1.);
+        }
         let surface = rect(12., -24., size.width - 24., size.height + 8.);
         panel(
             &overlay,
@@ -244,6 +256,15 @@ impl SheetDropView {
                 &fill,
                 hot,
             );
+            if hot && !reduced {
+                let inset = (0.015 * frame.size.width).min(3.);
+                tile.animator().setFrame(rect(
+                    frame.origin.x - inset,
+                    frame.origin.y - frame.size.height * 0.015,
+                    frame.size.width + 2. * inset,
+                    frame.size.height * 1.03,
+                ));
+            }
             let (title, subtitle) = match target {
                 Target::Shelf => (
                     text("Add to Shelf", "放入暂存"),
@@ -349,13 +370,18 @@ impl SheetDropView {
                         NSColor::secondaryLabelColor()
                     };
                     if selected {
-                        panel(
+                        let destination = rect(left, 18., width, 28.);
+                        state.indicator.set(Some(destination));
+                        let indicator = panel(
                             &overlay,
-                            rect(left, 18., width, 28.),
+                            previous_indicator
+                                .filter(|_| !reduced)
+                                .unwrap_or(destination),
                             14.,
                             &NSColor::controlColor(),
                             false,
                         );
+                        indicator.animator().setFrame(destination);
                     }
                     symbol(&overlay, name, rect(left + 10., 23., 18., 18.), &tint);
                     label(
@@ -392,7 +418,7 @@ impl SheetDropView {
             false,
             NSTextAlignment::Left,
         );
-        self.addSubview(&overlay);
+        NSAnimationContext::endGrouping();
         if let Some(old) = state.overlay.replace(Some(overlay)) {
             old.removeFromSuperview();
         }

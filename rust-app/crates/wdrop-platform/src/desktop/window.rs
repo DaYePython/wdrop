@@ -34,6 +34,10 @@ impl CardDrag {
 pub struct DragSession;
 
 impl DragSession {
+    pub async fn leaves_sheet(&self) -> bool {
+        false
+    }
+
     pub async fn finish(self) -> DragResult {
         DragResult::Cancelled
     }
@@ -75,6 +79,21 @@ impl Platform {
 
     pub fn hide_sheet(window: &Window) -> Result<(), String> {
         SHEET_PRESENTATION.fetch_add(1, Ordering::Relaxed);
+        native::hide_sheet(window)
+    }
+
+    pub fn begin_sheet_dismissal(window: &Window) -> Result<(), String> {
+        SHEET_PRESENTATION.fetch_add(1, Ordering::Relaxed);
+        Self::end_sheet_drop(window);
+        #[cfg(windows)]
+        backend::begin_sheet_dismissal(window)?;
+        Ok(())
+    }
+
+    pub fn finish_sheet_dismissal(window: &Window) -> Result<(), String> {
+        #[cfg(windows)]
+        return backend::finish_sheet_dismissal(window);
+        #[cfg(not(windows))]
         native::hide_sheet(window)
     }
 

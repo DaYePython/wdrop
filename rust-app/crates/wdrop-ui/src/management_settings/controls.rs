@@ -1,3 +1,4 @@
+use crate::motion::{self, Feedback};
 use crate::{primary_text_color, secondary_text_color};
 use gpui::{
     AnyElement, Div, ElementId, FontWeight, Rgba, Stateful, div, prelude::*, px, rgb, rgba,
@@ -128,15 +129,11 @@ pub(crate) fn disclosure_row(
         .items_center()
         .gap(px(6.))
         .cursor_pointer()
-        .child(crate::tinted_symbol(
-            if expanded {
-                "chevron.down"
-            } else {
-                "chevron.right"
-            },
-            secondary_text_color(dark),
-            10.,
-        ))
+        .child(
+            div()
+                .text_color(secondary_text_color(dark))
+                .child(motion::chevron(expanded, 10., 90.)),
+        )
         .child(title.into())
 }
 
@@ -185,7 +182,7 @@ pub(crate) fn button(
     title: impl Into<String>,
     dark: bool,
 ) -> Stateful<Div> {
-    button_frame(id, dark).child(title.into())
+    button_frame(id, dark).child(motion::Label(title.into()))
 }
 
 pub(crate) fn icon_button(
@@ -225,19 +222,33 @@ pub(crate) fn checkbox(id: impl Into<ElementId>, checked: bool, dark: bool) -> S
         .items_center()
         .justify_center()
         .rounded(px(4.))
-        .border(px(1.))
-        .border_color(if checked {
-            accent(dark)
-        } else if dark {
-            rgba(0xffffff4d)
-        } else {
-            rgba(0x00000040)
-        })
-        .when(checked, |box_| box_.bg(accent(dark)))
         .cursor_pointer()
-        .when(checked, |box_| {
-            box_.child(crate::tinted_symbol("checkmark", rgb(0xffffff), 10.))
-        })
+        .active(|style| style.opacity(0.8))
+        .child(motion::animate(
+            "check",
+            checked as u8 as f32,
+            motion::SNAPPY,
+            move |amount| {
+                let border = rgba(if dark { 0xffffff4d } else { 0x00000040 });
+                let mut fill = accent(dark);
+                fill.a = amount.clamp(0., 1.);
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(motion::mix(border, accent(dark), amount))
+                    .bg(fill)
+                    .when(amount > 0., |control| {
+                        let size = (10. - motion::distance(4. * (1. - amount))).round();
+                        control.child(
+                            crate::tinted_symbol("checkmark", rgb(0xffffff), size).opacity(fill.a),
+                        )
+                    })
+            },
+        ))
 }
 
 pub(crate) fn status_badge(
@@ -288,8 +299,7 @@ fn button_frame(id: impl Into<ElementId>, dark: bool) -> Stateful<Div> {
         })
         .cursor_pointer()
         .bg(if dark { rgb(0x48484a) } else { rgb(0xfafafa) })
-        .hover(move |style| style.bg(if dark { rgb(0x555557) } else { rgb(0xeeeeef) }))
-        .active(move |style| style.bg(if dark { rgb(0x626264) } else { rgb(0xdedee0) }))
+        .feedback(rgba(if dark { 0xffffff14 } else { 0x0000000d }), 6.)
         .text_size(px(12.))
         .line_height(px(16.))
         .text_color(primary_text_color(dark))
@@ -337,21 +347,31 @@ pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .w(px(32.))
         .h(px(19.))
         .flex_shrink_0()
-        .px(px(2.))
-        .flex()
-        .items_center()
-        .when(on, |track| track.justify_end())
         .rounded_full()
         .cursor_pointer()
-        .bg(if on { rgb(0x007aff) } else { rgba(0x85858980) })
         .active(|track| track.opacity(0.8))
-        .child(
-            div()
-                .size(px(15.))
-                .rounded_full()
-                .bg(rgb(0xffffff))
-                .shadow_sm(),
-        )
+        .child(motion::animate(
+            "switch",
+            on as u8 as f32,
+            motion::SNAPPY,
+            move |amount| {
+                div()
+                    .size_full()
+                    .relative()
+                    .rounded_full()
+                    .bg(motion::mix(rgba(0x85858980), rgb(0x007aff), amount))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.))
+                            .left(px(2. + 13. * amount))
+                            .size(px(15.))
+                            .rounded_full()
+                            .bg(rgb(0xffffff))
+                            .shadow_sm(),
+                    )
+            },
+        ))
 }
 
 struct Help {

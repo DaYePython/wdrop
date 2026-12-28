@@ -68,6 +68,91 @@ fn click(cx: &mut VisualTestContext, selector: &'static str, mods: Modifiers) {
     cx.run_until_parked();
 }
 
+fn advance_frame(cx: &mut VisualTestContext, duration: Duration) {
+    cx.executor().advance_clock(duration);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn filters_animate_only_committed_results_and_search_cancels_scroll(cx: &mut TestAppContext) {
+    let directory = fixture();
+    let (sheet, cx) = open(&directory, cx);
+    cx.simulate_resize(size(px(500.), px(316.)));
+    cx.run_until_parked();
+    sheet.update(cx, |sheet, cx| {
+        sheet.choose(Choice::Kind(ItemKind::Text), cx);
+        sheet.choose(Choice::Kind(ItemKind::Link), cx);
+        assert!(sheet.motion.results.is_none());
+    });
+    cx.run_until_parked();
+    sheet.read_with(cx, |sheet, cx| {
+        assert_eq!(sheet.items().len(), 1);
+        assert_eq!(sheet.items()[0].kind, "link");
+        assert!(
+            sheet
+                .motion
+                .results
+                .unwrap()
+                .running(cx.background_executor().now())
+        );
+        assert!(sheet.motion.reflow.is_none());
+    });
+    sheet.update(cx, |sheet, cx| sheet.choose(Choice::AllTypes, cx));
+    cx.run_until_parked();
+    advance_frame(cx, motion::FADE.duration());
+    cx.simulate_keystrokes("right right");
+    advance_frame(cx, Duration::from_millis(70));
+    sheet.read_with(cx, |sheet, _| assert!(sheet.scroll.offset().x < px(0.)));
+    replace_search(&sheet, cx, "wa");
+    advance_frame(cx, motion::SCROLL.duration());
+    sheet.read_with(cx, |sheet, _| {
+        assert!(sheet.motion.scroll.is_none());
+        assert!(sheet.motion.results.is_none());
+        assert_eq!(sheet.scroll.offset().x, px(0.));
+    });
+}
+
+#[gpui::test]
+fn reflow_keeps_identity_skips_reordering_and_drops_hidden_cards(cx: &mut TestAppContext) {
+    let directory = fixture();
+    let (sheet, cx) = open(&directory, cx);
+    sheet.read_with(cx, |sheet, cx| {
+        let mut items = sheet.items().to_vec();
+        let mut reordered = items.clone();
+        reordered.reverse();
+        assert!(sheet_motion::Reflow::between(&items, &reordered, 0..3, cx).is_none());
+        items[0].is_sensitive = true;
+        let change = sheet_motion::Reflow::between(&items, &items[2..], 0..3, cx).unwrap();
+        assert_eq!(change.removed.len(), 1);
+        assert_eq!(change.removed[0].0, 1);
+        assert_eq!(change.origins[&(items[2].row_id, items[2].id)], Some(2));
+        let mut replaced = items.clone();
+        replaced[1].id = Some(uuid::Uuid::new_v4());
+        let change = sheet_motion::Reflow::between(&items, &replaced, 0..2, cx).unwrap();
+        assert_eq!(change.origins[&(items[1].row_id, replaced[1].id)], None);
+        assert!(sheet_motion::Reflow::between(&items, &items[..2], 0..2, cx).is_none());
+    });
+}
+
+#[gpui::test]
+fn reduced_motion_uses_final_geometry_and_does_not_scroll_after_input(cx: &mut TestAppContext) {
+    let directory = fixture();
+    let (sheet, cx) = open(&directory, cx);
+    motion::REDUCED_OVERRIDE.set(Some(true));
+    cx.simulate_resize(size(px(500.), px(316.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right right");
+    let right = cx.debug_bounds("card-2").unwrap();
+    assert!(cx.debug_bounds("cards").unwrap().contains(&right.center()));
+    assert_eq!(right.top(), cx.debug_bounds("card-1").unwrap().top());
+    sheet.read_with(cx, |sheet, _| assert!(sheet.motion.scroll.is_none()));
+    cx.simulate_resize(size(px(1440.), px(316.)));
+    cx.simulate_keystrokes("cmd-f");
+    assert_eq!(cx.debug_bounds("search").unwrap().size.width, px(280.));
+    motion::REDUCED_OVERRIDE.set(None);
+}
+
 #[cfg(windows)]
 #[gpui::test]
 fn sheet_reuses_image_until_the_row_is_replaced(cx: &mut TestAppContext) {
@@ -275,6 +360,7 @@ fn tabs_stay_centered_when_search_expands_and_a_collection_has_a_long_name(
     assert!((f32::from(initial.center().x) - 720.).abs() <= 1.);
     click(cx, "library-menu", Modifiers::none());
     cx.simulate_keystrokes("down down enter cmd-f");
+    advance_frame(cx, motion::NAVIGATION.duration());
     let expanded = cx.debug_bounds("sheet-tabs").unwrap();
     assert!((f32::from(expanded.center().x) - 720.).abs() <= 1.);
     assert!(expanded.size.width > initial.size.width);
@@ -308,6 +394,12 @@ fn direct_typing_editing_and_reopening_use_the_panel_input_handler(cx: &mut Test
     let (view, cx) = open(&dir, cx);
     assert_eq!(cx.debug_bounds("search").unwrap().size.width, px(30.));
     cx.simulate_keystrokes("w a");
+    advance_frame(cx, Duration::from_millis(90));
+    if !motion::reduced() {
+        let width = cx.debug_bounds("search").unwrap().size.width;
+        assert!(width > px(30.) && width < px(280.));
+    }
+    advance_frame(cx, motion::SEARCH.duration());
     assert_eq!(cx.debug_bounds("search").unwrap().size.width, px(280.));
     view.read_with(cx, |sheet, _| {
         assert_eq!(sheet.query, "wa");
@@ -358,6 +450,7 @@ fn ime_start_without_key_down_focuses_search_before_candidate_selection(cx: &mut
         });
     });
     cx.run_until_parked();
+    advance_frame(cx, motion::SEARCH.duration());
     assert_eq!(cx.debug_bounds("search").unwrap().size.width, px(280.));
     cx.update(|window, cx| {
         search.update(cx, |input, cx| {
@@ -432,6 +525,7 @@ fn marked_text_and_emoji_are_committed_once(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("backspace");
     view.read_with(cx, |sheet, _| assert_eq!(sheet.query, "中"));
+    advance_frame(cx, motion::SEARCH.duration());
     click(cx, "clear-query", Modifiers::none());
     assert_eq!(cx.debug_bounds("search").unwrap().size.width, px(280.));
     view.read_with(cx, |sheet, _| assert!(sheet.query.is_empty()));

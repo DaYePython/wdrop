@@ -200,16 +200,25 @@ impl SheetWindow {
             .flex_shrink_0()
             .gap(px(4.))
             .rounded(px(18.))
-            .border(px(1.5))
-            .when(!active, |panel| {
-                panel
-                    .border_dashed()
-                    .bg(rgba(if dark { 0xffffff0d } else { 0xffffff6b }))
-                    .border_color(rgba(if dark { 0xebebf54d } else { 0x3c3c434d }))
-            })
-            .when(active, |panel| {
-                panel.bg(rgba(0x007aff1f)).border_color(accent).shadow_sm()
-            })
+            .child(motion::animate(
+                ("drop-hot", shelf as usize),
+                active as u8 as f32,
+                motion::SNAPPY,
+                move |amount| {
+                    let normal = rgba(if dark { 0xffffff0d } else { 0xffffff6b });
+                    let border = rgba(if dark { 0xebebf54d } else { 0x3c3c434d });
+                    let inset = motion::distance(-0.015 * height * amount);
+                    div()
+                        .absolute()
+                        .inset(px(inset))
+                        .rounded(px(18.))
+                        .border(px(1.5))
+                        .when(!active, |tile| tile.border_dashed())
+                        .when(active, |tile| tile.shadow_sm())
+                        .bg(motion::mix(normal, rgba(0x007aff1f), amount))
+                        .border_color(motion::mix(border, accent, amount))
+                },
+            ))
             .child(div().mb(px(4.)).child(sized_symbol(
                 icon,
                 if active {
@@ -289,7 +298,11 @@ impl SheetWindow {
         }
         let primary = primary_text_color(dark);
         let compact = width < 960.;
+        let pill = motion::Pill::default();
         let mut track = div()
+            .id("drop-storage")
+            .relative()
+            .child(pill.background(selected_tab_color(dark), motion::BADGE))
             .flex()
             .flex_shrink_0()
             .gap(px(2.))
@@ -319,8 +332,8 @@ impl SheetWindow {
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .when(selected, |part| {
-                        part.bg(selected_tab_color(dark))
-                            .shadow_sm()
+                        part.relative()
+                            .child(pill.anchor())
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .child(tinted_symbol(mode_symbol(mode), tint, 15.))

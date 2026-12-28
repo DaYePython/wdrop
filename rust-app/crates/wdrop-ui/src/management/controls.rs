@@ -57,22 +57,35 @@ impl ManagementWindow {
         cx.notify();
     }
 
-    pub(super) fn text_prompt_overlay(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn text_prompt_overlay(
+        &self,
+        dark: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(prompt) = &self.text_prompt else {
             return div().into_any_element();
         };
         let input_box = |entity: Entity<TextInput>| {
-            div()
-                .w_full()
-                .h(px(30.))
-                .px(px(9.))
-                .flex()
-                .items_center()
-                .rounded(px(7.))
-                .border_1()
-                .border_color(card_border_color(dark))
-                .bg(rgb(if dark { 0x1e1e20 } else { 0xf7f7f9 }))
-                .child(entity)
+            let focused = entity.read(cx).focus_handle().is_focused(window);
+            motion::animate(
+                ("modal-focus", entity.entity_id()),
+                focused as u8 as f32,
+                motion::FADE,
+                move |amount| {
+                    div()
+                        .w_full()
+                        .h(px(30.))
+                        .px(px(9.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(motion::mix(card_border_color(dark), rgb(0x0a84ff), amount))
+                        .bg(rgb(if dark { 0x1e1e20 } else { 0xf7f7f9 }))
+                        .child(entity)
+                },
+            )
         };
         let mut card = div()
             .w(px(420.))
@@ -135,31 +148,14 @@ impl ManagementWindow {
                     cx.listener(|this, _, _, cx| this.resolve_text_prompt(true, cx)),
                 )),
         );
-        div()
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x00000088))
-            .child(card)
-            .into_any_element()
+        modal("text-entry", 420., card)
     }
 
     pub(super) fn confirmation_overlay(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(confirmation) = &self.confirmation else {
             return div().into_any_element();
         };
-        div()
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x00000088))
-            .child(
+        modal("confirmation", 380.,
                 div()
                     .w(px(380.))
                     .max_w_full()
@@ -214,8 +210,24 @@ impl ManagementWindow {
                             )),
                     ),
             )
-            .into_any_element()
     }
+}
+
+fn modal(id: &'static str, width: f32, card: gpui::Div) -> AnyElement {
+    motion::enter(id, motion::BADGE, move |amount| {
+        let scale = 1. - motion::distance(0.03 * (1. - amount));
+        div()
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000088))
+            .opacity(amount.clamp(0., 1.))
+            .child(card.w(px(width * scale)).p(px(18. * scale)))
+    })
+    .into_any_element()
 }
 
 impl ManagementWindow {

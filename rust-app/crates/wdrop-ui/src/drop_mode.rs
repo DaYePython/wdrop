@@ -194,7 +194,6 @@ pub(super) fn start(
                     {
                         return;
                     }
-                    sheet.drop_session = None;
                     if !accepted
                         || Platform::preference_bool(
                             PreferenceKey::SHEET_HIDES_AFTER_SHAKE_DROP,
@@ -203,6 +202,7 @@ pub(super) fn start(
                     {
                         sheet.hide(window, cx);
                     } else {
+                        sheet.drop_session = None;
                         cx.notify();
                     }
                 });

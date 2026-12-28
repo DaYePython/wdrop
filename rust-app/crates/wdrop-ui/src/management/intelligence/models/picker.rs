@@ -229,6 +229,7 @@ impl Picker {
                         } else {
                             "general-model"
                         };
+                        let selected = position == picker.cursor;
                         div()
                             .id((id, index))
                             .debug_selector(|| format!("{id}-{index}"))
@@ -241,9 +242,21 @@ impl Picker {
                             .pr(px(16.))
                             .rounded(px(5.))
                             .cursor_pointer()
-                            .when(position == picker.cursor, |row| {
-                                row.bg(controls::accent(dark)).text_color(rgb(0xffffff))
-                            })
+                            .relative()
+                            .child(crate::motion::animate(
+                                "cursor",
+                                selected as u8 as f32,
+                                crate::motion::PRESS,
+                                move |amount| {
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .rounded(px(5.))
+                                        .bg(controls::accent(dark))
+                                        .opacity(amount)
+                                },
+                            ))
+                            .when(selected, |row| row.text_color(rgb(0xffffff)))
                             .on_mouse_move(cx.listener(
                                 move |manager, event: &MouseMoveEvent, _, cx| {
                                     if let Some(picker) = &mut manager.intelligence.model_picker
@@ -374,6 +387,13 @@ impl ManagementWindow {
             );
         if loaded {
             let focus = picker.search.read(cx).focus_handle().clone();
+            let progress = crate::motion::changed(
+                window,
+                cx,
+                "available-models",
+                picker.search.read(cx).text().to_owned(),
+                false,
+            );
             if !focus.is_focused(window) {
                 window.focus(&focus);
             }
@@ -402,7 +422,11 @@ impl ManagementWindow {
                                 .child(picker.search.clone()),
                         ),
                 )
-                .child(picker.list(model, self.chinese, dark, cx))
+                .child(
+                    picker
+                        .list(model, self.chinese, dark, cx)
+                        .opacity(0.65 + 0.35 * progress),
+                )
                 .child(div().h(px(1.)).bg(crate::card_border_color(dark)));
         }
         let load = div()
@@ -474,7 +498,11 @@ impl ManagementWindow {
                         .anchor(corner)
                         .position(position)
                         .snap_to_window_with_margin(px(6.))
-                        .child(menu),
+                        .child(crate::motion::enter(
+                            "model-panel",
+                            crate::motion::HOVER,
+                            move |amount| menu.opacity(amount),
+                        )),
                 )
                 .into_any_element(),
         )

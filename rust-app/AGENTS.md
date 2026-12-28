@@ -30,6 +30,7 @@
 - **平台层与存储层互不依赖**。平台操作需要业务数据时，由 UI 提供数据或回调。例如，`services::drop_collections` 查询集合并转换成 `DropCollection`，原生拖放代码只接收集合数据。
 - **文件系统差异**集中在 [存储适配模块](crates/wdrop-persistence/src/filesystem.rs)，包括文件锁、原子重命名、路径编码、卷标识和文件引用。数据库查询和生命周期规则保留在存储业务模块。
 - **系统调用**通过 [统一平台入口](crates/wdrop-platform/src/lib.rs) 提供给 UI。UI 业务代码按能力选择行为，卡片媒体、预览和图标等与 GPUI 渲染相关的差异放在 [UI 平台适配模块](crates/wdrop-ui/src/platform.rs) 及其子目录。
+- **交互动效**复用 [motion](crates/wdrop-ui/src/motion.rs) 的时间曲线和按帧刷新。macOS 和 Windows 通过 `Platform::prefers_reduced_motion()` 读取系统偏好，Linux 默认采用减弱动态效果。底栏收起时先释放焦点，退出动画结束再隐藏原生窗口。
 
 ## 新增平台能力
 

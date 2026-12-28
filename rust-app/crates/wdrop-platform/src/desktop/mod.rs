@@ -25,6 +25,10 @@ pub use window::{CardDrag, PromptFocus};
 pub struct Platform;
 
 impl Platform {
+    pub fn prefers_reduced_motion() -> bool {
+        backend::prefers_reduced_motion()
+    }
+
     pub fn app_data_directory() -> Option<PathBuf> {
         #[cfg(windows)]
         let root = dirs::data_local_dir()?;

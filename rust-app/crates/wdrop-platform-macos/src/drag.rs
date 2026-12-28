@@ -16,6 +16,7 @@ pub use wdrop_platform_api::DragResult;
 struct State {
     panel: Retained<NSWindow>,
     references_only: bool,
+    tucked: async_channel::Sender<()>,
     finished: async_channel::Sender<DragResult>,
 }
 
@@ -42,10 +43,10 @@ define_class!(
         #[unsafe(method(draggingSession:movedToPoint:))]
         fn moved(&self, session: &NSDraggingSession, point: NSPoint) {
             let panel = &self.ivars().panel;
-            if panel.alphaValue() > 0. && !NSMouseInRect(point, panel.frame(), false) {
+            if !panel.ignoresMouseEvents() && !NSMouseInRect(point, panel.frame(), false) {
                 session.setAnimatesToStartingPositionsOnCancelOrFail(false);
                 panel.setIgnoresMouseEvents(true);
-                panel.setAlphaValue(0.);
+                let _ = self.ivars().tucked.try_send(());
             }
         }
 
@@ -53,7 +54,7 @@ define_class!(
         fn ended(&self, _: &NSDraggingSession, _: NSPoint, operation: NSDragOperation) {
             let state = self.ivars();
             state.panel.setIgnoresMouseEvents(false);
-            state.panel.setAlphaValue(1.);
+            state.tucked.close();
             let result = if operation.is_empty() {
                 DragResult::Cancelled
             } else if operation == NSDragOperation::Move
@@ -77,10 +78,15 @@ pub struct CardDrag {
 
 pub struct DragSession {
     source: Retained<Source>,
+    tucked: async_channel::Receiver<()>,
     finished: async_channel::Receiver<DragResult>,
 }
 
 impl DragSession {
+    pub async fn leaves_sheet(&self) -> bool {
+        self.tucked.recv().await.is_ok()
+    }
+
     pub async fn finish(self) -> DragResult {
         let result = self.finished.recv().await.unwrap_or(DragResult::Cancelled);
         drop(self.source);
@@ -153,9 +159,11 @@ impl CardDrag {
             frame.origin.y += 6.;
         }
         let (finished, result) = async_channel::bounded(1);
+        let (tucked, leaves) = async_channel::bounded(1);
         let source = Source::alloc(view.mtm()).set_ivars(State {
             panel: self.panel,
             references_only,
+            tucked,
             finished,
         });
         // SAFETY: NSObject's initializer has no additional preconditions.
@@ -167,6 +175,7 @@ impl CardDrag {
         );
         Ok(DragSession {
             source,
+            tucked: leaves,
             finished: result,
         })
     }

@@ -565,6 +565,7 @@ mod tests {
         );
 
         cx.simulate_keystrokes("escape");
+        cx.executor().advance_clock(motion::HOVER.duration());
         cx.run_until_parked();
         assert!(
             cx.windows()
@@ -710,6 +711,7 @@ fn preview_highlights(
 
 struct Preview {
     focus: FocusHandle,
+    closing: bool,
     data: PreviewData,
     chinese: bool,
     image: Option<ImageCanvas>,
@@ -788,6 +790,7 @@ impl Preview {
         });
         Self {
             focus,
+            closing: false,
             data,
             chinese,
             image,
@@ -795,6 +798,25 @@ impl Preview {
             text_selection: 0..0,
             _observation: observation,
         }
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        if self.data.item.is_sensitive {
+            window.remove_window();
+            return;
+        }
+        self.closing = true;
+        cx.notify();
+        cx.spawn_in(window, async move |weak, cx| {
+            cx.background_executor()
+                .timer(motion::HOVER.duration())
+                .await;
+            let _ = weak.update_in(cx, |_, window, _| window.remove_window());
+        })
+        .detach();
     }
 
     #[cfg(all(target_os = "macos", not(test)))]
@@ -876,6 +898,19 @@ impl Preview {
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let progress = motion::changed(
+            window,
+            cx,
+            "preview-item",
+            (self.data.item.row_id, self.data.item.id),
+            true,
+        ) * motion::value(
+            window,
+            cx,
+            "preview-visible",
+            (!self.closing) as u8 as f32,
+            motion::HOVER,
+        );
         let dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -883,6 +918,7 @@ impl Render for Preview {
         if let Some(_image) = &self.image {
             let canvas = div()
                 .id("preview-image")
+                .opacity(progress)
                 .size_full()
                 .track_focus(&self.focus)
                 .bg(card_fill_color(dark));
@@ -988,6 +1024,7 @@ impl Render for Preview {
         let drag_text_len = selection_target.as_ref().map_or(0, |(_, text)| text.len());
         let root = div()
             .id(("preview", self.data.item.row_id as u64))
+            .opacity(progress)
             .size_full()
             .overflow_y_scroll()
             .track_focus(&self.focus)
@@ -999,7 +1036,7 @@ impl Render for Preview {
                 if matches!(key, "escape" | "space")
                     || event.keystroke.modifiers.platform && key == "w"
                 {
-                    window.remove_window();
+                    this.dismiss(window, cx);
                     cx.stop_propagation();
                     return;
                 }

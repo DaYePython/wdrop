@@ -75,6 +75,12 @@ pub fn prepare_sheet(
         unsafe {
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
             SetWindowLongW(hwnd, GWL_STYLE, ((style & !WS_CAPTION) | WS_POPUP) as i32);
+            let extended = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            SetWindowLongW(
+                hwnd,
+                GWL_EXSTYLE,
+                (extended & !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) as i32,
+            );
             SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icon as isize);
         }
@@ -154,15 +160,33 @@ fn position_popup(hwnd: HWND, height: f32, fixed_width: Option<f32>) -> Result<(
     Ok(())
 }
 
-pub fn hide_sheet(window: &Window) -> Result<(), String> {
+pub fn begin_sheet_dismissal(window: &Window) -> Result<(), String> {
     let hwnd = native_hwnd(window)?;
     unsafe {
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongW(
+            hwnd,
+            GWL_EXSTYLE,
+            (style | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as i32,
+        );
         // Only hand focus back when the sheet itself is still foreground: when
         // the sheet hides because the user activated another window, that
         // window must keep focus.
         if GetForegroundWindow() == hwnd {
             restore_foreground();
         }
+    }
+    Ok(())
+}
+
+pub fn hide_sheet(window: &Window) -> Result<(), String> {
+    begin_sheet_dismissal(window)?;
+    finish_sheet_dismissal(window)
+}
+
+pub fn finish_sheet_dismissal(window: &Window) -> Result<(), String> {
+    let hwnd = native_hwnd(window)?;
+    unsafe {
         ShowWindow(hwnd, SW_HIDE);
     }
     Ok(())

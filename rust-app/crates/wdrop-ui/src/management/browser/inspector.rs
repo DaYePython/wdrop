@@ -16,7 +16,15 @@ impl ManagementWindow {
             .border_color(card_border_color(dark))
             .bg(rgba(if dark { 0xffffff06 } else { 0x00000004 }))
             .capture_any_mouse_down(cx.listener(|this, _, window, _| window.focus(&this.focus)));
-        let Some(item) = self.inspected_item() else {
+        let item = self.inspected_item().or_else(|| {
+            let (row, uuid, false) = self.browser.inspector.target? else {
+                return None;
+            };
+            self.rows
+                .iter()
+                .find(|item| item.row_id == row && item.id == uuid && !item.is_sensitive)
+        });
+        let Some(item) = item else {
             let (icon, title, hint) = if self.selected.len() > 1 {
                 (
                     "square.stack.3d.up",

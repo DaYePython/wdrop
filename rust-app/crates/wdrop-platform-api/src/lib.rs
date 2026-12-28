@@ -31,6 +31,7 @@ pub struct Capabilities {
     pub agent_access: CapabilitySupport,
     pub native_dialogs: CapabilitySupport,
     pub text_recognition: CapabilitySupport,
+    pub reduced_motion: CapabilitySupport,
 }
 
 /// Local capture and external processing permissions read from clipboard opt-out markers.

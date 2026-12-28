@@ -51,5 +51,6 @@ pub const CAPABILITIES: wdrop_platform_api::Capabilities = {
         agent_access: Native,
         native_dialogs: Native,
         text_recognition: Native,
+        reduced_motion: Native,
     }
 };

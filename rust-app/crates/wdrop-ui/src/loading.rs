@@ -78,6 +78,9 @@ impl SheetWindow {
         crate::management::add_category_matches(&mut query);
         self.error = None;
         if !preserve_selection {
+            self.motion.scroll = None;
+            self.motion.results = None;
+            self.motion.reflow = None;
             self.loading = true;
             self.popup = None;
             self.selection.reset(0);
@@ -141,6 +144,15 @@ impl SheetWindow {
                         sheet.missing_files = missing;
                         let still_expanded = sheet.expanded.as_ref().map(|(id, _)| *id) == stack_id;
                         if !preserve_selection {
+                            if sheet
+                                .motion
+                                .displayed
+                                .as_ref()
+                                .is_some_and(|old| old != &sheet.browse)
+                            {
+                                sheet.motion.replace_results(0., cx);
+                            }
+                            sheet.motion.displayed = Some(sheet.browse.clone());
                             sheet.selection.reset(rows.len());
                             sheet.scroll.set_offset(point(px(0.), px(0.)));
                             sheet.scroll.scroll_to_item(0);
@@ -161,6 +173,22 @@ impl SheetWindow {
                             sheet.expanded = stack;
                         }
                         sheet.highlight = SearchHighlight::new(&sheet.query);
+                        if preserve_selection
+                            && sheet.expanded.is_none()
+                            && !sheet
+                                .rows
+                                .iter()
+                                .map(|row| (row.row_id, row.id))
+                                .eq(rows.iter().map(|row| (row.row_id, row.id)))
+                        {
+                            let visible = if sheet.rows.is_empty() {
+                                0..1
+                            } else {
+                                sheet.motion.visible.clone()
+                            };
+                            sheet.motion.reflow =
+                                sheet_motion::Reflow::between(&sheet.rows, &rows, visible, cx);
+                        }
                         sheet.rows = rows;
                         if preserve_selection {
                             sheet.reveal_selection();
@@ -385,6 +413,7 @@ impl SheetWindow {
                         sheet.missing_files.extend(missing);
                         sheet.selection.reset(members.len());
                         sheet.expanded = Some((id, members));
+                        sheet.motion.replace_results(1., cx);
                         sheet.scroll.set_offset(point(px(0.), px(0.)));
                         sheet.hovered = None;
                         cx.notify();
@@ -398,6 +427,7 @@ impl SheetWindow {
 
     pub(super) fn collapse(&mut self, cx: &mut Context<Self>) {
         if let Some((id, _)) = self.expanded.take() {
+            self.motion.replace_results(-1., cx);
             self.selection.reset(self.rows.len());
             if let Some(index) = self.rows.iter().position(|item| item.row_id == id) {
                 self.selection.select(index);

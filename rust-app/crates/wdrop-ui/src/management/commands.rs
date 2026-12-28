@@ -726,7 +726,7 @@ impl ManagementWindow {
             .child(title)
             .on_mouse_down(MouseButton::Left, click)
     }
-    pub(super) fn selection_bar(&self, dark: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn selection_bar(&self, count: usize, dark: bool, cx: &mut Context<Self>) -> Div {
         let button = |id: &'static str, name: &'static str| -> Stateful<Div> {
             let color = if id == "Delete" || id == "Delete Permanently" {
                 0xff453a
@@ -750,7 +750,7 @@ impl ManagementWindow {
                 .justify_center()
                 .items_center()
                 .cursor_pointer()
-                .hover(|s| s.bg(tab_track_color(dark)))
+                .feedback(tab_track_color(dark), 13.)
                 .tooltip(management_settings::controls::help(self.t(id), dark))
                 .child(sized_symbol(name, rgb(color), 15., points, weight))
         };
@@ -769,7 +769,7 @@ impl ManagementWindow {
             .child(
                 div().text_size(px(12.)).text_color(rgb(0x0a84ff)).child(
                     self.t("%lld items selected")
-                        .replace("%lld", &self.selected.len().to_string()),
+                        .replace("%lld", &count.to_string()),
                 ),
             );
         let deleted = self.section == Section::RecentlyDeleted;
