@@ -2,6 +2,28 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
+## 1.5.3 - 2026-12-28
+
+### 简体中文
+
+#### 改进
+
+- 底部栏从屏幕下方滑入，收起途中再次唤出时，会从当前位置平滑返回。
+- 卡片悬停、按下、选中和多选时的反馈更清晰。用方向键连续选卡时，卡片区会平滑滚动，让当前卡片保持可见。
+- 切换剪贴板、暂存和库时，选中胶囊会跟随标签滑动。选择或清除筛选条件后，新结果整体淡入。
+- 优化了搜索框、文件堆、拖放目标、预览、管理窗口侧栏和设置控件的过渡效果。
+- 界面动效跟随 macOS 和 Windows 的系统动画偏好。开启减弱动态效果后，主要过渡改用淡变或即时切换。
+
+### English
+
+#### Improved
+
+- The bottom panel slides up from the screen edge. Reopen it while it’s closing and it smoothly reverses direction.
+- Cards give clearer feedback when you hover, press, select, or select multiple items. Arrow-key navigation scrolls smoothly to keep the current card in view.
+- The selection indicator slides between Clipboard, Shelf, and Library. New results fade in together when you apply or clear a filter.
+- Refined transitions for search, file stacks, drop targets, previews, the management sidebar, and settings controls.
+- The interface follows system motion preferences on macOS and Windows, using fades or immediate changes when motion is reduced.
+
 ## 1.5.2 - 2026-12-27
 
 ### 简体中文
