@@ -3,7 +3,7 @@ use gpui_updater::{Asset, DriverEvent, DriverEvents, Release, UpdateDriver, Vers
 use objc2::{MainThreadMarker, msg_send, runtime::AnyClass};
 use objc2_foundation::{NSBundle, NSString, ns_string};
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     ffi::CStr,
     os::raw::c_char,
     path::Path,
@@ -63,6 +63,8 @@ extern "C" fn update_changed(available: i32, version: *const c_char) {
 
 thread_local! {
     static DRIVER: OnceCell<Option<&'static AnyClass>> = const { OnceCell::new() };
+    static RELEASE_CHECKS: OnceCell<async_channel::Sender<()>> = const { OnceCell::new() };
+    static RELEASE_AVAILABLE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A view of the app's single Sparkle session. AppKit and Sparkle are main-thread only.
@@ -150,14 +152,33 @@ impl PlatformCapabilities {
         }
     }
 
+    pub fn start_release_checks(
+        status: Option<&StatusItem>,
+    ) -> Option<async_channel::Receiver<()>> {
+        let (sender, receiver) = async_channel::bounded(1);
+        RELEASE_CHECKS.with(|checks| checks.set(sender).ok())?;
+        if let Some(status) = status {
+            status.set_update_handler(Self::update_available, Self::check_for_updates);
+        }
+        Some(receiver)
+    }
+
+    pub fn set_update_available(available: bool) {
+        RELEASE_AVAILABLE.set(available);
+    }
+
     pub fn update_available() -> bool {
-        Self::updates()
-            .driver
-            .is_some_and(|driver| unsafe { msg_send![driver, updateAvailable] })
+        RELEASE_AVAILABLE.get()
+            || Self::updates()
+                .driver
+                .is_some_and(|driver| unsafe { msg_send![driver, updateAvailable] })
     }
 
     pub fn check_for_updates() -> bool {
-        Self::updates().check().is_ok()
+        RELEASE_CHECKS.with(|checks| match checks.get() {
+            Some(sender) => sender.try_send(()).is_ok(),
+            None => Self::updates().check().is_ok(),
+        })
     }
 }
 

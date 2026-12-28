@@ -130,6 +130,15 @@ pub fn run(
             .await;
             assert!(window.isVisible() && !panel.isVisible());
             shot(&window, &folder, "General").await;
+            cx.update(|app| crate::updates::release_fixture(0, false, app))
+                .unwrap();
+            shot(&window, &folder, "Update").await;
+            cx.update(|app| {
+                app.remove_global::<crate::updates::UpdateRuntime>();
+                Platform::set_update_available(false);
+                app.refresh_windows();
+            })
+            .unwrap();
             handle
                 .update(cx, |m, _, cx| m.set_status_visible(false, cx))
                 .unwrap();

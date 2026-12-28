@@ -42,6 +42,7 @@ mod symbol;
 mod tests;
 mod text_input;
 mod theme;
+#[cfg(any(windows, target_os = "macos"))]
 mod updates;
 
 use menus::Popup;

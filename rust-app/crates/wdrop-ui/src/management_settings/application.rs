@@ -76,6 +76,11 @@ impl Form<'_, '_> {
         let name = info("CFBundleName").unwrap_or_else(|| "wdrop-dev".into());
         let version =
             info("CFBundleShortVersionString").unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
+        #[cfg(any(windows, target_os = "macos"))]
+        let version = self
+            .cx
+            .try_global::<crate::updates::UpdateRuntime>()
+            .map_or(version, |runtime| runtime.current.to_string());
         let version = match info("CFBundleVersion") {
             Some(build) if build != "0" => self
                 .t("Version %@ (%@)")
@@ -114,26 +119,12 @@ impl Form<'_, '_> {
         self.update_controls(product, self.manager.can_write())
     }
 
-    #[cfg(not(windows))]
     fn update_controls(&self, product: Div, writable: bool) -> AnyElement {
-        let updates = Platform::updates();
-        #[cfg(target_os = "macos")]
-        if !updates.has_feed()
-            && let Some(repository) =
-                option_env!("WDROP_UPDATE_REPOSITORY").filter(|repository| repository.contains('/'))
-        {
-            let label = if self.manager.chinese {
-                "在 GitHub 检查更新"
-            } else {
-                "Check for Updates on GitHub"
-            };
-            let check = self.action(
-                button("check-for-updates", label, self.dark),
-                writable,
-                move |_, _, cx| cx.open_url(&format!("https://github.com/{repository}/releases")),
-            );
-            return self.section("About", vec![product.child(check).into_any_element()]);
+        #[cfg(any(windows, target_os = "macos"))]
+        if writable && let Some(runtime) = self.cx.try_global::<crate::updates::UpdateRuntime>() {
+            return self.release_controls(product, runtime);
         }
+        let updates = Platform::updates();
         let check = self.action(
             button("check-for-updates", self.t("Check for Updates"), self.dark),
             writable && updates.can_check(),
@@ -160,17 +151,17 @@ impl Form<'_, '_> {
             ),
         );
         let chinese = self.manager.chinese;
-        let footer = if !updates.has_feed() {
-            self.footer(if chinese {
-                "开发版未配置更新源，无法手动或自动检查更新。"
-            } else {
-                "This development build has no update feed. Manual and automatic update checks are unavailable."
-            })
-        } else if !writable {
+        let footer = if !writable {
             self.footer(if chinese {
                 "只读模式下无法检查更新。"
             } else {
                 "Update checks are unavailable in read-only mode."
+            })
+        } else if !updates.has_feed() {
+            self.footer(if chinese {
+                "此版本未配置更新源。"
+            } else {
+                "This build has no update feed."
             })
         } else if !updates.started() {
             self.footer(if chinese {
@@ -190,100 +181,6 @@ impl Form<'_, '_> {
             footer,
             self.dark,
         )
-    }
-
-    #[cfg(windows)]
-    fn update_controls(&self, product: Div, writable: bool) -> AnyElement {
-        use gpui_updater::UpdateStatus;
-
-        let Some(status) = crate::updates::status(self.cx) else {
-            let message = match (writable, self.manager.chinese) {
-                (false, true) => "只读模式下无法检查更新。",
-                (false, false) => "Update checks are unavailable in read-only mode.",
-                (true, true) => "此版本未配置更新源。",
-                (true, false) => "This build has no update feed.",
-            };
-            return group(
-                &self.t("About"),
-                vec![product.into_any_element()],
-                None,
-                self.footer(message),
-                self.dark,
-            );
-        };
-        let automatic = crate::updates::automatic(self.cx);
-        let update_available = Platform::update_available();
-        let check = self.action(
-            button("check-for-updates", self.t("Check for Updates"), self.dark),
-            writable && !status.is_busy(),
-            |_, _, cx| crate::updates::check_manually(cx),
-        );
-        let automatic_control = self.action(
-            switch("auto-updates", automatic),
-            writable,
-            move |_, _, cx| crate::updates::set_automatic(cx, !automatic),
-        );
-        let mut rows = vec![product.child(check).into_any_element()];
-        rows.push(self.labeled(
-            "arrow.triangle.2.circlepath",
-            "Check for updates automatically",
-            None,
-            automatic_control,
-        ));
-
-        let status_text = match &status {
-            UpdateStatus::Checking => Some(self.t("Checking for updates…")),
-            UpdateStatus::UpToDate => Some(self.t("wdrop is up to date.")),
-            UpdateStatus::Downloading { .. } => Some(self.t("Downloading update…")),
-            UpdateStatus::Installing => Some(self.t("Installing update…")),
-            UpdateStatus::Errored(error) => Some(error.to_string()),
-            UpdateStatus::Available(version) if update_available => {
-                Some(format!("{}  {version}", self.t("Update Available")))
-            }
-            _ => None,
-        };
-        if let Some(message) = status_text {
-            rows.push(
-                div()
-                    .text_size(px(12.))
-                    .text_color(secondary_text_color(self.dark))
-                    .child(message)
-                    .into_any_element(),
-            );
-        }
-
-        if crate::updates::prompt_open(self.cx) && update_available {
-            let install = self.action(
-                button("install-update", self.t("Install Update"), self.dark),
-                writable,
-                |_, _, cx| crate::updates::install(cx),
-            );
-            let later = self.action(
-                button("remind-later", self.t("Remind Me Later"), self.dark),
-                true,
-                |_, _, cx| crate::updates::remind_later(cx),
-            );
-            let skip = self.action(
-                button("skip-update", self.t("Skip This Version"), self.dark),
-                true,
-                |_, _, cx| crate::updates::skip(cx),
-            );
-            rows.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(6.))
-                    .children([
-                        skip.into_any_element(),
-                        later.into_any_element(),
-                        install.into_any_element(),
-                    ])
-                    .into_any_element(),
-            );
-        }
-
-        group(&self.t("About"), rows, None, None, self.dark)
     }
 
     pub(super) fn sheet(&self) -> Vec<AnyElement> {

@@ -14,6 +14,8 @@ pub(super) mod icons;
 mod lan;
 mod privacy;
 mod storage;
+#[cfg(any(windows, target_os = "macos"))]
+mod updates;
 
 type Cx<'a> = Context<'a, ManagementWindow>;
 

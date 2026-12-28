@@ -276,6 +276,102 @@ mod tests {
         Platform::clear_smoke_preferences();
     }
 
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[gpui::test]
+    fn release_notes_tabs_and_reminders(cx: &mut TestAppContext) {
+        use super::super::{Platform, intelligence};
+        use crate::updates::{UpdateRuntime, release_fixture};
+
+        if !intelligence::in_fixture_process() {
+            return;
+        }
+        Platform::isolate_smoke_preferences();
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        DatabaseWriter::open(&database).unwrap();
+        cx.update(|app| release_fixture(2, false, app));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(database, true, true, Destination::General, window, cx)
+        });
+        let displayed = |cx: &VisualTestContext| {
+            cx.read_global::<UpdateRuntime, _>(|runtime, _| {
+                runtime
+                    .offer
+                    .as_ref()
+                    .filter(|offer| offer.expanded)
+                    .map(|offer| offer.selected_notes().version.to_string())
+            })
+        };
+        cx.simulate_resize(size(px(1040.), px(980.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("release-body-1.5.3").is_some());
+        assert!(cx.debug_bounds("release-tabs").is_none());
+        assert!(Platform::update_available());
+        click(cx, "auto-updates");
+        cx.update(|_, app| release_fixture(0, false, app));
+        cx.run_until_parked();
+        assert!(!cx.read_global::<UpdateRuntime, _>(|runtime, _| runtime.automatic));
+        assert!(cx.debug_bounds("release-tab-1.5.0").is_none());
+        assert!(cx.debug_bounds("release-tab-1.5.1").is_some());
+        click(cx, "release-tab-1.5.2");
+        assert_eq!(displayed(cx).as_deref(), Some("1.5.2"));
+        view.update(cx, |manager, cx| {
+            manager.chinese = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let body = cx.debug_bounds("release-body-1.5.2").unwrap();
+        assert!(body.size.height <= px(210.));
+        let scroll = cx.read_global::<UpdateRuntime, _>(|runtime, _| {
+            runtime.offer.as_ref().unwrap().body_scroll.clone()
+        });
+        cx.simulate_event(ScrollWheelEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-90.))),
+            ..Default::default()
+        });
+        assert!(scroll.offset().y < px(0.));
+        click(cx, "release-tab-1.5.1");
+        assert_eq!(scroll.offset().y, px(0.));
+        click(cx, "install-update");
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/example/wdrop/releases/tag/v1.5.3")
+        );
+        click(cx, "remind-later");
+        assert_eq!(displayed(cx), None);
+        assert!(Platform::update_available());
+        click(cx, "check-for-updates");
+        assert_eq!(displayed(cx).as_deref(), Some("1.5.3"));
+        click(cx, "release-tab-1.5.1");
+        click(cx, "skip-update");
+        assert!(!Platform::update_available());
+        cx.update(|_, app| release_fixture(0, false, app));
+        cx.run_until_parked();
+        assert_eq!(displayed(cx), None);
+        cx.update(|_, app| release_fixture(0, true, app));
+        assert_eq!(displayed(cx).as_deref(), Some("1.5.3"));
+        cx.simulate_resize(size(px(760.), px(480.)));
+        for chinese in [true, false] {
+            view.update(cx, |manager, cx| {
+                manager.chinese = chinese;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let form = cx.debug_bounds("settings-form").unwrap();
+            for id in [
+                "release-tabs",
+                "release-body-1.5.3",
+                "install-update",
+                "skip-update",
+            ] {
+                let bounds = cx.debug_bounds(id).unwrap();
+                assert!(bounds.left() >= form.left() && bounds.right() <= form.right());
+            }
+        }
+        Platform::clear_smoke_preferences();
+    }
+
     #[gpui::test]
     fn settings_routes_scroll_and_preview(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();

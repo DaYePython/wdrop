@@ -92,32 +92,25 @@ pub(super) fn start(
     {
         drop_mode::start(status, handle, database.clone(), chinese, send_to, cx);
     }
+    #[cfg(any(windows, target_os = "macos"))]
     if writable
         && CAPABILITIES.updates.available()
-        && let Some(updater) = crate::updates::create(&database, cx)
+        && let Some(requests) = crate::updates::start(&database, installed.as_ref(), cx)
     {
-        crate::updates::register(cx, updater);
-        #[cfg(target_os = "macos")]
-        if let Some(status) = installed.as_ref() {
-            status.set_update_handler(Platform::update_available, Platform::check_for_updates);
-        }
-        #[cfg(windows)]
-        if let Some(requests) = Platform::start_updates(&database, writable, installed.as_ref()) {
-            cx.spawn(async move |cx| {
-                while requests.recv().await.is_ok() {
-                    if handle
-                        .update(cx, |sheet, window, cx| {
-                            sheet.open_manager(management::Destination::General, window, cx);
-                            crate::updates::check_manually(cx);
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
+        cx.spawn(async move |cx| {
+            while requests.recv().await.is_ok() {
+                if handle
+                    .update(cx, |sheet, window, cx| {
+                        sheet.open_manager(management::Destination::General, window, cx);
+                        crate::updates::show_available(cx);
+                    })
+                    .is_err()
+                {
+                    break;
                 }
-            })
-            .detach();
-        }
+            }
+        })
+        .detach();
     }
     let _ = handle.update(cx, |sheet, window, cx| {
         sheet.status = installed;
