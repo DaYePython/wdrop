@@ -2,6 +2,26 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
+## 1.5.4 - 2026-12-28
+
+### 简体中文
+
+#### 新增
+
+- 发现新版本时，可在「设置 → 通用 → 关于」查看更新说明。说明会跟随界面语言显示简体中文或英文。
+- 只有一个新版本时直接显示更新内容。跨多个版本升级时，默认显示最新版，可切换标签逐版查看。长说明支持滚动阅读。
+- 可选择稍后提醒或跳过本次更新。即使正在阅读旧版本的说明，下载、安装和跳过操作也始终针对最新可用版本。
+- Windows 和 macOS 默认在启动时及之后每两小时检查更新。可在「关于」中关闭自动检查，随时手动检查。
+
+### English
+
+#### Added
+
+- When an update is available, read the release notes in Settings → General → About. Notes appear in English or Simplified Chinese to match the app language.
+- A single update shows its notes directly. If you've missed several versions, the latest opens first. Switch tabs to read each version’s changes and scroll through longer notes.
+- Choose Remind Me Later or skip this update. Download, install, and skip always apply to the latest available version, even when you’re reading older notes.
+- On Windows and macOS, wdrop checks for updates at startup and every two hours by default. You can turn off automatic checks in About and check manually at any time.
+
 ## 1.5.3 - 2026-12-28
 
 ### 简体中文
