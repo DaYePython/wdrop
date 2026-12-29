@@ -1,22 +1,35 @@
-<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>wdrop</title>
+        <item>
+            <title>wdrop 1.5.5</title>
+            <pubDate>Tue, 29 Dec 2026 18:08:33 +0800</pubDate>
+            <sparkle:version>39</sparkle:version>
+            <sparkle:shortVersionString>1.5.5</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description xml:lang="zh-Hans">&lt;h3&gt;修复&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;macOS 更新检查优先使用 Sparkle 签名更新源。GitHub Releases API 暂时不可用或达到限额时，仍可显示并安装应用内更新。&lt;/li&gt;&lt;li&gt;Windows 构建嵌入仓库更新源配置，修复设置页提示“此版本未配置更新源”的问题。&lt;/li&gt;&lt;/ul&gt;</description>
+            <description xml:lang="en">&lt;h3&gt;Fixed&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;macOS update checks now use the signed Sparkle feed as the source of truth. In-app updates remain available when the GitHub Releases API is temporarily unavailable or rate-limited.&lt;/li&gt;&lt;li&gt;Windows builds embed the repository update source so Settings can check for and install new releases.&lt;/li&gt;&lt;/ul&gt;</description>
+            <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.5/wdrop-1.5.5.dmg" length="33808016" type="application/octet-stream" sparkle:edSignature="ZoU6BxNcgo0QRNuTH4w4ivRv8QSqoZYD39Vt5EsrO0HjFhl3ffzZe2vs/JdYEw/dEZb9GyVi4BtirQOM/uLEBg=="></enclosure>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.5/wdrop39-38.delta" sparkle:deltaFrom="38" length="2695574" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="941872" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="LLDVfPtyOFTYNJZuxGkW3ecMmKIxhKaP9Y64mErntUDxeUe8D5P2oHBG/KVI9lScEKVeCtJVjk0fqMPyUYlbAQ=="></enclosure>
+            </sparkle:deltas>
+        </item>
         <item>
             <title>wdrop 1.5.4</title>
             <pubDate>Tue, 29 Dec 2026 16:42:11 +0800</pubDate>
             <sparkle:version>38</sparkle:version>
             <sparkle:shortVersionString>1.5.4</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <description xml:lang="zh-Hans"><![CDATA[<h3>新增</h3>
-<ul><li>发现新版本时，可在「设置 → 通用 → 关于」查看更新说明。说明会跟随界面语言显示简体中文或英文。</li><li>只有一个新版本时直接显示更新内容。跨多个版本升级时，默认显示最新版，可切换标签逐版查看。长说明支持滚动阅读。</li><li>可选择稍后提醒或跳过本次更新。即使正在阅读旧版本的说明，下载、安装和跳过操作也始终针对最新可用版本。</li><li>Windows 和 macOS 默认在启动时及之后每两小时检查更新。可在「关于」中关闭自动检查，随时手动检查。</li><li>macOS 使用 Sparkle 2 校验 Ed25519 签名的更新源，可在应用内下载完整 DMG 或差分更新并重启完成安装。</li></ul>]]></description>
-            <description xml:lang="en"><![CDATA[<h3>Added</h3>
-<ul><li>When an update is available, read the release notes in Settings → General → About. Notes appear in English or Simplified Chinese to match the app language.</li><li>A single update shows its notes directly. If you've missed several versions, the latest opens first. Switch tabs to read each version’s changes and scroll through longer notes.</li><li>Choose Remind Me Later or skip this update. Download, install, and skip always apply to the latest available version, even when you’re reading older notes.</li><li>On Windows and macOS, wdrop checks for updates at startup and every two hours by default. You can turn off automatic checks in About and check manually at any time.</li><li>macOS uses Sparkle 2 to verify the Ed25519-signed update feed, download a full DMG or delta update in the app, and restart to install it.</li></ul>]]></description>
+            <description xml:lang="en">&lt;h3&gt;Added&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;When an update is available, read the release notes in Settings → General → About. Notes appear in English or Simplified Chinese to match the app language.&lt;/li&gt;&lt;li&gt;A single update shows its notes directly. If you've missed several versions, the latest opens first. Switch tabs to read each version’s changes and scroll through longer notes.&lt;/li&gt;&lt;li&gt;Choose Remind Me Later or skip this update. Download, install, and skip always apply to the latest available version, even when you’re reading older notes.&lt;/li&gt;&lt;li&gt;On Windows and macOS, wdrop checks for updates at startup and every two hours by default. You can turn off automatic checks in About and check manually at any time.&lt;/li&gt;&lt;li&gt;macOS uses Sparkle 2 to verify the Ed25519-signed update feed, download a full DMG or delta update in the app, and restart to install it.&lt;/li&gt;&lt;/ul&gt;</description>
             <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.4/wdrop-1.5.4.dmg" length="33806499" type="application/octet-stream" sparkle:edSignature="AGRV9vb0GlQrXikZMR1gA5yUd8hMOScD384yWS53ITeeUU51m/vsKiSDwvO+q1xg4OvAg3yWUO8eUZwjJlE8DQ=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: CJUZb4o2uYU1fd5lVhMCVlbgsDVxYiPgSsKPzfwt4lHHgjU5bIoC9p7GdHmBRIz7eEjCwgUVorPrBeXHh0/KAg==
-length: 2829
+edSignature: iUKoVhkMvo9aJSQzmx8FyT/82u8IHfIq1ET9xN8QH7gJj81bdv0FiBrxNpc+IIIde/3qjvcXKLLwJr/KRGVZAA==
+length: 3983
 -->
