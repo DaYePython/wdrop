@@ -190,31 +190,31 @@ impl ManagementWindow {
         feedback: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let confirm = export.then(|| {
-            (
-                self.t("Confirm Passphrase"),
-                self.t("Enter the same passphrase again."),
-                String::new(),
-            )
+        let confirm = export.then(|| text_prompt::Field {
+            kind: text_prompt::FieldKind::Secure,
+            ..text_prompt::Field::text(self.t("Confirm Passphrase"), String::new())
         });
         self.open_text_prompt(
-            self.t(if export {
-                "Encrypt Backup"
-            } else {
-                "Unlock Backup"
-            }),
-            feedback.unwrap_or_else(|| {
-                self.t(if export {
-                    "Keep this passphrase. You’ll need it to restore your backup."
+            text_prompt::Form {
+                title: self.t(if export {
+                    "Encrypt Backup"
                 } else {
-                    "Enter the backup passphrase."
-                })
-            }),
-            String::new(),
-            true,
-            false,
-            confirm,
-            self.t("Save"),
+                    "Unlock Backup"
+                }),
+                message: feedback.unwrap_or_else(|| {
+                    self.t(if export {
+                        "Keep this passphrase. You’ll need it to restore your backup."
+                    } else {
+                        "Enter the backup passphrase."
+                    })
+                }),
+                primary: text_prompt::Field {
+                    kind: text_prompt::FieldKind::Secure,
+                    ..text_prompt::Field::text(self.t("Passphrase"), String::new())
+                },
+                secondary: confirm,
+                confirm: self.t("Save"),
+            },
             Box::new(move |manager, password, confirmation, cx| {
                 if password.is_empty() || export && confirmation.as_deref() != Some(&password) {
                     let message = manager.t(if export {
@@ -562,9 +562,9 @@ mod tests {
         view.read_with(cx, |manager, cx| {
             assert!(manager.confirmation.is_none());
             let prompt = manager.text_prompt.as_ref().unwrap();
-            assert!(prompt.primary_input.input.read(cx).text().is_empty());
+            assert!(prompt.form.primary_input().read(cx).text().is_empty());
             assert_eq!(
-                prompt.subtitle,
+                prompt.form.message(),
                 manager.t("Incorrect passphrase or damaged backup.")
             );
         });
@@ -596,33 +596,34 @@ mod tests {
         }
         cx.simulate_new_path_selection(|_| Some(destination.clone()));
         cx.run_until_parked();
-        view.update(cx, |manager, cx| {
-            let modal = manager.text_prompt.as_ref().unwrap();
-            let first = modal.primary_input.input.clone();
-            let second = modal.secondary.as_ref().unwrap().2.clone();
-            modal
-                .primary_input
-                .input
-                .update(cx, |input, cx| input.set_text("one", cx));
-            modal
-                .secondary
-                .as_ref()
-                .unwrap()
-                .2
-                .update(cx, |input, cx| input.set_text("two", cx));
-            manager.resolve_text_prompt(true, cx);
+        let (first, second) = view.read_with(cx, |manager, _| {
+            let form = &manager.text_prompt.as_ref().unwrap().form;
+            (
+                form.primary_input().clone(),
+                form.secondary_input().unwrap().clone(),
+            )
+        });
+        cx.simulate_input("one");
+        cx.simulate_keystrokes("enter tab");
+        cx.simulate_input("two");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let retry = view.read_with(cx, |manager, cx| {
             assert!(first.read(cx).text().is_empty());
             assert!(second.read(cx).text().is_empty());
             let retry = manager
                 .text_prompt
                 .as_ref()
                 .unwrap()
-                .primary_input
-                .input
+                .form
+                .primary_input()
                 .clone();
             assert!(retry.read(cx).text().is_empty());
-            retry.update(cx, |input, cx| input.set_text("cancelled", cx));
-            manager.resolve_text_prompt(false, cx);
+            retry
+        });
+        cx.simulate_input("cancelled");
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |manager, cx| {
             assert!(retry.read(cx).text().is_empty());
             assert!(manager.text_prompt.is_none());
         });

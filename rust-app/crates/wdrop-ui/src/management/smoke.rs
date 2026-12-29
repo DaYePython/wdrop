@@ -350,6 +350,44 @@ pub fn run(
             )
             .await;
             handle
+                .update(cx, |manager, _, cx| manager.edit_collection(None, cx))
+                .unwrap();
+            shot(&window, &folder, "CollectionInput").await;
+            key(&window, "\r", 36, false);
+            assert!(
+                handle
+                    .read_with(cx, |manager, _| manager.text_prompt.is_some())
+                    .unwrap()
+            );
+            key(&window, "\u{1b}", 53, false);
+            ready(
+                handle,
+                cx,
+                "Escape cancels empty collection input",
+                |manager| manager.text_prompt.is_none(),
+            )
+            .await;
+            handle
+                .update(cx, |manager, _, cx| manager.new_text(cx))
+                .unwrap();
+            shot(&window, &folder, "TextEditor").await;
+            key(&window, "a", 0, false);
+            key(&window, "\r", 36, false);
+            key(&window, "b", 11, false);
+            key(&window, "\r", 36, true);
+            ready(
+                handle,
+                cx,
+                "native multiline input saves with Command-Return",
+                |manager| manager.text_prompt.is_none() && !manager.mutation_busy,
+            )
+            .await;
+            let rows = loading::reader(&paths.database())
+                .unwrap()
+                .recent_items("library", 100)
+                .unwrap();
+            assert!(rows.iter().any(|row| row.search_text == "a\nb"));
+            handle
                 .update(cx, |m, window, cx| {
                     m.settings_page(SettingsPage::Sheet, cx);
                     window.resize(size(px(760.), px(480.)));

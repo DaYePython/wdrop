@@ -857,7 +857,7 @@ fn collection_prompt_creates_a_collection_from_the_sheet(cx: &mut TestAppContext
             .as_ref()
             .expect("collection prompt")
             .prompt
-            .input
+            .primary_input()
             .read(cx)
             .focus_handle()
             .clone()
@@ -869,14 +869,17 @@ fn collection_prompt_creates_a_collection_from_the_sheet(cx: &mut TestAppContext
             .as_ref()
             .expect("collection prompt")
             .prompt
-            .input
+            .primary_input()
             .clone()
     });
     input.update(cx, |input, cx| input.set_text("Shared Collection", cx));
     view.read_with(cx, |sheet, cx| {
         assert_eq!(sheet.selected_cards().len(), 1);
         let prompt = sheet.collection_prompt.as_ref().expect("collection prompt");
-        assert_eq!(prompt.prompt.input.read(cx).text(), "Shared Collection");
+        assert_eq!(
+            prompt.prompt.primary_input().read(cx).text(),
+            "Shared Collection"
+        );
     });
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -906,7 +909,7 @@ fn collection_prompt_creates_a_collection_from_the_sheet(cx: &mut TestAppContext
             .as_ref()
             .expect("collection prompt")
             .prompt
-            .input
+            .primary_input()
             .clone()
     });
     input.update(cx, |input, cx| input.set_text("Canceled Collection", cx));
@@ -917,7 +920,7 @@ fn collection_prompt_creates_a_collection_from_the_sheet(cx: &mut TestAppContext
                 .as_ref()
                 .expect("collection prompt")
                 .prompt
-                .input
+                .primary_input()
                 .read(cx)
                 .text(),
             "Canceled Collection"

@@ -2,6 +2,22 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
+## 1.5.7 - 2026-12-29
+
+### 简体中文
+
+#### 改进
+
+- 统一管理窗口和底部栏的名称、内容、分类、隐私及备份口令输入弹窗，跨端复用 GPUI 输入组件。
+- 按 Apple 和 Swift 的交互方式完善默认焦点、取消和确认操作、必填校验、密码遮罩及长文本滚动。
+
+### English
+
+#### Improved
+
+- Unified name, content, category, privacy, and backup passphrase dialogs across the manager and Sheet with a shared GPUI input component.
+- Refined default focus, cancel and confirm actions, required-field validation, secure masking, and long-text scrolling to follow Apple and Swift interaction patterns.
+
 ## 1.5.6 - 2026-12-29
 
 ### 简体中文

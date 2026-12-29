@@ -117,13 +117,8 @@ type PromptCallback =
     Box<dyn FnOnce(&mut ManagementWindow, String, Option<String>, &mut Context<ManagementWindow>)>;
 
 struct TextPromptModal {
-    title: String,
-    subtitle: String,
-    confirm_title: String,
-    primary_input: text_prompt::State,
-    focus_primary: bool,
+    form: text_prompt::State,
     allow_read_only: bool,
-    secondary: Option<(String, String, Entity<TextInput>)>,
     on_submit: PromptCallback,
 }
 
@@ -755,11 +750,6 @@ fn read_snapshot(
 
 impl Render for ManagementWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(prompt) = &mut self.text_prompt
-            && std::mem::take(&mut prompt.focus_primary)
-        {
-            window.focus(prompt.primary_input.input.read(cx).focus_handle());
-        }
         let dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark

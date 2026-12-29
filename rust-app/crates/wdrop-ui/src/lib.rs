@@ -531,6 +531,7 @@ impl SheetWindow {
         self.cancel_queries();
         self.observation = None;
         self.popup = None;
+        self.collection_prompt = None;
         self.hovered = None;
         self.command_held = false;
         window.focus(&self.focus_handle);
@@ -592,19 +593,13 @@ impl SheetWindow {
         }
         let key = event.keystroke.key.as_str();
         if let Some(prompt) = &self.collection_prompt {
-            let composing = prompt.prompt.input.read(cx).is_composing();
-            let handled = match key {
-                "escape" => {
-                    self.cancel_collection_prompt(window, cx);
-                    true
+            if let Some(action) = prompt.prompt.key_action(event, window, cx) {
+                match action {
+                    text_prompt::KeyAction::Focus(focus) => window.focus(&focus),
+                    text_prompt::KeyAction::Cancel => self.cancel_collection_prompt(window, cx),
+                    text_prompt::KeyAction::Confirm => self.submit_collection_prompt(window, cx),
+                    text_prompt::KeyAction::Block => {}
                 }
-                "enter" | "return" if !composing => {
-                    self.submit_collection_prompt(window, cx);
-                    true
-                }
-                _ => false,
-            };
-            if handled {
                 window.prevent_default();
                 cx.stop_propagation();
             }

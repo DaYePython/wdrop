@@ -4,79 +4,41 @@ use wdrop_domain::PreferenceKey as Pref;
 impl ManagementWindow {
     pub(crate) fn open_text_prompt(
         &mut self,
-        title: String,
-        subtitle: String,
-        initial: String,
-        masked: bool,
-        multiline: bool,
-        secondary: Option<(String, String, String)>,
-        confirm_title: String,
+        form: text_prompt::Form,
         on_submit: PromptCallback,
         cx: &mut Context<Self>,
     ) {
-        let placeholder_str = if masked {
-            String::new()
-        } else {
-            subtitle.clone()
-        };
-        let primary_input = cx.new(|cx| {
-            let input = TextInput::with_placeholder(cx, placeholder_str.into(), masked)
-                .with_tab_stop()
-                .with_ime_focus_parent(self.focus.clone());
-            let mut input = if multiline {
-                input.with_multiline()
-            } else {
-                input
-            };
-            if !initial.is_empty() {
-                input.set_text(&initial, cx);
-                input.select_all_text(cx);
-            }
-            input
-        });
-        let secondary_state = secondary.map(|(sec_label, sec_hint, sec_init)| {
-            let hint_clone = sec_hint.clone();
-            let sec_input = cx.new(|cx| {
-                let mut input = TextInput::with_placeholder(cx, hint_clone.into(), masked)
-                    .with_tab_stop()
-                    .with_ime_focus_parent(self.focus.clone());
-                if !sec_init.is_empty() {
-                    input.set_text(&sec_init, cx);
-                }
-                input
-            });
-            (sec_label, sec_hint, sec_input)
-        });
+        if let Some(previous) = self.text_prompt.take() {
+            previous.form.finish(false, cx);
+        }
         self.text_prompt = Some(TextPromptModal {
-            title,
-            subtitle,
-            confirm_title,
-            primary_input: text_prompt::State::new(primary_input, false),
-            focus_primary: true,
+            form: text_prompt::State::new(form, self.t("Cancel"), self.focus.clone(), cx),
             allow_read_only: false,
-            secondary: secondary_state,
             on_submit,
         });
         cx.notify();
     }
 
-    pub(super) fn resolve_text_prompt(&mut self, accepted: bool, cx: &mut Context<Self>) {
+    pub(super) fn resolve_text_prompt(
+        &mut self,
+        accepted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if accepted
+            && self
+                .text_prompt
+                .as_ref()
+                .is_some_and(|modal| !modal.form.can_confirm(cx))
+        {
+            return;
+        }
         let Some(modal) = self.text_prompt.take() else {
             return;
         };
         let submitted = accepted && (self.writable || modal.allow_read_only);
-        let mut finish = |input: &Entity<TextInput>| {
-            input.update(cx, |input, cx| {
-                let value = submitted.then(|| input.text().to_owned());
-                input.clear_if_masked(cx);
-                value
-            })
-        };
-        let primary = finish(&modal.primary_input.input);
-        let secondary = modal
-            .secondary
-            .as_ref()
-            .and_then(|(_, _, input)| finish(input));
+        modal.form.restore_focus(window, &self.focus);
+        let (primary, secondary) = modal.form.finish(submitted, cx);
         if let Some(primary) = primary {
             (modal.on_submit)(self, primary, secondary, cx);
         }
@@ -93,31 +55,12 @@ impl ManagementWindow {
             return div().into_any_element();
         };
         let cancel = cx.listener(|this, _, window, cx| {
-            this.resolve_text_prompt(false, cx);
-            window.focus(&this.focus);
+            this.resolve_text_prompt(false, window, cx);
         });
         let confirm = cx.listener(|this, _, window, cx| {
-            this.resolve_text_prompt(true, cx);
-            window.focus(&this.focus);
+            this.resolve_text_prompt(true, window, cx);
         });
-        let secondary = prompt
-            .secondary
-            .as_ref()
-            .map(|(label, hint, input)| (label.as_str(), hint.as_str(), input.clone()));
-        let multiline = prompt.primary_input.input.read(cx).is_multiline();
-        text_prompt::render(
-            &mut prompt.primary_input,
-            &prompt.title,
-            &prompt.subtitle,
-            &prompt.confirm_title,
-            multiline,
-            secondary,
-            dark,
-            window,
-            cx,
-            cancel,
-            confirm,
-        )
+        prompt.form.render(dark, window, cx, cancel, confirm)
     }
 
     pub(super) fn confirmation_overlay(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {

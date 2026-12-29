@@ -450,19 +450,23 @@ impl SheetWindow {
     }
 
     pub(super) fn new_collection(&mut self, cx: &mut Context<Self>) {
-        if self.dialog_task.is_some() || self.mutation_busy || !self.writable {
+        if self.dialog_task.is_some()
+            || self.collection_prompt.is_some()
+            || self.mutation_busy
+            || !self.writable
+        {
             return;
         }
-        let parent_focus = self.focus_handle.clone();
-        let placeholder = self.t("Name");
-        let input = cx.new(move |cx| {
-            TextInput::with_placeholder(cx, placeholder.into(), false)
-                .with_tab_stop()
-                .with_ime_focus_parent(parent_focus)
-        });
+        let form = text_prompt::Form {
+            title: self.t("New Collection").into(),
+            message: String::new(),
+            primary: text_prompt::Field::text(self.t("Name"), String::new()),
+            secondary: None,
+            confirm: self.t("Create").into(),
+        };
         let items = self.selected_cards();
         self.collection_prompt = Some(CollectionPrompt {
-            prompt: text_prompt::State::new(input, true),
+            prompt: text_prompt::State::new(form, self.t("Cancel"), self.focus_handle.clone(), cx),
             items,
         });
         cx.notify();
@@ -474,45 +478,35 @@ impl SheetWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let title = self.t("New Collection");
-        let placeholder = self.t("Name");
-        let confirm_title = self.t("Create");
         let cancel = cx.listener(|sheet, _, window, cx| sheet.cancel_collection_prompt(window, cx));
         let confirm =
             cx.listener(|sheet, _, window, cx| sheet.submit_collection_prompt(window, cx));
         let prompt = self.collection_prompt.as_mut()?;
-        Some(text_prompt::render(
-            &mut prompt.prompt,
-            &title,
-            &placeholder,
-            confirm_title,
-            false,
-            None,
-            dark,
-            window,
-            cx,
-            cancel,
-            confirm,
-        ))
+        Some(prompt.prompt.render(dark, window, cx, cancel, confirm))
     }
 
     pub(super) fn cancel_collection_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.collection_prompt = None;
-        window.focus(&self.focus_handle);
+        if let Some(prompt) = self.collection_prompt.take() {
+            prompt.prompt.restore_focus(window, &self.focus_handle);
+        }
         cx.notify();
     }
 
     pub(super) fn submit_collection_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(prompt) = self.collection_prompt.take() else {
+        let Some(prompt) = &self.collection_prompt else {
             return;
         };
-        let name = prompt.prompt.input.read(cx).text().trim().to_owned();
-        window.focus(&self.focus_handle);
+        if !prompt.prompt.can_confirm(cx) {
+            return;
+        }
+        let prompt = self.collection_prompt.take().unwrap();
+        prompt.prompt.restore_focus(window, &self.focus_handle);
+        let (name, _) = prompt.prompt.finish(true, cx);
         cx.notify();
-        if !name.is_empty() {
+        if let Some(name) = name {
             self.change_targets(
                 prompt.items,
-                ManagementAction::AddToNewCollection(name),
+                ManagementAction::AddToNewCollection(name.trim().to_owned()),
                 window,
                 cx,
             );

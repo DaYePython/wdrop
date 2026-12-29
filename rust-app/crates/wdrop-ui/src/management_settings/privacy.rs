@@ -126,13 +126,16 @@ impl Form<'_, '_> {
                             .to_owned()
                     };
                     manager.open_text_prompt(
-                        title,
-                        hint,
-                        String::new(),
-                        false,
-                        false,
-                        None,
-                        manager.t("Save"),
+                        crate::text_prompt::Form {
+                            title,
+                            message: hint,
+                            primary: crate::text_prompt::Field::text(
+                                manager.t("Name"),
+                                String::new(),
+                            ),
+                            secondary: None,
+                            confirm: manager.t("Save"),
+                        },
                         Box::new(|manager, raw, _, cx| {
                             let val = raw.trim().to_owned();
                             if val.is_empty() {

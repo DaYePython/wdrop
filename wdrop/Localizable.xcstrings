@@ -301,6 +301,16 @@
         }
       }
     },
+    "Passphrase": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "口令"
+          }
+        }
+      }
+    },
     "Confirm Passphrase": {
       "localizations": {
         "zh-Hans": {

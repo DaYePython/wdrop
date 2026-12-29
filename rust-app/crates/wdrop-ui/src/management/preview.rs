@@ -101,13 +101,16 @@ impl ManagementWindow {
             };
             let _ = weak.update(cx, |m, cx| {
                 m.open_text_prompt(
-                    title,
-                    String::new(),
-                    initial.clone(),
-                    false,
-                    true,
-                    None,
-                    save,
+                    text_prompt::Form {
+                        title,
+                        message: String::new(),
+                        primary: text_prompt::Field {
+                            kind: text_prompt::FieldKind::Editor,
+                            ..text_prompt::Field::text(m.t("Content"), initial.clone())
+                        },
+                        secondary: None,
+                        confirm: save,
+                    },
                     Box::new(move |m, value, _, cx| {
                         if value != initial {
                             m.manage(ids, ManagementAction::EditText(value), cx);
@@ -621,7 +624,7 @@ mod tests {
         cx.run_until_parked();
         manager.read_with(cx, |manager, cx| {
             let prompt = manager.text_prompt.as_ref().expect("edit prompt");
-            let input = prompt.primary_input.input.read(cx);
+            let input = prompt.form.primary_input().read(cx);
             assert!(input.is_multiline());
             assert_eq!(input.text(), "Original body");
         });

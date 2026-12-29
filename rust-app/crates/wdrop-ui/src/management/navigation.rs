@@ -21,52 +21,24 @@ impl ManagementWindow {
     ) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        if let Some(prompt) = &self.text_prompt {
+            if let Some(action) = prompt.form.key_action(event, window, cx) {
+                match action {
+                    text_prompt::KeyAction::Focus(focus) => window.focus(&focus),
+                    text_prompt::KeyAction::Cancel => self.resolve_text_prompt(false, window, cx),
+                    text_prompt::KeyAction::Confirm => self.resolve_text_prompt(true, window, cx),
+                    text_prompt::KeyAction::Block => {}
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.handle_model_picker_key(key, window, cx) {
             return;
         }
         let focused = self.search_input.read(cx).focus_handle().is_focused(window);
-        if self.text_prompt.is_some() {
-            match key {
-                "tab" => {
-                    if let Some(prompt) = &self.text_prompt
-                        && let Some((_, _, second)) = &prompt.secondary
-                    {
-                        let first = prompt.primary_input.input.read(cx).focus_handle();
-                        let second = second.read(cx).focus_handle();
-                        window.focus(if first.is_focused(window) {
-                            second
-                        } else {
-                            first
-                        });
-                        window.prevent_default();
-                    }
-                }
-                "escape" => {
-                    self.resolve_text_prompt(false, cx);
-                    window.focus(&self.focus);
-                }
-                "enter" | "return" => {
-                    let multiline_focused = self.text_prompt.as_ref().is_some_and(|p| {
-                        let input = p.primary_input.input.read(cx);
-                        input.is_multiline() && input.focus_handle().is_focused(window)
-                    });
-                    if multiline_focused && !mods.secondary() {
-                        return;
-                    }
-                    let composing = self.text_prompt.as_ref().is_some_and(|p| {
-                        p.primary_input.input.read(cx).is_composing()
-                            || p.secondary
-                                .as_ref()
-                                .is_some_and(|(_, _, s)| s.read(cx).is_composing())
-                    });
-                    if !composing {
-                        self.resolve_text_prompt(true, cx);
-                        window.focus(&self.focus);
-                    }
-                }
-                _ => return,
-            }
-        } else if self.confirmation.is_some() {
+        if self.confirmation.is_some() {
             if key == "escape" {
                 self.resolve_confirmation(false, cx);
             }

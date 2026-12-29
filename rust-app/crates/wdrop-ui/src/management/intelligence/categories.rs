@@ -1,5 +1,6 @@
 use super::super::{Confirmation, ConfirmationAction};
 use super::*;
+use crate::text_prompt;
 use wdrop_domain::BUILT_IN;
 
 pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
@@ -122,27 +123,28 @@ fn edit(m: &mut ManagementWindow, key: Option<String>, cx: &mut Cx) {
     } else {
         m.t("Name")
     };
-    let name_hint = if built_in {
-        m.t("Leave empty to use the default name.")
-    } else {
-        m.t("Name")
-    };
-    let secondary = (!built_in).then(|| {
-        (
-            m.t("Description"),
-            m.t("Describe what belongs here in English. The service uses this to decide."),
-            description.clone(),
-        )
+    let secondary = (!built_in).then(|| text_prompt::Field {
+        hint: m.t("Describe what belongs here in English. The service uses this to decide."),
+        kind: text_prompt::FieldKind::Editor,
+        ..text_prompt::Field::text(m.t("Description"), description)
     });
     let key_clone = key.clone();
     m.open_text_prompt(
-        modal_title,
-        name_hint,
-        name,
-        false,
-        false,
-        secondary,
-        m.t("Save"),
+        text_prompt::Form {
+            title: modal_title,
+            message: String::new(),
+            primary: text_prompt::Field {
+                hint: if built_in {
+                    m.t("Leave empty to use the default name.")
+                } else {
+                    String::new()
+                },
+                required: !built_in,
+                ..text_prompt::Field::text(m.t("Name"), name)
+            },
+            secondary,
+            confirm: m.t("Save"),
+        },
         Box::new(move |m, raw_name, raw_desc, cx| {
             apply_category_edit(
                 m,

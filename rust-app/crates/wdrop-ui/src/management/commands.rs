@@ -227,13 +227,16 @@ impl ManagementWindow {
         };
         let title = self.t("New Text");
         self.open_text_prompt(
-            title,
-            String::new(),
-            String::new(),
-            false,
-            true,
-            None,
-            self.t("Save"),
+            text_prompt::Form {
+                title,
+                message: String::new(),
+                primary: text_prompt::Field {
+                    kind: text_prompt::FieldKind::Editor,
+                    ..text_prompt::Field::text(self.t("Content"), String::new())
+                },
+                secondary: None,
+                confirm: self.t("Save"),
+            },
             Box::new(move |m, text, _, cx| {
                 if !text.trim().is_empty() {
                     m.write(cx, move |db| db.add_text(&text, collection).map(|_| None));
@@ -263,13 +266,13 @@ impl ManagementWindow {
         let hint = self.t("Name");
         let confirm = self.t(if id.is_some() { "Save" } else { "Create" });
         self.open_text_prompt(
-            title,
-            hint,
-            initial,
-            false,
-            false,
-            None,
-            confirm,
+            text_prompt::Form {
+                title,
+                message: String::new(),
+                primary: text_prompt::Field::text(hint, initial),
+                secondary: None,
+                confirm,
+            },
             Box::new(move |m, name, _, cx| {
                 if name.trim().is_empty() {
                     return;
@@ -512,13 +515,13 @@ impl ManagementWindow {
                 let old = first.title.clone();
                 let hint = self.t("Name");
                 self.open_text_prompt(
-                    title,
-                    hint,
-                    old,
-                    false,
-                    false,
-                    None,
-                    self.t("Rename"),
+                    text_prompt::Form {
+                        title,
+                        message: String::new(),
+                        primary: text_prompt::Field::text(hint, old),
+                        secondary: None,
+                        confirm: self.t("Rename"),
+                    },
                     Box::new(move |m, value, _, cx| {
                         if !value.trim().is_empty() {
                             m.manage(ids, ManagementAction::Rename(value), cx);
@@ -818,7 +821,9 @@ impl ManagementWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{
+        Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point,
+    };
 
     fn open_manager<'a>(
         database: PathBuf,
@@ -844,7 +849,7 @@ mod tests {
         cx.run_until_parked();
         let input_focus = manager.read_with(cx, |manager, cx| {
             let prompt = manager.text_prompt.as_ref().expect("new text prompt");
-            let input = prompt.primary_input.input.read(cx);
+            let input = prompt.form.primary_input().read(cx);
             assert!(input.is_multiline());
             let bounds = input.painted_bounds().expect("multiline input painted");
             assert!(bounds.size.height > px(150.), "{bounds:?}");
@@ -860,7 +865,7 @@ mod tests {
         manager.read_with(cx, |manager, cx| {
             let prompt = manager.text_prompt.as_ref().expect("prompt stays open");
             assert_eq!(
-                prompt.primary_input.input.read(cx).text(),
+                prompt.form.primary_input().read(cx).text(),
                 "First line!\nSecond line"
             );
         });
@@ -901,16 +906,27 @@ mod tests {
                 .expect("row loaded")
         });
 
+        cx.update(|window, cx| {
+            let focus = manager.read(cx).sidebar_focus.clone();
+            window.focus(&focus);
+        });
         manager.update(cx, |manager, cx| {
             manager.execute(Command::Rename, vec![item], cx)
         });
         cx.run_until_parked();
         manager.read_with(cx, |manager, cx| {
             let prompt = manager.text_prompt.as_ref().expect("rename prompt");
-            assert!(!prompt.primary_input.input.read(cx).is_multiline());
+            assert!(!prompt.form.primary_input().read(cx).is_multiline());
         });
 
-        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_keystrokes("secondary-a backspace enter");
+        let confirm = cx.debug_bounds("prompt-confirm").unwrap().center();
+        cx.simulate_click(confirm, Modifiers::none());
+        manager.read_with(cx, |manager, cx| {
+            let form = &manager.text_prompt.as_ref().unwrap().form;
+            assert!(form.primary_input().read(cx).text().is_empty());
+            assert!(!form.can_confirm(cx));
+        });
         cx.simulate_input("Renamed title");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -919,6 +935,7 @@ mod tests {
             assert!(manager.text_prompt.is_none());
             assert!(!manager.mutation_busy);
         });
+        cx.update(|window, cx| assert!(manager.read(cx).sidebar_focus.is_focused(window)));
         let connection = rusqlite::Connection::open(&database).unwrap();
         let title: String = connection
             .query_row("SELECT title FROM item WHERE rowID = ?1", [row_id], |row| {
@@ -926,5 +943,40 @@ mod tests {
             })
             .unwrap();
         assert_eq!(title, "Renamed title");
+    }
+
+    #[gpui::test]
+    fn text_prompt_scrolls_without_moving_the_caret(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        drop(DatabaseWriter::open(&database).unwrap());
+        let (manager, cx) = open_manager(database, cx);
+        manager.update(cx, |manager, cx| manager.new_text(cx));
+        cx.run_until_parked();
+        let input = manager.read_with(cx, |manager, _| {
+            manager
+                .text_prompt
+                .as_ref()
+                .unwrap()
+                .form
+                .primary_input()
+                .clone()
+        });
+        let text = "First line\n".to_string() + &"More lines\n".repeat(30);
+        input.update(cx, |input, cx| input.set_text(&text, cx));
+        cx.run_until_parked();
+        let bounds = input.read_with(cx, |input, _| input.painted_bounds().unwrap());
+        let origin = bounds.origin + point(px(1.), px(6.));
+        cx.simulate_event(ScrollWheelEvent {
+            position: origin,
+            delta: ScrollDelta::Pixels(point(px(0.), px(1000.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.simulate_click(origin, Modifiers::none());
+        cx.simulate_input("!");
+        input.read_with(cx, |input, _| {
+            assert!(input.text().starts_with("!First line"))
+        });
     }
 }

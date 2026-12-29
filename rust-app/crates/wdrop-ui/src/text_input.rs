@@ -4,8 +4,9 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
     KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, Render, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window, WrappedLine, actions, div, fill, hsla, point, prelude::*, px, relative, rgba,
+    Pixels, Point, Render, ScrollWheelEvent, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, hsla, point,
+    prelude::*, px, relative, rgba,
 };
 #[cfg(any(target_os = "macos", test))]
 use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
@@ -63,6 +64,7 @@ pub struct TextInput {
     placeholder: SharedString,
     scroll_x: Pixels,
     scroll_y: Pixels,
+    follow_caret: bool,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -96,6 +98,7 @@ impl TextInput {
             placeholder,
             scroll_x: px(0.),
             scroll_y: px(0.),
+            follow_caret: true,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -155,6 +158,7 @@ impl TextInput {
     }
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.follow_caret = true;
         self.undo.clear();
         self.redo.clear();
         self.marked_range = None;
@@ -171,6 +175,7 @@ impl TextInput {
     }
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.follow_caret = true;
         self.selected_range = 0..self.text().len();
         self.selection_reversed = false;
         cx.notify();
@@ -234,6 +239,7 @@ impl TextInput {
     }
 
     fn restore(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        self.follow_caret = true;
         self.content = edit.content;
         self.selected_range = edit.selection;
         self.selection_reversed = edit.reversed;
@@ -275,6 +281,7 @@ impl TextInput {
     }
 
     fn replace_range(&mut self, range: Range<usize>, text: &str) {
+        self.follow_caret = true;
         let start = clamp_char_boundary(self.text(), range.start);
         let end = clamp_char_boundary(self.text(), range.end);
         if self.marked_range.is_none() && &self.text()[start..end] != text {
@@ -292,6 +299,7 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.follow_caret = true;
         let offset = clamp_char_boundary(self.text(), offset);
         self.selected_range = offset..offset;
         self.selection_reversed = false;
@@ -299,6 +307,7 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.follow_caret = true;
         let offset = clamp_char_boundary(self.text(), offset);
         let anchor = if self.selection_reversed {
             self.selected_range.end
@@ -498,6 +507,28 @@ impl TextInput {
         }
     }
 
+    fn on_scroll_wheel(
+        &mut self,
+        event: &ScrollWheelEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bounds) = self.last_bounds.filter(|_| self.multiline) else {
+            return;
+        };
+        let max_scroll = (total_height(&self.last_lines, self.last_line_height)
+            - bounds.size.height)
+            .max(px(0.));
+        let delta = event.delta.pixel_delta(self.last_line_height).y;
+        let next = (self.scroll_y - delta).clamp(px(0.), max_scroll);
+        if next != self.scroll_y {
+            self.scroll_y = next;
+            self.follow_caret = false;
+            cx.notify();
+            cx.stop_propagation();
+        }
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.multiline || self.is_composing() {
             return;
@@ -672,6 +703,7 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(TextInput::element(cx.entity()))
     }
@@ -820,11 +852,15 @@ impl Element for TextInputElement {
         };
         let scroll_y = if input.multiline {
             let max_scroll = (total_height(&lines, line_height) - bounds.size.height).max(px(0.));
-            input
-                .scroll_y
-                .min(cursor_y)
-                .max(cursor_y + line_height - bounds.size.height)
-                .clamp(px(0.), max_scroll)
+            let scroll = if input.follow_caret {
+                input
+                    .scroll_y
+                    .min(cursor_y)
+                    .max(cursor_y + line_height - bounds.size.height)
+            } else {
+                input.scroll_y
+            };
+            scroll.clamp(px(0.), max_scroll)
         } else {
             px(0.)
         };
