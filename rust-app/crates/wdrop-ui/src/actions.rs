@@ -486,6 +486,7 @@ impl SheetWindow {
             &title,
             &placeholder,
             confirm_title,
+            false,
             None,
             dark,
             window,

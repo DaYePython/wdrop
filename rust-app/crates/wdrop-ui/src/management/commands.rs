@@ -226,36 +226,21 @@ impl ManagementWindow {
             _ => None,
         };
         let title = self.t("New Text");
-        if !CAPABILITIES.native_dialogs.available() {
-            self.open_text_prompt(
-                title.clone(),
-                String::new(),
-                String::new(),
-                false,
-                None,
-                self.t("Save"),
-                Box::new(move |m, text, _, cx| {
-                    if !text.trim().is_empty() {
-                        m.write(cx, move |db| {
-                            db.add_text(text.trim(), collection).map(|_| None)
-                        });
-                    }
-                }),
-                cx,
-            );
-            return;
-        }
-        let chinese = self.chinese;
-        cx.spawn(async move |weak, cx| {
-            if let Some(text) = Platform::edit_text(title, String::new(), chinese).await
-                && !text.trim().is_empty()
-            {
-                let _ = weak.update(cx, |m, cx| {
-                    m.write(cx, move |db| db.add_text(&text, collection).map(|_| None))
-                });
-            }
-        })
-        .detach();
+        self.open_text_prompt(
+            title,
+            String::new(),
+            String::new(),
+            false,
+            true,
+            None,
+            self.t("Save"),
+            Box::new(move |m, text, _, cx| {
+                if !text.trim().is_empty() {
+                    m.write(cx, move |db| db.add_text(&text, collection).map(|_| None));
+                }
+            }),
+            cx,
+        );
     }
 
     pub(super) fn edit_collection(&mut self, id: Option<Uuid>, cx: &mut Context<Self>) {
@@ -282,6 +267,7 @@ impl ManagementWindow {
             hint,
             initial,
             false,
+            false,
             None,
             confirm,
             Box::new(move |m, name, _, cx| {
@@ -303,9 +289,6 @@ impl ManagementWindow {
             }),
             cx,
         );
-        if let Some(prompt) = &mut self.text_prompt {
-            prompt.focus_primary = true;
-        }
     }
     pub(super) fn delete_collection(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.write(cx, move |db| db.delete_collection(id).map(|_| None));
@@ -471,10 +454,7 @@ impl ManagementWindow {
                     menu.push(entry("Recategorize", Command::Recategorize));
                 }
                 if single {
-                    if CAPABILITIES.native_dialogs.available()
-                        && matches!(first.kind.as_str(), "text" | "color" | "link")
-                        && !first.is_file
-                    {
+                    if matches!(first.kind.as_str(), "text" | "color" | "link") && !first.is_file {
                         menu.push(entry("Edit", Command::Edit));
                     }
                     menu.push(entry("Rename", Command::Rename));
@@ -530,35 +510,22 @@ impl ManagementWindow {
             Command::Rename => {
                 let title = self.t("Rename");
                 let old = first.title.clone();
-                if !CAPABILITIES.native_dialogs.available() {
-                    let hint = self.t("Name");
-                    self.open_text_prompt(
-                        title,
-                        hint,
-                        old,
-                        false,
-                        None,
-                        self.t("Rename"),
-                        Box::new(move |m, value, _, cx| {
-                            if !value.trim().is_empty() {
-                                m.manage(ids, ManagementAction::Rename(value), cx);
-                            }
-                        }),
-                        cx,
-                    );
-                    return;
-                }
-                let chinese = self.chinese;
-                cx.spawn(async move |weak, cx| {
-                    if let Some(value) = Platform::prompt_text(&title, &old, false, chinese).await
-                        && !value.trim().is_empty()
-                    {
-                        let _ = weak.update(cx, |m, cx| {
-                            m.manage(ids, ManagementAction::Rename(value), cx)
-                        });
-                    }
-                })
-                .detach();
+                let hint = self.t("Name");
+                self.open_text_prompt(
+                    title,
+                    hint,
+                    old,
+                    false,
+                    false,
+                    None,
+                    self.t("Rename"),
+                    Box::new(move |m, value, _, cx| {
+                        if !value.trim().is_empty() {
+                            m.manage(ids, ManagementAction::Rename(value), cx);
+                        }
+                    }),
+                    cx,
+                );
             }
             Command::Edit => self.edit_item(first.clone(), ids, cx),
         }
@@ -845,5 +812,119 @@ impl ManagementWindow {
             .flex_shrink_0()
             .pb(px(12.))
             .child(bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn open_manager<'a>(
+        database: PathBuf,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ManagementWindow>, &'a mut VisualTestContext) {
+        cx.update(TextInput::bind_keys);
+        let (manager, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(database, true, false, Destination::Manage, window, cx)
+        });
+        cx.simulate_resize(size(px(960.), px(640.)));
+        cx.run_until_parked();
+        (manager, cx)
+    }
+
+    #[gpui::test]
+    fn new_text_prompt_is_multiline_and_saves_on_secondary_enter(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        drop(DatabaseWriter::open(&database).unwrap());
+        let (manager, cx) = open_manager(database.clone(), cx);
+
+        manager.update(cx, |manager, cx| manager.new_text(cx));
+        cx.run_until_parked();
+        let input_focus = manager.read_with(cx, |manager, cx| {
+            let prompt = manager.text_prompt.as_ref().expect("new text prompt");
+            let input = prompt.primary_input.input.read(cx);
+            assert!(input.is_multiline());
+            let bounds = input.painted_bounds().expect("multiline input painted");
+            assert!(bounds.size.height > px(150.), "{bounds:?}");
+            input.focus_handle().clone()
+        });
+        cx.update(|window, _| assert!(input_focus.is_focused(window)));
+
+        cx.simulate_input("First line");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("Second line");
+        cx.simulate_keystrokes("up");
+        cx.simulate_input("!");
+        manager.read_with(cx, |manager, cx| {
+            let prompt = manager.text_prompt.as_ref().expect("prompt stays open");
+            assert_eq!(
+                prompt.primary_input.input.read(cx).text(),
+                "First line!\nSecond line"
+            );
+        });
+
+        cx.simulate_keystrokes("secondary-enter");
+        cx.run_until_parked();
+        cx.run_until_parked();
+        manager.read_with(cx, |manager, _| {
+            assert!(manager.text_prompt.is_none());
+            assert!(!manager.mutation_busy);
+        });
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        let text: String = connection
+            .query_row(
+                "SELECT searchText FROM item WHERE zone = 'library'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(text, "First line!\nSecond line");
+    }
+
+    #[gpui::test]
+    fn rename_prompt_uses_single_line_gpui_input_and_submits_with_enter(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        let row_id = DatabaseWriter::open(&database)
+            .unwrap()
+            .add_text("Old title", None)
+            .unwrap();
+        let (manager, cx) = open_manager(database.clone(), cx);
+        let item = manager.read_with(cx, |manager, _| {
+            manager
+                .rows
+                .iter()
+                .find(|item| item.row_id == row_id)
+                .cloned()
+                .expect("row loaded")
+        });
+
+        manager.update(cx, |manager, cx| {
+            manager.execute(Command::Rename, vec![item], cx)
+        });
+        cx.run_until_parked();
+        manager.read_with(cx, |manager, cx| {
+            let prompt = manager.text_prompt.as_ref().expect("rename prompt");
+            assert!(!prompt.primary_input.input.read(cx).is_multiline());
+        });
+
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("Renamed title");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.run_until_parked();
+        manager.read_with(cx, |manager, _| {
+            assert!(manager.text_prompt.is_none());
+            assert!(!manager.mutation_busy);
+        });
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        let title: String = connection
+            .query_row("SELECT title FROM item WHERE rowID = ?1", [row_id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(title, "Renamed title");
     }
 }

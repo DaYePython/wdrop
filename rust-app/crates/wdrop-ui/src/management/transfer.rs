@@ -212,6 +212,7 @@ impl ManagementWindow {
             }),
             String::new(),
             true,
+            false,
             confirm,
             self.t("Save"),
             Box::new(move |manager, password, confirmation, cx| {

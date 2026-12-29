@@ -130,6 +130,7 @@ impl Form<'_, '_> {
                         hint,
                         String::new(),
                         false,
+                        false,
                         None,
                         manager.t("Save"),
                         Box::new(|manager, raw, _, cx| {

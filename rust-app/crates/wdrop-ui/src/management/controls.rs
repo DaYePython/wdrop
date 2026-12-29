@@ -8,6 +8,7 @@ impl ManagementWindow {
         subtitle: String,
         initial: String,
         masked: bool,
+        multiline: bool,
         secondary: Option<(String, String, String)>,
         confirm_title: String,
         on_submit: PromptCallback,
@@ -19,9 +20,14 @@ impl ManagementWindow {
             subtitle.clone()
         };
         let primary_input = cx.new(|cx| {
-            let mut input = TextInput::with_placeholder(cx, placeholder_str.into(), masked)
+            let input = TextInput::with_placeholder(cx, placeholder_str.into(), masked)
                 .with_tab_stop()
                 .with_ime_focus_parent(self.focus.clone());
+            let mut input = if multiline {
+                input.with_multiline()
+            } else {
+                input
+            };
             if !initial.is_empty() {
                 input.set_text(&initial, cx);
                 input.select_all_text(cx);
@@ -46,7 +52,7 @@ impl ManagementWindow {
             subtitle,
             confirm_title,
             primary_input: text_prompt::State::new(primary_input, false),
-            focus_primary: masked,
+            focus_primary: true,
             allow_read_only: false,
             secondary: secondary_state,
             on_submit,
@@ -98,11 +104,13 @@ impl ManagementWindow {
             .secondary
             .as_ref()
             .map(|(label, hint, input)| (label.as_str(), hint.as_str(), input.clone()));
+        let multiline = prompt.primary_input.input.read(cx).is_multiline();
         text_prompt::render(
             &mut prompt.primary_input,
             &prompt.title,
             &prompt.subtitle,
             &prompt.confirm_title,
+            multiline,
             secondary,
             dark,
             window,

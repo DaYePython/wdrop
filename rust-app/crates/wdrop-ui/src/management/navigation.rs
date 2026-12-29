@@ -46,6 +46,13 @@ impl ManagementWindow {
                     window.focus(&self.focus);
                 }
                 "enter" | "return" => {
+                    let multiline_focused = self.text_prompt.as_ref().is_some_and(|p| {
+                        let input = p.primary_input.input.read(cx);
+                        input.is_multiline() && input.focus_handle().is_focused(window)
+                    });
+                    if multiline_focused && !mods.secondary() {
+                        return;
+                    }
                     let composing = self.text_prompt.as_ref().is_some_and(|p| {
                         p.primary_input.input.read(cx).is_composing()
                             || p.secondary
@@ -624,10 +631,7 @@ impl ManagementWindow {
                     .child(self.title(&self.section))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             );
-        if CAPABILITIES.native_dialogs.available()
-            && self.writable
-            && matches!(self.section, Section::Library | Section::Collection(_))
-        {
+        if self.writable && matches!(self.section, Section::Library | Section::Collection(_)) {
             bar = bar.child(
                 control("New Text", "square.and.pencil", false)
                     .mr(px(8.))

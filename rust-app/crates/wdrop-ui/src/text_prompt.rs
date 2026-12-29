@@ -36,6 +36,7 @@ pub(super) fn render<F, G>(
     title: &str,
     subtitle: &str,
     confirm_title: &str,
+    multiline: bool,
     secondary: Option<(&str, &str, Entity<TextInput>)>,
     dark: bool,
     window: &mut Window,
@@ -77,6 +78,7 @@ where
     card = card.child(input_field(
         state.input.clone(),
         "prompt-name",
+        multiline,
         dark,
         window,
         cx,
@@ -96,7 +98,14 @@ where
                     .text_color(super::secondary_text_color(dark))
                     .child(help.to_owned()),
             )
-            .child(input_field(input, "prompt-description", dark, window, cx));
+            .child(input_field(
+                input,
+                "prompt-description",
+                false,
+                dark,
+                window,
+                cx,
+            ));
     }
     let actions = div()
         .pt(px(4.))
@@ -116,6 +125,7 @@ where
 fn input_field(
     input: Entity<TextInput>,
     selector: &'static str,
+    multiline: bool,
     dark: bool,
     window: &Window,
     cx: &App,
@@ -126,13 +136,11 @@ fn input_field(
         focused as u8 as f32,
         super::motion::FADE,
         move |amount| {
-            div()
+            let field = div()
                 .debug_selector(move || selector.to_owned())
                 .w_full()
-                .h(px(30.))
                 .px(px(9.))
-                .flex()
-                .items_center()
+                .overflow_hidden()
                 .rounded(px(7.))
                 .border_1()
                 .border_color(super::motion::mix(
@@ -140,8 +148,13 @@ fn input_field(
                     rgb(0x0a84ff),
                     amount,
                 ))
-                .bg(rgb(if dark { 0x1e1e20 } else { 0xf7f7f9 }))
-                .child(input)
+                .bg(rgb(if dark { 0x1e1e20 } else { 0xf7f7f9 }));
+            let field = if multiline {
+                field.h(px(200.)).py(px(6.))
+            } else {
+                field.h(px(30.)).flex().items_center()
+            };
+            field.child(input)
         },
     )
     .into_any_element()

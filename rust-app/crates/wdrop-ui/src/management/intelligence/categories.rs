@@ -1,7 +1,6 @@
 use super::super::{Confirmation, ConfirmationAction};
 use super::*;
 use wdrop_domain::BUILT_IN;
-use wdrop_platform::CAPABILITIES;
 
 pub(super) fn sections(form: &Form) -> Vec<AnyElement> {
     let state = &form.m.intelligence;
@@ -118,82 +117,46 @@ fn edit(m: &mut ManagementWindow, key: Option<String>, cx: &mut Cx) {
     let description = custom.map(|c| c.description.clone()).unwrap_or_default();
 
     let chinese = m.chinese;
-    if !CAPABILITIES.native_dialogs.available() {
-        let modal_title = if key.is_none() {
-            m.t("Add Category")
-        } else {
-            m.t("Name")
-        };
-        let name_hint = if built_in {
-            m.t("Leave empty to use the default name.")
-        } else {
-            m.t("Name")
-        };
-        let secondary = (!built_in).then(|| {
-            (
-                m.t("Description"),
-                m.t("Describe what belongs here in English. The service uses this to decide."),
-                description.clone(),
-            )
-        });
-        let key_clone = key.clone();
-        m.open_text_prompt(
-            modal_title,
-            name_hint,
-            name,
-            false,
-            secondary,
-            m.t("Save"),
-            Box::new(move |m, raw_name, raw_desc, cx| {
-                apply_category_edit(
-                    m,
-                    revision,
-                    key_clone.clone(),
-                    built_in,
-                    raw_name.trim(),
-                    raw_desc.unwrap_or_default().trim(),
-                    chinese,
-                    cx,
-                );
-            }),
-            cx,
-        );
-        return;
-    }
-
-    let title = if built_in {
-        format!(
-            "{} · {}",
-            m.t("Name"),
-            m.t("Leave empty to use the default name.")
-        )
+    let modal_title = if key.is_none() {
+        m.t("Add Category")
     } else {
         m.t("Name")
     };
-    let help = format!(
-        "{} · {}",
-        m.t("Description"),
-        m.t("Describe what belongs here in English. The service uses this to decide.")
+    let name_hint = if built_in {
+        m.t("Leave empty to use the default name.")
+    } else {
+        m.t("Name")
+    };
+    let secondary = (!built_in).then(|| {
+        (
+            m.t("Description"),
+            m.t("Describe what belongs here in English. The service uses this to decide."),
+            description.clone(),
+        )
+    });
+    let key_clone = key.clone();
+    m.open_text_prompt(
+        modal_title,
+        name_hint,
+        name,
+        false,
+        false,
+        secondary,
+        m.t("Save"),
+        Box::new(move |m, raw_name, raw_desc, cx| {
+            apply_category_edit(
+                m,
+                revision,
+                key_clone.clone(),
+                built_in,
+                raw_name.trim(),
+                raw_desc.unwrap_or_default().trim(),
+                chinese,
+                cx,
+            );
+        }),
+        cx,
     );
-    cx.spawn(async move |weak, cx| {
-        let Some(name) = Platform::prompt_text(&title, &name, false, chinese).await else {
-            return;
-        };
-        let name = name.trim().to_owned();
-        let description = if built_in || name.is_empty() {
-            String::new()
-        } else {
-            let Some(value) = Platform::prompt_text(&help, &description, false, chinese).await
-            else {
-                return;
-            };
-            value.trim().to_owned()
-        };
-        let _ = weak.update(cx, |m, cx| {
-            apply_category_edit(m, revision, key, built_in, &name, &description, chinese, cx);
-        });
-    })
-    .detach();
 }
 
 #[allow(clippy::too_many_arguments)]

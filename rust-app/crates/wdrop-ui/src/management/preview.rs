@@ -74,14 +74,14 @@ impl ManagementWindow {
         ids: Vec<(i64, uuid::Uuid)>,
         cx: &mut Context<Self>,
     ) {
-        if !CAPABILITIES.native_dialogs.available() {
+        if !self.writable {
             self.show_notice(self.t("Unavailable"), cx);
             return;
         }
         let db = self.database.clone();
         let outbox = self.outbox();
         let title = self.t("Edit");
-        let chinese = self.chinese;
+        let save = self.t("Save");
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -99,13 +99,23 @@ impl ManagementWindow {
                 let _ = weak.update(cx, |m, cx| m.show_notice(m.t("Unavailable"), cx));
                 return;
             };
-            if let Some(value) = Platform::edit_text(title, initial.clone(), chinese).await
-                && value != initial
-            {
-                let _ = weak.update(cx, |m, cx| {
-                    m.manage(ids, ManagementAction::EditText(value), cx)
-                });
-            }
+            let _ = weak.update(cx, |m, cx| {
+                m.open_text_prompt(
+                    title,
+                    String::new(),
+                    initial.clone(),
+                    false,
+                    true,
+                    None,
+                    save,
+                    Box::new(move |m, value, _, cx| {
+                        if value != initial {
+                            m.manage(ids, ManagementAction::EditText(value), cx);
+                        }
+                    }),
+                    cx,
+                );
+            });
         })
         .detach();
     }
@@ -572,6 +582,66 @@ mod tests {
                 .into_iter()
                 .all(|window| window.downcast::<Preview>().is_none())
         );
+    }
+
+    #[gpui::test]
+    fn edit_item_uses_multiline_gpui_prompt(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("wdrop.sqlite");
+        let row = DatabaseWriter::open(&database)
+            .unwrap()
+            .add_text("Original body", None)
+            .unwrap();
+        cx.update(TextInput::bind_keys);
+        let (manager, cx) = cx.add_window_view(|window, cx| {
+            ManagementWindow::new(
+                database.clone(),
+                true,
+                false,
+                Destination::Manage,
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(size(px(960.), px(640.)));
+        cx.run_until_parked();
+        let item = manager.read_with(cx, |manager, _| {
+            manager
+                .rows
+                .iter()
+                .find(|item| item.row_id == row)
+                .cloned()
+                .expect("row loaded")
+        });
+        let id = item.id.expect("item id");
+
+        manager.update(cx, |manager, cx| {
+            manager.edit_item(item, vec![(row, id)], cx)
+        });
+        cx.run_until_parked();
+        manager.read_with(cx, |manager, cx| {
+            let prompt = manager.text_prompt.as_ref().expect("edit prompt");
+            let input = prompt.primary_input.input.read(cx);
+            assert!(input.is_multiline());
+            assert_eq!(input.text(), "Original body");
+        });
+
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("Updated");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("body");
+        cx.simulate_keystrokes("secondary-enter");
+        cx.run_until_parked();
+        cx.run_until_parked();
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        let text: String = connection
+            .query_row(
+                "SELECT searchText FROM item WHERE rowID = ?1",
+                [row],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(text, "Updated\nbody");
     }
 }
 

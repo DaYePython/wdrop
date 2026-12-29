@@ -339,6 +339,7 @@ impl SheetWindow {
         }
         let search_input = cx.new(|cx| {
             TextInput::new(cx, localized("Search", chinese, false))
+                .with_navigation_events()
                 .with_ime_focus_parent(focus_handle.clone())
         });
         let search_focus = search_input.read(cx).focus_handle().clone();
