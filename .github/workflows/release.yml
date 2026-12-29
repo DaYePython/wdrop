@@ -101,6 +101,7 @@ jobs:
 
       - name: Build Windows app and MCP helper
         env:
+          WDROP_UPDATE_REPOSITORY: DaYePython/wdrop
           WDROP_UPDATE_VERSION: ${{ steps.meta.outputs.version }}
           WDROP_APP_DATA_DIRECTORY: wdrop
         run: cargo build --locked --release -p wdrop -p wdrop-mcp

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
 
 
 RELEASE_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
@@ -102,6 +103,13 @@ def ensure_release_targets(repo: Path) -> None:
         run(["rustup", "target", "add", "--toolchain", "1.98.1", *missing], repo)
 
 
+def verify_windows_workflow(repo: Path, repository: str) -> None:
+    workflow = (repo / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    expected = f"WDROP_UPDATE_REPOSITORY: {repository}"
+    if expected not in workflow:
+        raise SystemExit(f"Windows workflow must embed {expected} for update checks.")
+
+
 def preflight(args: argparse.Namespace) -> None:
     repo = repo_path(args)
     for command in ("git", "gh", "rustup", "xcodebuild", "codesign", "shasum"):
@@ -110,6 +118,7 @@ def preflight(args: argparse.Namespace) -> None:
         raise SystemExit("wdrop-release requires macOS for the Universal DMG build.")
     run(["git", "diff", "--check"], repo)
     run(["gh", "auth", "status"], repo)
+    verify_windows_workflow(repo, args.repository)
     ensure_release_targets(repo)
     run(["rustup", "run", "1.98.1", "rustc", "--version"], repo)
     framework = resolve_framework(repo)
@@ -228,6 +237,8 @@ def appcast(args: argparse.Namespace) -> None:
             "--appcast", str(feed_path), "--version", version, "--build", str(args.build_number),
             "--revision", str(args.revision),
         ], repo)
+        normalize_appcast_urls(feed_path, args.repository, version)
+        remove_oversized_deltas(feed_path, archive_dir, current_dmg, output)
         run([str(tools["sign_update"]), "--account", SPARKLE_ACCOUNT, str(feed_path)], repo)
         run([str(tools["sign_update"]), "--account", SPARKLE_ACCOUNT, "--verify", str(feed_path)], repo)
         shutil.copy2(feed_path, output / "appcast.xml")
@@ -236,6 +247,39 @@ def appcast(args: argparse.Namespace) -> None:
         print(json.dumps({"appcast": str(output / "appcast.xml"), "deltas": [str(path) for path in output.glob("*.delta")]}, ensure_ascii=False))
     finally:
         shutil.rmtree(archive_dir, ignore_errors=True)
+
+
+SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+
+
+def normalize_appcast_urls(feed_path: Path, repository: str, version: str) -> None:
+    ET.register_namespace("sparkle", SPARKLE_NS)
+    tree = ET.parse(feed_path)
+    root = tree.getroot()
+    for item in root.findall("./channel/item"):
+        short_version = item.findtext(f"{{{SPARKLE_NS}}}shortVersionString") or version
+        for enclosure in item.iter("enclosure"):
+            url = enclosure.attrib.get("url", "")
+            filename = url.rsplit("/", 1)[-1]
+            enclosure.set("url", f"https://github.com/{repository}/releases/download/v{short_version}/{filename}")
+    tree.write(feed_path, encoding="utf-8", xml_declaration=True)
+
+
+def remove_oversized_deltas(feed_path: Path, archive_dir: Path, current_dmg: Path, output: Path) -> None:
+    ET.register_namespace("sparkle", SPARKLE_NS)
+    tree = ET.parse(feed_path)
+    root = tree.getroot()
+    for deltas in root.findall(f".//{{{SPARKLE_NS}}}deltas"):
+        for enclosure in list(deltas):
+            if enclosure.tag != "enclosure":
+                continue
+            url = enclosure.attrib.get("url", "")
+            delta = archive_dir / url.rsplit("/", 1)[-1]
+            if delta.is_file() and delta.stat().st_size >= current_dmg.stat().st_size:
+                deltas.remove(enclosure)
+                delta.unlink(missing_ok=True)
+                (output / delta.name).unlink(missing_ok=True)
+    tree.write(feed_path, encoding="utf-8", xml_declaration=True)
 
 
 def release_notes(repo: Path, version: str) -> Path:

@@ -9,12 +9,14 @@
 #### 修复
 
 - macOS 更新检查优先使用 Sparkle 签名更新源。GitHub Releases API 暂时不可用或达到限额时，仍可显示并安装应用内更新。
+- Windows 构建嵌入仓库更新源配置，修复设置页提示“此版本未配置更新源”的问题。
 
 ### English
 
 #### Fixed
 
 - macOS update checks now use the signed Sparkle feed as the source of truth. In-app updates remain available when the GitHub Releases API is temporarily unavailable or rate-limited.
+- Windows builds embed the repository update source so Settings can check for and install new releases.
 
 ## 1.5.4 - 2026-12-28
 
