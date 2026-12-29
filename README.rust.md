@@ -11,7 +11,7 @@ Scripts/build-rust-app.sh
 open .build/rust/wdrop-dev.app
 ```
 
-On first launch, the app creates `~/Library/Application Support/wdrop-rust-dev/wdrop.sqlite`. It uses the `com.yepyeel.wdrop.rust.dev` preferences domain. The app records new clipboard changes by default, including while the Sheet is hidden. Right-click the menu bar icon to pause, resume, or quit.
+On first launch, the development app creates `wdrop-rust-dev-data/wdrop.sqlite` beside the app bundle. It uses `~/Library/Application Support/wdrop-rust-dev` if that folder already contains a library or the installation folder is read-only. The app uses the `com.yepyeel.wdrop.rust.dev` preferences domain. It records new clipboard changes by default, including while the Sheet is hidden. Right-click the menu bar icon to pause, resume, or quit.
 
 The default history limits are 30 days, 5,000 entries, and 2,048 MB. Sensitive entries expire after 24 hours. The app checks these limits at startup, after saves, and every ten minutes. The limits apply to Clipboard history. Pinned Library items keep their contents.
 
@@ -42,6 +42,14 @@ Choose **Manager & Settings** from the status item menu to open the management w
 
 The manager and settings window are read-only when you launch the app with a copied data directory. Preference controls and destructive actions are disabled for that store.
 
+## Move or back up your library
+
+**Settings → Storage** shows the active data folder. A new release installation uses `wdrop-data` beside the macOS app bundle or the Windows or Linux executable. Upgrades keep the existing library. Use **Change…** to copy your library into an empty folder or open an existing wdrop library. Confirm and restart to apply the change. **Previous Library…** lets you return to the original. If an external drive is offline, reconnect it and choose **Try Again** or select another folder.
+
+**Export Data…** saves a `.wdropbackup` file outside the library, including clipboard history, Shelf, Library, collections, Recently Deleted and stored attachments. External files remain references. You can also export while browsing read-only. Turn on **Encrypt with Passphrase** before exporting to protect the entire file. Keep the passphrase somewhere safe. Losing it makes the backup unrecoverable.
+
+**Import Data…** verifies the file, asks for a passphrase when needed and shows the backup date, size and item count. Confirming replaces the whole library on restart and keeps the original under `SetAside`. Preferences, model credentials, Agent permissions and paired devices stay local. Review Agent Access and local network sync before turning them back on.
+
 ## Recover a pending copy
 
 When **Can't Save · Recording Paused** appears, free up disk space or reconnect the storage. Click the warning in the Sheet and choose **Retry Saving**. You can also retry from the menu bar icon or **Settings → Clipboard**. **Cancel** leaves the copy pending. A retry uses the original copy and skips clipboard changes made during the pause. If you paused recording manually, choose **Resume Recording** separately.
@@ -64,9 +72,9 @@ You can also set `WDROP_DATA_DIRECTORY`. A command-line path takes precedence. B
 
 ## Storage compatibility and recovery
 
-Rust supports the Swift GRDB migrations through **v19**. The app rejects newer versions even when browsing a copy. Older copies expose only the features their schema supports. The writer requires an unbroken migration history starting at `v1` for an existing store. It stops on unknown or missing steps and never resets the database to make it compatible.
+Rust supports the Swift GRDB migrations through **v20**. The app rejects newer versions even when browsing a copy. Older copies expose only the features their schema supports. The writer requires an unbroken migration history starting at `v1` for an existing store. It stops on unknown or missing steps and never resets the database to make it compatible.
 
-Only the default development store is writable. Before upgrading it, Rust saves a SQLite snapshot in `backups/` including committed WAL changes. A failed backup stops the upgrade. The migrations run in one transaction, so a restart can retry an interrupted upgrade. Rust keeps up to three snapshots for up to 30 days. They contain database records only. Keep the matching `blobs/` directory with any copy you plan to restore.
+Before upgrading a writable library, Rust saves a SQLite snapshot in `backups/` including committed WAL changes. A failed backup stops the upgrade. The migrations run in one transaction, so a restart can retry an interrupted upgrade. Rust keeps up to three snapshots for up to 30 days. They contain database records only. Keep the matching `blobs/` directory with any copy you plan to restore.
 
 On writable startup, Rust finishes a pending Swift `SetAside/.in-progress` move before opening SQLite. It keeps the database, its sidecar files and `blobs/` together in the named `SetAside/` folder. After opening SQLite, Rust checks `blobs/.pending-moves/` against committed rows. It restores uncommitted originals, adds a number if a name is taken, and keeps committed files in the Library. If a required volume is offline, reconnect it and retry. Leave recovery markers in place.
 

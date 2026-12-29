@@ -1,4 +1,5 @@
 mod agent;
+pub mod backup;
 mod classification;
 mod collections;
 mod content;
@@ -10,6 +11,7 @@ mod filesystem;
 pub mod lan;
 mod library;
 mod lifecycle;
+pub mod location;
 mod management;
 mod migrations;
 mod paths;

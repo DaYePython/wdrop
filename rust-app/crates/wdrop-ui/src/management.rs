@@ -35,6 +35,7 @@ pub(super) use preview::{preview_window_active, preview_window_open};
 mod settings;
 #[cfg(all(feature = "native-smoke", target_os = "macos"))]
 pub(super) mod smoke;
+mod transfer;
 
 const PAGE_SIZE: u32 = 1_000;
 const SETTINGS_GROUPS: [(&str, &[SettingsPage]); 4] = [
@@ -90,6 +91,7 @@ pub(super) enum Destination {
     Manage,
     Settings,
     General,
+    Storage,
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +102,7 @@ pub(super) enum StorageAction {
 }
 
 enum ConfirmationAction {
+    ChangeStore(wdrop_persistence::location::Change),
     ClearClipboardHistory(Option<DateTime<Utc>>),
     EmptyRecentlyDeleted,
     DeleteItems(Vec<(i64, uuid::Uuid)>),
@@ -117,6 +120,8 @@ struct TextPromptModal {
     title: String,
     subtitle: String,
     primary_input: Entity<TextInput>,
+    focus_primary: bool,
+    allow_read_only: bool,
     secondary: Option<(String, String, Entity<TextInput>)>,
     on_submit: PromptCallback,
 }
@@ -178,6 +183,7 @@ pub(super) struct ManagementWindow {
     storage_error: Option<String>,
     storage_task: Option<Task<()>>,
     storage_busy: bool,
+    pub(super) transfer: transfer::Transfer,
     confirmation: Option<Confirmation>,
     text_prompt: Option<TextPromptModal>,
     shortcut_recording: Option<usize>,
@@ -262,6 +268,7 @@ impl ManagementWindow {
             storage_error: None,
             storage_task: None,
             storage_busy: false,
+            transfer: transfer::Transfer::default(),
             confirmation: None,
             text_prompt: None,
             shortcut_recording: None,
@@ -503,6 +510,7 @@ impl ManagementWindow {
             Destination::Manage => self.set_section(self.last_manage_section.clone(), cx),
             Destination::Settings => self.settings_page(self.last_settings_page, cx),
             Destination::General => self.settings_page(SettingsPage::General, cx),
+            Destination::Storage => self.settings_page(SettingsPage::Storage, cx),
         }
     }
 
@@ -746,6 +754,11 @@ fn read_snapshot(
 
 impl Render for ManagementWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(prompt) = &mut self.text_prompt
+            && std::mem::take(&mut prompt.focus_primary)
+        {
+            window.focus(prompt.primary_input.read(cx).focus_handle());
+        }
         let dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark

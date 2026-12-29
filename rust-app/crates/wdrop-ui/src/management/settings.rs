@@ -457,6 +457,12 @@ mod tests {
         );
         click(cx, "show-storage");
         let before = cx.windows().len();
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(520.), px(500.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-600.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
         click(cx, "restore-storage-0");
         assert_eq!(cx.windows().len(), before);
         assert_eq!(reader.recent_items("library", 10).unwrap()[0].row_id, item);

@@ -37,6 +37,7 @@ mod services;
 mod sheet_motion;
 mod sheet_state;
 mod sheet_view;
+mod storage;
 mod symbol;
 #[cfg(test)]
 mod tests;
@@ -64,19 +65,11 @@ struct DropSession {
 
 fn prepare_store(
     explicit_root: Option<PathBuf>,
-) -> Result<(AppPaths, bool), Box<dyn std::error::Error>> {
+) -> Result<(AppPaths, Option<storage::ActiveStore>), wdrop_persistence::backup::TransferError> {
     if let Some(root) = explicit_root {
-        return Ok((AppPaths { root }, false));
+        return Ok((AppPaths { root }, None));
     }
-    let paths = match Platform::app_data_directory() {
-        Some(root) => AppPaths { root },
-        None => AppPaths::standard()?,
-    };
-    if paths.root.is_symlink() || paths.database().is_symlink() {
-        return Err("The data directory and database must not be symbolic links".into());
-    }
-    wdrop_persistence::DatabaseWriter::open(&paths.database())?;
-    Ok((paths, true))
+    storage::open()
 }
 
 #[derive(Default)]
@@ -96,13 +89,14 @@ pub fn run(options: LaunchOptions) {
             std::process::exit(1);
         }
     };
-    let (paths, writable) = match prepare_store(options.data_directory) {
+    let (paths, active) = match prepare_store(options.data_directory) {
         Ok(store) => store,
         Err(error) => {
-            eprintln!("Cannot initialize wdrop storage: {error}");
-            std::process::exit(1);
+            storage::recover(error);
+            return;
         }
     };
+    let writable = active.is_some();
     let app = Application::new();
     app.on_reopen(|cx| {
         if management::focus_open_window(cx) {
@@ -129,11 +123,17 @@ pub fn run(options: LaunchOptions) {
     });
     app.run(move |cx: &mut App| {
         let autostart = options.autostart || Platform::launched_at_login();
-        let destination = match std::env::var("WDROP_OPEN_WINDOW").as_deref() {
+        let mut destination = match std::env::var("WDROP_OPEN_WINDOW").as_deref() {
             Ok("management") => Some(management::Destination::Manage),
             Ok("settings") => Some(management::Destination::Settings),
             _ => None,
         };
+        if let Some(active) = active {
+            if active.notice.is_some() {
+                destination = Some(management::Destination::Storage);
+            }
+            cx.set_global(active);
+        }
         let show_sheet_on_launch = std::env::var("WDROP_OPEN_WINDOW").as_deref() == Ok("sheet");
         Platform::install_application_icon();
         TextInput::bind_keys(cx);

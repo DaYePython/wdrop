@@ -33,19 +33,17 @@ fn load_preferences() -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn save_preferences(map: &Map<String, Value>) {
+fn save_preferences(map: &Map<String, Value>) -> bool {
     #[cfg(feature = "native-smoke")]
     if SMOKE_PREFERENCES.get().is_some() {
-        return;
+        return true;
     }
     let path = preferences_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let value = Value::Object(map.clone());
-    if let Ok(text) = serde_json::to_string_pretty(&value) {
-        let _ = std::fs::write(path, text);
-    }
+    serde_json::to_string_pretty(&value).is_ok_and(|text| std::fs::write(path, text).is_ok())
 }
 
 fn read_value(key: &str) -> Option<Value> {
@@ -80,10 +78,9 @@ impl Platform {
     }
 
     pub fn sync_preferences() -> bool {
-        if let Ok(prefs) = preferences().lock() {
-            save_preferences(&prefs);
-        }
-        true
+        preferences()
+            .lock()
+            .is_ok_and(|prefs| save_preferences(&prefs))
     }
 
     pub fn preference_data(key: &str) -> Option<Vec<u8>> {

@@ -10,9 +10,9 @@ use std::{
 };
 use wdrop_domain::sha256_hex;
 
-const LATEST: u32 = 20;
+pub(crate) const LATEST: u32 = 20;
 
-fn current_version(db: &Connection) -> Result<u32, PersistenceError> {
+pub(crate) fn current_version(db: &Connection) -> Result<u32, PersistenceError> {
     if !db.table_exists(None, "grdb_migrations")? {
         let objects: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",

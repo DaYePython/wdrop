@@ -1,6 +1,476 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Data Folder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据位置"
+          }
+        }
+      }
+    },
+    "Open Folder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开文件夹"
+          }
+        }
+      }
+    },
+    "Change…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改位置…"
+          }
+        }
+      }
+    },
+    "Use Default": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认位置"
+          }
+        }
+      }
+    },
+    "Previous Library…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复上一个资料库…"
+          }
+        }
+      }
+    },
+    "Library Backup": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "资料库备份"
+          }
+        }
+      }
+    },
+    "Encrypt with Passphrase": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用口令加密"
+          }
+        }
+      }
+    },
+    "Export Data…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出数据…"
+          }
+        }
+      }
+    },
+    "Import Data…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入数据…"
+          }
+        }
+      }
+    },
+    "Includes clipboard history, Shelf, Library, collections, Recently Deleted and stored files. External files are saved as references.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含剪贴板历史、暂存、资料库、集合、最近删除和库内附件。外部文件仅保留引用。"
+          }
+        }
+      }
+    },
+    "Library restored. Review Agent Access and local network sync before turning them back on.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "资料库已恢复。请检查 Agent 接入和局域网同步设置，再按需重新开启。"
+          }
+        }
+      }
+    },
+    "The installation folder is read-only. Using your user data folder.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装位置不可写，已使用系统用户数据目录。"
+          }
+        }
+      }
+    },
+    "Data folder changed. Your previous library is still available.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更改数据位置，原资料库已保留。"
+          }
+        }
+      }
+    },
+    "The data folder is busy. Finish pending saves and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据目录正忙，请等待数据保存完成后重试。"
+          }
+        }
+      }
+    },
+    "Choose a separate folder outside the current library.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择与当前资料库互不包含的独立文件夹。"
+          }
+        }
+      }
+    },
+    "Incorrect passphrase or damaged backup.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "口令错误或备份已损坏。"
+          }
+        }
+      }
+    },
+    "The backup is incomplete or incompatible.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份文件不完整或版本不兼容。"
+          }
+        }
+      }
+    },
+    "Enter a passphrase.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入口令。"
+          }
+        }
+      }
+    },
+    "Choose an empty folder or a valid wdrop library.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择空文件夹或有效的 wdrop 资料库。"
+          }
+        }
+      }
+    },
+    "Check the folder, available space and permissions, then try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查文件夹、可用空间和访问权限后重试。"
+          }
+        }
+      }
+    },
+    "Try Again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        }
+      }
+    },
+    "Return to Original Library": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回原资料库"
+          }
+        }
+      }
+    },
+    "Use Previous Folder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用上一个文件夹"
+          }
+        }
+      }
+    },
+    "Choose Folder…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择文件夹…"
+          }
+        }
+      }
+    },
+    "Couldn’t open the data folder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开数据目录"
+          }
+        }
+      }
+    },
+    "Backup saved.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份已保存。"
+          }
+        }
+      }
+    },
+    "Couldn’t open the file picker.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开文件选择器。"
+          }
+        }
+      }
+    },
+    "Checking data folder…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查数据目录…"
+          }
+        }
+      }
+    },
+    "A backup with that name already exists. Choose another name or select the existing file to replace it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存在同名备份。请选择其他名称，或直接选择要替换的备份文件。"
+          }
+        }
+      }
+    },
+    "Use the .wdropbackup extension.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用 .wdropbackup 扩展名。"
+          }
+        }
+      }
+    },
+    "Confirm Passphrase": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认口令"
+          }
+        }
+      }
+    },
+    "Enter the same passphrase again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请再次输入相同口令。"
+          }
+        }
+      }
+    },
+    "Encrypt Backup": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加密备份"
+          }
+        }
+      }
+    },
+    "Unlock Backup": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解锁备份"
+          }
+        }
+      }
+    },
+    "Keep this passphrase. You’ll need it to restore your backup.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请妥善保存口令。忘记口令将无法恢复备份。"
+          }
+        }
+      }
+    },
+    "Enter the backup passphrase.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入备份口令。"
+          }
+        }
+      }
+    },
+    "Enter a non-empty passphrase and make sure both entries match.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "口令不能为空，两次输入需要一致。"
+          }
+        }
+      }
+    },
+    "Exporting library…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在导出资料库…"
+          }
+        }
+      }
+    },
+    "Verifying backup…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在验证备份…"
+          }
+        }
+      }
+    },
+    "Copy library to this folder?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将资料库复制到此文件夹？"
+          }
+        }
+      }
+    },
+    "Switch to this library?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到此资料库？"
+          }
+        }
+      }
+    },
+    "Your current library will stay in its original folder.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启后生效，当前资料库将保留在原位置。"
+          }
+        }
+      }
+    },
+    "%@ · %lld items · %size": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld 个条目 · %size"
+          }
+        }
+      }
+    },
+    "Replace the current library?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换当前资料库？"
+          }
+        }
+      }
+    },
+    "The current library will be kept in SetAside for recovery. Agent Access and local network sync will be paused.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前资料库将保存在 SetAside 中，供需要时回退。恢复后会暂停 Agent 接入和局域网同步。"
+          }
+        }
+      }
+    },
+    "Apply and Restart": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用并重启"
+          }
+        }
+      }
+    },
+    "Saving changes before restart…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在保存更改，完成后将重启…"
+          }
+        }
+      }
+    },
     "LAN Sync": {
       "localizations": {
         "en": {

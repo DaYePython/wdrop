@@ -399,8 +399,13 @@ impl Bridge {
     }
 
     fn server_name(&self) -> String {
-        self.database
-            .parent()
+        Platform::app_data_directory()
+            .or_else(|| {
+                wdrop_persistence::AppPaths::standard()
+                    .ok()
+                    .map(|paths| paths.root)
+            })
+            .as_deref()
             .map(mcp_server_name_for_data_directory)
             .unwrap_or_else(|| "wdrop".to_owned())
     }

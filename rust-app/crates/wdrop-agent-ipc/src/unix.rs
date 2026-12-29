@@ -22,9 +22,11 @@ pub struct LocalConnection {
 
 impl LocalConnection {
     pub fn connect(endpoint: &Endpoint) -> io::Result<Self> {
-        Ok(Self {
-            stream: UnixStream::connect(endpoint.name())?,
-        })
+        let stream = UnixStream::connect(endpoint.name())?;
+        if peer_uid(stream.as_raw_fd()) != Some(unsafe { libc::geteuid() }) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Self { stream })
     }
 
     pub fn try_clone(&self) -> io::Result<Self> {

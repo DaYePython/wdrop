@@ -109,17 +109,27 @@ fn oversized_input_reports_one_parse_error_then_exits() {
 
 #[test]
 fn wdrop_mcp_binary_completes_mcp_stdio_handshake_and_tool_calls() {
-    exercise_stdio(false);
+    exercise_stdio(false, false);
 }
 
 #[test]
 fn data_directory_overrides_installed_metadata() {
-    exercise_stdio(true);
+    exercise_stdio(true, true);
 }
 
-fn exercise_stdio(override_directory: bool) {
+#[test]
+fn user_location_overrides_stale_installed_metadata() {
+    exercise_stdio(false, true);
+}
+
+fn exercise_stdio(override_directory: bool, user_location: bool) {
     let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("wdrop.sqlite");
+    let store = if user_location {
+        dir.path().join("自定义资料库 ".repeat(6).trim_end())
+    } else {
+        dir.path().to_owned()
+    };
+    let db_path = store.join("wdrop.sqlite");
     let writer = DatabaseWriter::open(&db_path).unwrap();
     let client_rec = AgentClientRecord {
         client_key: "team:E2E:mcp".into(),
@@ -144,7 +154,7 @@ fn exercise_stdio(override_directory: bool) {
         Arc::new(SystemClock),
         Arc::new(DefaultImagePreview) as Arc<dyn ImagePreview>,
     ));
-    let endpoint = Endpoint::for_data_directory(dir.path());
+    let endpoint = Endpoint::for_data_directory(&store);
     let server =
         BridgeServer::start(&endpoint, LocalTestAuthorizer, Handler(service), None).unwrap();
 
@@ -154,12 +164,35 @@ fn exercise_stdio(override_directory: bool) {
     let helper = installation.join(bin.file_name().unwrap());
     std::fs::copy(bin, &helper).unwrap();
     let mut command = Command::new(&helper);
+    command.env("HOME", dir.path());
+    command.env("LOCALAPPDATA", dir.path());
+    command.env("XDG_DATA_HOME", dir.path());
     command.env_remove("WDROP_AGENT_ENDPOINT");
+    if user_location {
+        let base = if cfg!(target_os = "macos") {
+            dir.path().join("Library/Application Support")
+        } else {
+            dir.path().to_owned()
+        };
+        std::fs::create_dir_all(&base).unwrap();
+        let standard =
+            base.join(option_env!("WDROP_APP_DATA_DIRECTORY").unwrap_or("wdrop-rust-dev"));
+        let location = if override_directory {
+            &installation
+        } else {
+            &store
+        };
+        std::fs::write(
+            wdrop_agent_ipc::location_file(&standard),
+            json!({"dataDirectory": location}).to_string(),
+        )
+        .unwrap();
+    }
     if override_directory {
         sync_helper_endpoint_metadata(&helper, &installation);
-        command.env("WDROP_DATA_DIRECTORY", dir.path());
+        command.env("WDROP_DATA_DIRECTORY", &store);
     } else {
-        sync_helper_endpoint_metadata(&helper, dir.path());
+        sync_helper_endpoint_metadata(&helper, if user_location { &installation } else { &store });
         command.env_remove("WDROP_DATA_DIRECTORY");
     }
     let mut child = command

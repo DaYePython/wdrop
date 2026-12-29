@@ -27,6 +27,20 @@ impl ManagementWindow {
         let focused = self.search_input.read(cx).focus_handle().is_focused(window);
         if self.text_prompt.is_some() {
             match key {
+                "tab" => {
+                    if let Some(prompt) = &self.text_prompt
+                        && let Some((_, _, second)) = &prompt.secondary
+                    {
+                        let first = prompt.primary_input.read(cx).focus_handle();
+                        let second = second.read(cx).focus_handle();
+                        window.focus(if first.is_focused(window) {
+                            second
+                        } else {
+                            first
+                        });
+                        window.prevent_default();
+                    }
+                }
                 "escape" => {
                     self.resolve_text_prompt(false, cx);
                     window.focus(&self.focus);

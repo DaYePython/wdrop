@@ -33,12 +33,12 @@ impl Form<'_, '_> {
     }
 
     pub(super) fn storage(&self) -> Vec<AnyElement> {
-        let mut sections = Vec::new();
+        let mut sections = vec![self.data_controls()];
         if let Some(error) = self.manager.storage_error() {
             sections.push(self.section("", vec![self.usage_error(error)]));
         }
         let Some(usage) = self.manager.storage_usage() else {
-            if sections.is_empty() {
+            if self.manager.storage_error().is_none() {
                 sections.push(
                     div()
                         .pt(px(40.))
@@ -65,6 +65,106 @@ impl Form<'_, '_> {
             sections.push(self.largest_items(usage));
         }
         sections
+    }
+
+    fn data_controls(&self) -> AnyElement {
+        let root = self
+            .manager
+            .settings_database()
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let active = self.cx.try_global::<crate::storage::ActiveStore>();
+        let idle = !self.manager.storage_busy();
+        let writable = self.manager.can_write() && idle;
+        let open = self.action(
+            button("open-data", self.t("Open Folder"), self.dark),
+            true,
+            |manager, _, cx| {
+                if let Some(root) = manager.settings_database().parent() {
+                    cx.open_with_system(root);
+                }
+            },
+        );
+        let change = self.action(
+            button("change-data", self.t("Change…"), self.dark),
+            writable,
+            |manager, _, cx| {
+                manager.pick_storage_path(true, cx);
+            },
+        );
+        let using_default = active.is_some_and(|state| state.locations.installed == root);
+        let reset = self.action(
+            button("default-data", self.t("Use Default"), self.dark),
+            writable && !using_default,
+            |manager, _, cx| {
+                manager.change_folder(None, cx);
+            },
+        );
+        let mut rows = vec![self.labeled(
+            "folder",
+            "Data Folder",
+            Some(&root.display().to_string()),
+            open,
+        )];
+        if self.manager.can_write() {
+            let mut actions = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(change)
+                .child(reset);
+            if active.is_some_and(|state| state.previous.is_some()) {
+                actions = actions.child(self.action(
+                    button("previous-data", self.t("Previous Library…"), self.dark),
+                    writable,
+                    |manager, _, cx| manager.previous_library(cx),
+                ));
+            }
+            rows.push(actions.into_any_element());
+        }
+        let encrypted = self.manager.transfer.encrypted;
+        let toggle = self.action(
+            switch("encrypt-backup", encrypted),
+            idle,
+            |manager, _, cx| {
+                manager.transfer.encrypted = !manager.transfer.encrypted;
+                cx.notify();
+            },
+        );
+        rows.push(self.labeled("lock", "Encrypt with Passphrase", None, toggle));
+        let export = self.action(
+            button("export-backup", self.t("Export Data…"), self.dark),
+            idle,
+            |manager, _, cx| manager.export_backup(cx),
+        );
+        let import = self.action(
+            button("import-backup", self.t("Import Data…"), self.dark),
+            writable,
+            |manager, _, cx| manager.pick_storage_path(false, cx),
+        );
+        rows.push(self.labeled(
+            "archivebox",
+            "Library Backup",
+            None,
+            div().flex().gap(px(8.)).child(export).child(import),
+        ));
+        if let Some(message) = self
+            .manager
+            .transfer
+            .progress
+            .clone()
+            .or_else(|| active.and_then(|state| state.notice).map(|key| self.t(key)))
+        {
+            let cancel = self.manager.transfer.cancel.clone().map(|cancel| {
+                self.action(
+                    button("cancel-transfer", self.t("Cancel"), self.dark),
+                    true,
+                    move |_, _, _| cancel.cancel(),
+                )
+            });
+            rows.push(row(&message, None, div().children(cancel), self.dark));
+        }
+        group("", rows, None, self.footer("Includes clipboard history, Shelf, Library, collections, Recently Deleted and stored files. External files are saved as references."), self.dark)
     }
 
     fn disk_summary(&self, usage: &StorageUsage) -> AnyElement {

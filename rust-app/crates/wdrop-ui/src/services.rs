@@ -32,6 +32,7 @@ enum Command {
     Reconfigure,
     Save(Capture),
     Retry,
+    Drain(Sender<Result<(), String>>),
     Clear {
         since: Option<DateTime<Utc>>,
         reply: Sender<Result<(), String>>,
@@ -264,6 +265,15 @@ impl SheetWindow {
         }
     }
 
+    pub(super) fn drain_recorder(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Receiver<Result<(), String>> {
+        let (reply, result) = async_channel::bounded(1);
+        let _ = self.capture_worker(cx).try_send(Command::Drain(reply));
+        result
+    }
+
     pub(super) fn manually_paused(&self) -> bool {
         self.recorder.manual_pause
     }
@@ -421,7 +431,7 @@ async fn run_recorder(
             break;
         };
         let queue = queue.clone();
-        match command {
+        let drain = match command {
             Command::Save(copy) => {
                 let snapshot = copy.snapshot;
                 let allow_external_processing = snapshot.allow_external_processing;
@@ -437,8 +447,10 @@ async fn run_recorder(
                     eprintln!("Invalid Clipboard capture: {error}");
                     continue;
                 }
+                None
             }
-            Command::Retry => {}
+            Command::Retry => None,
+            Command::Drain(reply) => Some(reply),
             Command::Clear { since, reply } => {
                 let result = cx
                     .background_spawn(async move {
@@ -508,6 +520,9 @@ async fn run_recorder(
                 sheet.refresh(!sheet.loading, cx);
             }
         });
+        if let Some(reply) = drain {
+            let _ = reply.try_send(result.map_err(|error| error.to_string()));
+        }
     }
 }
 

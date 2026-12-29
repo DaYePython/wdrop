@@ -126,6 +126,11 @@ fn endpoint() -> Endpoint {
     {
         return Endpoint::for_data_directory(&PathBuf::from(value));
     }
+    if let Some(standard) = standard_data_directory()
+        && let Some(directory) = read_metadata_directory(&wdrop_agent_ipc::location_file(&standard))
+    {
+        return Endpoint::for_data_directory(&directory);
+    }
     if let Ok(executable) = std::env::current_exe()
         && let Some(directory) = executable.parent()
     {

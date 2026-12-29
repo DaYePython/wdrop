@@ -6,7 +6,6 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    /// Only the isolated development directory is eligible for automatic writes.
     pub fn standard() -> Result<Self, std::env::VarError> {
         Ok(Self {
             root: crate::filesystem::data_directory()?.join("wdrop-rust-dev"),

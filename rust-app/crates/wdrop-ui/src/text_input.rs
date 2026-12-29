@@ -73,6 +73,8 @@ pub struct TextInput {
     redo: Vec<Edit>,
 }
 
+const MASK_CHARACTER: char = '•';
+
 impl TextInput {
     pub fn new(cx: &mut Context<Self>, placeholder: &'static str) -> Self {
         Self::with_placeholder(cx, placeholder.into(), false)
@@ -113,6 +115,12 @@ impl TextInput {
 
     pub fn text(&self) -> &str {
         self.content.as_ref()
+    }
+
+    pub(crate) fn clear_if_masked(&mut self, cx: &mut Context<Self>) {
+        if self.masked {
+            self.set_text("", cx);
+        }
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -339,6 +347,9 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.text()[self.selected_range.clone()].to_owned(),
@@ -349,6 +360,9 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         self.copy(&Copy, window, cx);
         if !self.selected_range.is_empty() {
             self.replace_text_in_range(None, "", window, cx);
@@ -406,6 +420,28 @@ impl TextInput {
         }
     }
 
+    fn display_offset(&self, offset: usize) -> usize {
+        if self.masked {
+            self.text()[..clamp_char_boundary(self.text(), offset)]
+                .chars()
+                .count()
+                * MASK_CHARACTER.len_utf8()
+        } else {
+            offset
+        }
+    }
+
+    fn content_offset(&self, offset: usize) -> usize {
+        if self.masked {
+            self.text()
+                .char_indices()
+                .nth(offset / MASK_CHARACTER.len_utf8())
+                .map_or(self.text().len(), |(index, _)| index)
+        } else {
+            clamp_char_boundary(self.text(), offset)
+        }
+    }
+
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
         if self.text().is_empty() {
             return 0;
@@ -420,10 +456,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.text().len();
         }
-        clamp_char_boundary(
-            self.text(),
-            line.closest_index_for_x(position.x - bounds.left() + self.scroll_x),
-        )
+        self.content_offset(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
     }
 }
 
@@ -529,22 +562,10 @@ impl Element for TextInputElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let is_placeholder = input.text().is_empty();
-        let bullet = '•';
-        let bullet_bytes = bullet.len_utf8();
-        let map_masked_offset = |byte_idx: usize| -> usize {
-            if !input.masked || is_placeholder {
-                byte_idx
-            } else {
-                input.text()[..byte_idx.min(input.text().len())]
-                    .chars()
-                    .count()
-                    * bullet_bytes
-            }
-        };
         let display_text: SharedString = if is_placeholder {
             input.placeholder.clone()
         } else if input.masked {
-            std::iter::repeat_n(bullet, input.text().chars().count())
+            std::iter::repeat_n(MASK_CHARACTER, input.text().chars().count())
                 .collect::<String>()
                 .into()
         } else {
@@ -599,7 +620,7 @@ impl Element for TextInputElement {
         let cursor_index = if is_placeholder {
             0
         } else {
-            map_masked_offset(input.cursor_offset())
+            input.display_offset(input.cursor_offset())
         };
         let cursor_x = line.x_for_index(cursor_index);
         let visible_width = (bounds.size.width - px(2.)).max(px(0.));
@@ -621,8 +642,8 @@ impl Element for TextInputElement {
                 )),
             )
         } else {
-            let sel_start = map_masked_offset(input.selected_range.start);
-            let sel_end = map_masked_offset(input.selected_range.end);
+            let sel_start = input.display_offset(input.selected_range.start);
+            let sel_end = input.display_offset(input.selected_range.end);
             (
                 Some(fill(
                     Bounds::from_corners(
@@ -808,11 +829,13 @@ impl EntityInputHandler for TextInput {
         let range = range_from_utf16(self.text(), &range_utf16);
         Some(Bounds::from_corners(
             point(
-                element_bounds.left() - self.scroll_x + line.x_for_index(range.start),
+                element_bounds.left() - self.scroll_x
+                    + line.x_for_index(self.display_offset(range.start)),
                 element_bounds.top(),
             ),
             point(
-                element_bounds.left() - self.scroll_x + line.x_for_index(range.end),
+                element_bounds.left() - self.scroll_x
+                    + line.x_for_index(self.display_offset(range.end)),
                 element_bounds.bottom(),
             ),
         ))
@@ -830,7 +853,7 @@ impl EntityInputHandler for TextInput {
         let byte_index = line.index_for_x(local.x + self.scroll_x)?;
         Some(byte_offset_to_utf16(
             self.text(),
-            clamp_char_boundary(self.text(), byte_index),
+            self.content_offset(byte_index),
         ))
     }
 }
@@ -916,6 +939,19 @@ fn application_menus(chinese: bool) -> Vec<Menu> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn passphrase_cursor_maps_bullets_to_mixed_width_input(cx: &mut gpui::TestAppContext) {
+        let input = cx.new(|cx| TextInput::with_placeholder(cx, "".into(), true));
+        input.update(cx, |input, cx| {
+            input.set_text("a密🔑b", cx);
+            for (index, offset) in [0, 1, 4, 8, 9].into_iter().enumerate() {
+                let display = index * MASK_CHARACTER.len_utf8();
+                assert_eq!(input.display_offset(offset), display);
+                assert_eq!(input.content_offset(display), offset);
+            }
+        });
+    }
 
     #[test]
     fn application_menus_expose_standard_editing_actions() {

@@ -1,5 +1,4 @@
 use serde_json::Value;
-#[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -27,6 +26,11 @@ mod platform;
 
 pub use platform::{LocalConnection, LocalListener};
 
+pub fn location_file(standard: &Path) -> std::path::PathBuf {
+    let name = standard.file_name().unwrap_or_default().to_string_lossy();
+    standard.with_file_name(format!(".{name}-location.json"))
+}
+
 #[derive(Clone, Debug)]
 pub struct Endpoint {
     name: String,
@@ -40,8 +44,18 @@ impl Endpoint {
     pub fn for_data_directory(root: &Path) -> Self {
         #[cfg(unix)]
         {
+            let name = root.join("agent.sock").to_string_lossy().into_owned();
+            if name.len() < 104 {
+                return Self { name };
+            }
+            let digest = Sha256::digest(name.as_bytes());
+            let suffix: String = digest[..16]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let user = unsafe { libc::geteuid() };
             Self {
-                name: root.join("agent.sock").to_string_lossy().into_owned(),
+                name: format!("/tmp/wdrop-{user}-{suffix}.sock"),
             }
         }
         #[cfg(windows)]

@@ -376,14 +376,14 @@ fn explicit_data_directory_never_creates_or_migrates_a_database() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("copy");
     let (paths, writable) = prepare_store(Some(root.clone())).unwrap();
-    assert!(!writable && !root.exists());
+    assert!(writable.is_none() && !root.exists());
     std::fs::create_dir(&root).unwrap();
     let db = Connection::open(paths.database()).unwrap();
     db.execute_batch("CREATE TABLE grdb_migrations(identifier TEXT PRIMARY KEY); INSERT INTO grdb_migrations VALUES('v18');").unwrap();
     drop(db);
     let original = std::fs::read(paths.database()).unwrap();
     let (paths, writable) = prepare_store(Some(root)).unwrap();
-    assert!(!writable);
+    assert!(writable.is_none());
     assert_eq!(original, std::fs::read(paths.database()).unwrap());
     assert!(!paths.root.join("backups").exists());
 }

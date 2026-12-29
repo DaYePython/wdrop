@@ -12,7 +12,11 @@ impl ManagementWindow {
         on_submit: PromptCallback,
         cx: &mut Context<Self>,
     ) {
-        let placeholder_str = subtitle.clone();
+        let placeholder_str = if masked {
+            String::new()
+        } else {
+            subtitle.clone()
+        };
         let primary_input = cx.new(|cx| {
             let mut input = TextInput::with_placeholder(cx, placeholder_str.into(), masked);
             if !initial.is_empty() {
@@ -24,7 +28,7 @@ impl ManagementWindow {
         let secondary_state = secondary.map(|(sec_label, sec_hint, sec_init)| {
             let hint_clone = sec_hint.clone();
             let sec_input = cx.new(|cx| {
-                let mut input = TextInput::with_placeholder(cx, hint_clone.into(), false);
+                let mut input = TextInput::with_placeholder(cx, hint_clone.into(), masked);
                 if !sec_init.is_empty() {
                     input.set_text(&sec_init, cx);
                 }
@@ -36,6 +40,8 @@ impl ManagementWindow {
             title,
             subtitle,
             primary_input,
+            focus_primary: masked,
+            allow_read_only: false,
             secondary: secondary_state,
             on_submit,
         });
@@ -46,13 +52,21 @@ impl ManagementWindow {
         let Some(modal) = self.text_prompt.take() else {
             return;
         };
-        if accepted && self.writable {
-            let primary_val = modal.primary_input.read(cx).text().to_owned();
-            let secondary_val = modal
-                .secondary
-                .as_ref()
-                .map(|(_, _, ent)| ent.read(cx).text().to_owned());
-            (modal.on_submit)(self, primary_val, secondary_val, cx);
+        let submitted = accepted && (self.writable || modal.allow_read_only);
+        let mut finish = |input: &Entity<TextInput>| {
+            input.update(cx, |input, cx| {
+                let value = submitted.then(|| input.text().to_owned());
+                input.clear_if_masked(cx);
+                value
+            })
+        };
+        let primary = finish(&modal.primary_input);
+        let secondary = modal
+            .secondary
+            .as_ref()
+            .and_then(|(_, _, input)| finish(input));
+        if let Some(primary) = primary {
+            (modal.on_submit)(self, primary, secondary, cx);
         }
         cx.notify();
     }
@@ -592,6 +606,7 @@ impl ManagementWindow {
             return;
         }
         match confirmation.action {
+            ConfirmationAction::ChangeStore(change) => self.schedule_change(change, cx),
             ConfirmationAction::ClearClipboardHistory(since) => {
                 let receiver = cx
                     .try_global::<Runtime>()
