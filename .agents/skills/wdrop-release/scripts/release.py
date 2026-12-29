@@ -22,9 +22,12 @@ SPARKLE_ACCOUNT = "wdrop-release"
 
 
 def run(command: list[str], cwd: Path, *, capture: bool = False) -> str:
+    environment = os.environ.copy()
+    environment.update({"NO_COLOR": "1", "CLICOLOR": "0", "GH_FORCE_TTY": "never"})
     result = subprocess.run(
         command,
         cwd=cwd,
+        env=environment,
         check=True,
         text=True,
         stdout=subprocess.PIPE if capture else None,
@@ -163,7 +166,10 @@ def download_windows(args: argparse.Namespace) -> None:
     deadline = time.monotonic() + args.timeout
     run_id = None
     while time.monotonic() < deadline:
-        run_id = github_run_for_sha(repo, args.repository, args.sha)
+        try:
+            run_id = github_run_for_sha(repo, args.repository, args.sha)
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            run_id = None
         if run_id:
             break
         time.sleep(args.poll_interval)
