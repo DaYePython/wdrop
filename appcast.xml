@@ -4,13 +4,26 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>wdrop</title>
         <item>
+            <title>wdrop 1.5.6</title>
+            <pubDate>Tue, 29 Dec 2026 20:57:21 +0800</pubDate>
+            <sparkle:version>41</sparkle:version>
+            <sparkle:shortVersionString>1.5.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description xml:lang="zh-Hans">&lt;h3&gt;修复&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;修复 Windows 输入框与集合弹窗，管理窗口的新建文本、集合管理、重命名、隐私密码和备份密码输入统一使用 GPUI 弹窗。&lt;/li&gt;&lt;li&gt;改进弹窗文本输入的焦点、选区、撤销重做和多行编辑，支持 Enter 换行、Ctrl+Enter 确认以及滚动查看长文本。&lt;/li&gt;&lt;/ul&gt;</description>
+            <description xml:lang="en">&lt;h3&gt;Fixed&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;Fixed Windows text fields and collection dialogs. Text creation, collection management, renaming, privacy passwords, and backup passphrases in the manager now use unified GPUI dialogs.&lt;/li&gt;&lt;li&gt;Improved focus, selection, undo and redo, and multiline editing in dialog text fields, with Enter for new lines, Ctrl+Enter to confirm, and scrolling for long text.&lt;/li&gt;&lt;/ul&gt;</description>
+            <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.6/wdrop-1.5.6.dmg" length="33794759" type="application/octet-stream" sparkle:edSignature="lOUadRnQMS3roEzgdMYqA5VbQ14mUUSKAN2VIlDmR8Ix9VmwSa4fo94nY90MG6gji0l+l4mbVc7GqBwO2GxFAg=="></enclosure>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.6/wdrop41-39.delta" sparkle:deltaFrom="39" length="3247070" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="941872" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="7SyK7Bnih3pCQyboHJU1uyiY4DKZSfEBomIoLLjkxw5LyQHRXGokagscwC2F07o6uTK3UOC+NQGApaWG00WZDw=="></enclosure>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>wdrop 1.5.5</title>
             <pubDate>Tue, 29 Dec 2026 18:08:33 +0800</pubDate>
             <sparkle:version>39</sparkle:version>
             <sparkle:shortVersionString>1.5.5</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <description xml:lang="zh-Hans">&lt;h3&gt;修复&lt;/h3&gt;
-&lt;ul&gt;&lt;li&gt;macOS 更新检查优先使用 Sparkle 签名更新源。GitHub Releases API 暂时不可用或达到限额时，仍可显示并安装应用内更新。&lt;/li&gt;&lt;li&gt;Windows 构建嵌入仓库更新源配置，修复设置页提示“此版本未配置更新源”的问题。&lt;/li&gt;&lt;/ul&gt;</description>
             <description xml:lang="en">&lt;h3&gt;Fixed&lt;/h3&gt;
 &lt;ul&gt;&lt;li&gt;macOS update checks now use the signed Sparkle feed as the source of truth. In-app updates remain available when the GitHub Releases API is temporarily unavailable or rate-limited.&lt;/li&gt;&lt;li&gt;Windows builds embed the repository update source so Settings can check for and install new releases.&lt;/li&gt;&lt;/ul&gt;</description>
             <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.5/wdrop-1.5.5.dmg" length="33808016" type="application/octet-stream" sparkle:edSignature="ZoU6BxNcgo0QRNuTH4w4ivRv8QSqoZYD39Vt5EsrO0HjFhl3ffzZe2vs/JdYEw/dEZb9GyVi4BtirQOM/uLEBg=="></enclosure>
@@ -30,6 +43,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: iUKoVhkMvo9aJSQzmx8FyT/82u8IHfIq1ET9xN8QH7gJj81bdv0FiBrxNpc+IIIde/3qjvcXKLLwJr/KRGVZAA==
-length: 3983
+edSignature: bqRk8of/5mu7wJ95x7RcPq67d0NNfLDM4rLhdVtdVfpFZJQ7sCg+DCPedIjVMFndzcm2Lx8+jSjweyzJDmn6BQ==
+length: 5601
 -->
