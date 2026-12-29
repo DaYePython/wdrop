@@ -1,0 +1,4 @@
+interface:
+  display_name: "wdrop 本地发布"
+  short_description: "本地编译 Mac、等待 Windows 并发布签名更新"
+  default_prompt: "使用 $wdrop-release 按 release 分支和版本标签发布 wdrop，生成签名 Sparkle 更新源并验证附件。"

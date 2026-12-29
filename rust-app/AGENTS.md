@@ -50,7 +50,7 @@
 
 - 默认启动使用可写资料库。新安装在应用包或可执行文件旁创建 `wdrop-data`（开发版为 `wdrop-rust-dev-data`），安装位置不可写时回退到用户数据目录。升级沿用已有资料库。显式指定数据目录时以只读模式打开，命令行路径优先于 `WDROP_DATA_DIRECTORY`。`--` 后的参数按路径解析。
 - 「设置 → 存储空间」支持切换目录和导入导出 `.wdropbackup`。主程序和 MCP 共同读取用户数据目录下的 `.<名称>-location.json`。应用在启动后台服务前完成待执行的迁移或恢复。整库恢复保留本机授权和配对，暂停 Agent 和局域网同步，原库保存在 `SetAside`。只读浏览时可向库外导出。
-- [更新服务](crates/wdrop-ui/src/updates.rs)只在可写模式下启动。Windows 和 macOS 临时签名发布包默认在启动时和每两小时检查 GitHub Releases。「设置 → 通用 → 关于」按版本展示中英文更新说明，可关闭自动检查。标签页切换阅读内容，操作始终针对最新可用版本。macOS 临时签名版从对应发布页下载，配置更新源的签名版使用 Sparkle 2。Windows 通过 `gpui-updater` 校验安装包的 SHA-256，签名版还校验发布者。安装前暂停 Agent 并取得文件操作独占锁，由安装器一起更新主程序和 MCP 助手，启动失败时恢复访问。Linux 保留不可用接口。
+- [更新服务](crates/wdrop-ui/src/updates.rs)只在可写模式下启动。Windows 和 macOS 默认每两小时检查更新。「设置 → 通用 → 关于」按版本展示中英文更新说明，可关闭自动检查。标签页切换阅读内容，操作始终针对最新可用版本。macOS 发布包使用 Sparkle 2 校验 Ed25519 签名的 appcast，下载完整 DMG 或差分包并在安装前暂停 Agent。Windows 通过 `gpui-updater` 校验安装包的 SHA-256，签名版还校验发布者。安装时取得文件操作独占锁，由安装器一起更新主程序和 MCP 助手，启动失败时恢复访问。Linux 保留不可用接口。
 - [正式发布](../README.rust.md#release-the-rust-app)使用 `wdrop` 数据目录。macOS 沿用 `com.yepyeel.wdrop` 偏好域。开发包默认使用 `wdrop-rust-dev`，构建主程序和 MCP 助手时要使用相同的数据目录名。
 - `--autostart` 跳过首次使用引导，在可写模式下按偏好录制并运行后台服务。托盘不可见且没有成功注册的全局快捷键时显示底部栏，确保用户能打开应用。
 - [Windows 登录启动](crates/wdrop-platform-windows/src/login.rs) 仅管理当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `wdrop-rust-dev` 值。启动命令使用带引号的可执行文件绝对路径和 `--autostart`。注册表测试使用临时子键。

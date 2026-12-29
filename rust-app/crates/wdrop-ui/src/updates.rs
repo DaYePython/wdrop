@@ -162,17 +162,19 @@ pub(crate) fn start(
     cx: &mut App,
 ) -> Option<async_channel::Receiver<()>> {
     #[cfg(target_os = "macos")]
-    if Platform::updates().has_feed() {
-        let changes = Platform::start_updates(database, true, status)?;
-        cx.spawn(async move |cx| {
-            while changes.recv().await.is_ok() {
-                if cx.update(App::refresh_windows).is_err() {
-                    break;
+    let sparkle_feed = Platform::updates().has_feed();
+    #[cfg(target_os = "macos")]
+    if sparkle_feed {
+        if let Some(changes) = Platform::start_updates(database, true, status) {
+            cx.spawn(async move |cx| {
+                while changes.recv().await.is_ok() {
+                    if cx.update(App::refresh_windows).is_err() {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
-        return None;
+            })
+            .detach();
+        }
     }
     let repository = option_env!("WDROP_UPDATE_REPOSITORY")?;
     let (owner, name) = repository.split_once('/')?;
@@ -193,7 +195,11 @@ pub(crate) fn start(
     ));
     schedule(cx);
     #[cfg(target_os = "macos")]
-    return Platform::start_release_checks(status);
+    return if sparkle_feed {
+        None
+    } else {
+        Platform::start_release_checks(status)
+    };
     #[cfg(windows)]
     Platform::start_updates(database, true, status)
 }
@@ -334,7 +340,9 @@ pub(crate) fn install(cx: &mut App) {
         .clone()
         .update(cx, gpui_updater::Updater::download_and_install);
     #[cfg(target_os = "macos")]
-    if let Some(tag) = runtime
+    if Platform::updates().has_feed() && Platform::updates().started() {
+        let _ = Platform::updates().check();
+    } else if let Some(tag) = runtime
         .offer
         .as_ref()
         .and_then(|offer| offer.latest.mac_tag.as_ref())

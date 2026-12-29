@@ -59,9 +59,10 @@ print(key.publicKey.rawRepresentation.base64EncodedString())
 server = ThreadingHTTPServer(('127.0.0.1', 0), Feed)
 base = f'http://127.0.0.1:{server.server_port}'
 run(Path(__file__).parents[1] / 'embed.sh', app,
-    env=dict(os.environ, WDROP_UPDATE_FEED_URL=base + '/feed.xml', WDROP_UPDATE_PUBLIC_KEY=public.decode()))
+    env=dict(os.environ, WDROP_UPDATE_FEED_URL=base + '/feed.xml', WDROP_UPDATE_PUBLIC_KEY=public.decode(), WDROP_SPARKLE_AUTOMATIC_CHECKS='true'))
 info = plistlib.loads(plist.read_bytes())
-assert info['SUVerifyUpdateBeforeExtraction'] and not info['SUAllowsAutomaticUpdates']
+assert info['SUVerifyUpdateBeforeExtraction'] and info['SURequireSignedFeed']
+assert not info['SUAllowsAutomaticUpdates'] and info['SUEnableAutomaticChecks']
 assert info['SUScheduledCheckInterval'] == 7200 and not info['SUSendProfileInfo']
 run('codesign', '--force', '--sign', '-', app)
 run('codesign', '--verify', '--strict', '--deep', app)
@@ -78,7 +79,11 @@ feed = f'''<?xml version="1.0" encoding="utf-8"?>
 <channel><title>Fixture</title><item><title>Version 2</title><sparkle:version>2</sparkle:version>
 <sparkle:shortVersionString>2.0</sparkle:shortVersionString>
 <enclosure url="{base}/release.zip" length="{len(package)}" type="application/octet-stream"
- sparkle:edSignature="{signature}" /></item></channel></rss>'''.encode()
+ sparkle:edSignature="{signature}" /></item></channel></rss>'''
+feed_path = work / 'feed.xml'
+feed_path.write_text(feed, encoding='utf-8')
+run(signer, '--ed-key-file', '-', feed_path, input=private)
+feed = feed_path.read_bytes()
 threading.Thread(target=server.serve_forever, daemon=True).start()
 requested = threading.Event()
 for scenario in ['scheduled', 'later', 'cancel', 'tamper', 'deny', 'install']:

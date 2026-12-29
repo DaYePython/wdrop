@@ -17,15 +17,15 @@ The default history limits are 30 days, 5,000 entries, and 2,048 MB. Sensitive e
 
 ## Release the Rust app
 
-The [Release workflow](.github/workflows/release.yml) packages the macOS universal DMG, one Windows x64 installer and `SHA256SUMS`. The [Inno Setup installer](Scripts/wdrop.iss) installs `wdrop.exe` and `wdrop-mcp.exe` together for the current user. In-app updates verify the installer and run it to upgrade both files.
+The local [wdrop release skill](.agents/skills/wdrop-release/SKILL.md) packages the macOS universal DMG, waits for the Windows x64 installer from [Release Windows](.github/workflows/release.yml), generates `SHA256SUMS`, and publishes the GitHub Release. The [Inno Setup installer](Scripts/wdrop.iss) installs `wdrop.exe` and `wdrop-mcp.exe` together for the current user. Windows updates verify the installer and run it to upgrade both files. macOS updates use Sparkle 2 with an Ed25519-signed appcast and support delta packages.
 
-Use `main` to sync the Swift upstream. Prepare Rust releases on `release` and keep `Cargo.toml`, `Cargo.lock` and both languages in `CHANGELOG.md` in sync. In **Actions → Release → Run workflow**, select `release` and enter the workspace version. The default draft run creates the `vX.Y.Z` tag on the built commit and attaches the files to a GitHub release draft. Pushing a version tag directly or clearing the draft option publishes the release.
+Use `main` to sync the Swift upstream. Prepare Rust releases on `release` and keep `Cargo.toml`, `Cargo.lock` and both languages in `CHANGELOG.md` in sync. Run `$wdrop-release` from the release commit. The skill builds the Mac DMG locally, waits for the tag-triggered Windows workflow, creates a draft with all assets, publishes it after verification, and updates `gh-pages/appcast.xml` last.
 
-Windows and ad-hoc signed Mac releases check GitHub Releases at startup and every two hours by default. In **Settings → General → About**, you can turn off automatic checks, check manually, or read the release notes. When several versions are available, select a version tab to read its changes. Download, install, and skip always apply to the newest offered version.
+Windows releases check GitHub Releases and Sparkle-enabled Mac releases check the signed appcast at startup and every two hours by default. In **Settings → General → About**, you can turn off automatic checks, check manually, or read the release notes. When several versions are available, select a version tab to read its changes. Download, install, and skip always apply to the newest offered version.
 
-On an ad-hoc signed Mac, **Download** opens the corresponding GitHub release for manual installation. The Windows installer is unsigned and the updater requires a matching SHA-256 checksum. To build the Mac DMG locally, run `WDROP_UPDATE_REPOSITORY=DaYePython/wdrop Scripts/release-rust.sh 1.5.4 38`.
+On an ad-hoc signed Mac, Sparkle verifies the Ed25519-signed update feed and installs the DMG or delta package in the app. Users must manually open the first downloaded app once to trust an unnotarized build. The Windows installer is unsigned and the updater requires a matching SHA-256 checksum. To build the Mac DMG locally, use `$wdrop-release` or provide `WDROP_UPDATE_REPOSITORY`, `WDROP_UPDATE_FEED_URL`, `WDROP_UPDATE_PUBLIC_KEY`, and `WDROP_SPARKLE_FRAMEWORK` before running `Scripts/release-rust.sh`.
 
-To enable signed builds, set the repository variable `WDROP_SIGN_RELEASE` to `true` and configure the following under **Settings → Secrets and variables → Actions**.
+To enable Apple Developer ID builds, set the repository variable `WDROP_SIGN_RELEASE` to `true` and configure the following under **Settings → Secrets and variables → Actions**. Sparkle Ed25519 signing is independent from this option and uses the local `wdrop-release` keychain account.
 
 | Purpose | Configuration |
 | --- | --- |

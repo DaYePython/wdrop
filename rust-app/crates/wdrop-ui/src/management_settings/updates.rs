@@ -156,7 +156,7 @@ impl Form<'_, '_> {
     }
 
     fn release_actions(&self, target: &str, enabled: bool) -> Div {
-        let primary = if cfg!(windows) {
+        let primary = if cfg!(windows) || cfg!(target_os = "macos") {
             "Install %@"
         } else {
             "Download %@"

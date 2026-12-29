@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+
+RELEASE_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+DEFAULT_REPOSITORY = "DaYePython/wdrop"
+DEFAULT_FEED = "https://raw.githubusercontent.com/DaYePython/wdrop/gh-pages/appcast.xml"
+SPARKLE_ACCOUNT = "wdrop-release"
+
+
+def run(command: list[str], cwd: Path, *, capture: bool = False) -> str:
+    result = subprocess.run(
+        command,
+        cwd=cwd,
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE if capture else None,
+    )
+    return result.stdout.strip() if capture else ""
+
+
+def repo_path(args: argparse.Namespace) -> Path:
+    return Path(args.repo).expanduser().resolve() if args.repo else Path.cwd().resolve()
+
+
+def sparkle_tools(repo: Path) -> dict[str, Path]:
+    root = repo / ".build/xcode/SourcePackages/artifacts/sparkle/Sparkle/bin"
+    tools = {name: root / name for name in ("generate_appcast", "generate_keys", "sign_update")}
+    missing = [str(path) for path in tools.values() if not path.is_file()]
+    if missing:
+        raise SystemExit("Missing Sparkle tools. Run xcodebuild -resolvePackageDependencies first.\n" + "\n".join(missing))
+    return tools
+
+
+def resolve_framework(repo: Path) -> Path:
+    candidates = sorted(
+        path for path in (repo / ".build/xcode/SourcePackages/artifacts/sparkle").rglob("Sparkle.framework")
+        if (path / "Headers/SPUUpdater.h").is_file() and (path / "Sparkle").is_file()
+    )
+    if not candidates:
+        run(
+            ["xcodebuild", "-resolvePackageDependencies", "-project", "wdrop.xcodeproj", "-scheme", "wdrop", "-derivedDataPath", ".build/xcode"],
+            repo,
+        )
+        candidates = sorted(
+            path for path in (repo / ".build/xcode/SourcePackages/artifacts/sparkle").rglob("Sparkle.framework")
+            if (path / "Headers/SPUUpdater.h").is_file() and (path / "Sparkle").is_file()
+        )
+    if not candidates:
+        raise SystemExit("Sparkle.framework was not found after resolving package dependencies.")
+    return candidates[-1]
+
+
+def public_key(repo: Path) -> str:
+    tools = sparkle_tools(repo)
+    output = run([str(tools["generate_keys"]), "--account", SPARKLE_ACCOUNT, "-p"], repo, capture=True)
+    for value in reversed(output.splitlines()):
+        value = value.strip()
+        if re.fullmatch(r"[A-Za-z0-9+/=]{40,}", value):
+            return value
+    raise SystemExit("Sparkle did not return a public key for the wdrop-release keychain account.")
+
+
+def version_from_cargo(repo: Path) -> str:
+    cargo = (repo / "Cargo.toml").read_text(encoding="utf-8")
+    match = re.search(r'^version\s*=\s*"([^"]+)"', cargo, re.MULTILINE)
+    if not match:
+        raise SystemExit("Cargo.toml has no workspace version.")
+    return match.group(1)
+
+
+def current_sha(repo: Path) -> str:
+    return run(["git", "rev-parse", "HEAD"], repo, capture=True)
+
+
+def check_command(name: str) -> None:
+    if shutil.which(name) is None:
+        raise SystemExit(f"Required command is unavailable: {name}")
+
+
+def ensure_release_targets(repo: Path) -> None:
+    installed = run(["rustup", "target", "list", "--installed", "--toolchain", "1.98.1"], repo, capture=True).splitlines()
+    required = ("aarch64-apple-darwin", "x86_64-apple-darwin")
+    missing = [target for target in required if target not in installed]
+    if missing:
+        run(["rustup", "target", "add", "--toolchain", "1.98.1", *missing], repo)
+
+
+def preflight(args: argparse.Namespace) -> None:
+    repo = repo_path(args)
+    for command in ("git", "gh", "rustup", "xcodebuild", "codesign", "shasum"):
+        check_command(command)
+    if sys.platform != "darwin":
+        raise SystemExit("wdrop-release requires macOS for the Universal DMG build.")
+    run(["git", "diff", "--check"], repo)
+    run(["gh", "auth", "status"], repo)
+    ensure_release_targets(repo)
+    run(["rustup", "run", "1.98.1", "rustc", "--version"], repo)
+    framework = resolve_framework(repo)
+    key = public_key(repo)
+    version = args.version or version_from_cargo(repo)
+    if not RELEASE_RE.fullmatch(version):
+        raise SystemExit(f"Invalid release version: {version}")
+    print(json.dumps({"repository": args.repository, "version": version, "sha": current_sha(repo), "framework": str(framework), "public_key": key}, ensure_ascii=False))
+
+
+def build(args: argparse.Namespace) -> None:
+    repo = repo_path(args)
+    version = args.version or version_from_cargo(repo)
+    framework = Path(args.sparkle_framework).expanduser().resolve() if args.sparkle_framework else resolve_framework(repo)
+    key = args.public_key or public_key(repo)
+    environment = os.environ.copy()
+    environment.update({
+        "WDROP_UPDATE_REPOSITORY": args.repository,
+        "WDROP_UPDATE_FEED_URL": args.feed_url or DEFAULT_FEED,
+        "WDROP_UPDATE_PUBLIC_KEY": key,
+        "WDROP_SPARKLE_FRAMEWORK": str(framework),
+        "WDROP_SIGN_RELEASE": environment.get("WDROP_SIGN_RELEASE", "false"),
+        "RUSTUP_TOOLCHAIN": "1.98.1",
+        "PATH": f"{Path(run(['rustup', 'which', 'cargo', '--toolchain', '1.98.1'], repo, capture=True)).parent}:{environment.get('PATH', '')}",
+    })
+    subprocess.run(
+        ["Scripts/release-rust.sh", version, str(args.build_number), str(args.revision)],
+        cwd=repo,
+        env=environment,
+        check=True,
+    )
+    print(repo / f".build/release/{version}/wdrop-{version}.dmg")
+
+
+def github_run_for_sha(repo: Path, repository: str, sha: str) -> str | None:
+    output = run([
+        "gh", "run", "list", "-R", repository, "--workflow", "release.yml", "--limit", "30",
+        "--json", "databaseId,headSha,status,conclusion,event",
+    ], repo, capture=True)
+    for item in json.loads(output):
+        if item["headSha"] != sha or item["event"] != "push":
+            continue
+        if item["status"] == "completed" and item["conclusion"] == "success":
+            return str(item["databaseId"])
+        if item["status"] == "completed":
+            raise SystemExit(f"Windows release workflow failed: {item['conclusion']}")
+    return None
+
+
+def download_windows(args: argparse.Namespace) -> None:
+    repo = repo_path(args)
+    output = Path(args.output).expanduser().resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + args.timeout
+    run_id = None
+    while time.monotonic() < deadline:
+        run_id = github_run_for_sha(repo, args.repository, args.sha)
+        if run_id:
+            break
+        time.sleep(args.poll_interval)
+    if not run_id:
+        raise SystemExit("Timed out waiting for the Windows release workflow.")
+    run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-windows", "-D", str(output)], repo)
+    installers = list(output.glob("wdrop-*-windows-x64-setup.exe"))
+    if len(installers) != 1:
+        raise SystemExit(f"Expected one Windows installer in {output}, found {len(installers)}")
+    print(installers[0])
+
+
+def previous_release(repo: Path, repository: str, version: str) -> str | None:
+    output = run(["gh", "release", "list", "-R", repository, "--limit", "20", "--json", "tagName,isDraft,isPrerelease"], repo, capture=True)
+    versions = []
+    for item in json.loads(output):
+        tag = item["tagName"]
+        if item["isDraft"] or item["isPrerelease"] or tag == f"v{version}":
+            continue
+        if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+            versions.append(tag)
+    return versions[0] if versions else None
+
+
+def appcast(args: argparse.Namespace) -> None:
+    repo = repo_path(args)
+    version = args.version or version_from_cargo(repo)
+    tools = sparkle_tools(repo)
+    output = Path(args.output).expanduser().resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    archive_dir = Path(tempfile.mkdtemp(prefix="wdrop-appcast-"))
+    try:
+        current_dmg = Path(args.dmg).expanduser().resolve()
+        shutil.copy2(current_dmg, archive_dir / current_dmg.name)
+        feed_path = archive_dir / "appcast.xml"
+        try:
+            with urllib.request.urlopen(args.feed_url or DEFAULT_FEED, timeout=20) as response:
+                feed_path.write_bytes(response.read())
+        except Exception:
+            pass
+        if feed_path.exists():
+            tag = previous_release(repo, args.repository, version)
+            if tag:
+                try:
+                    run(["gh", "release", "download", tag, "-R", args.repository, "--pattern", "wdrop-*.dmg", "-D", str(archive_dir), "--clobber"], repo)
+                except subprocess.CalledProcessError:
+                    pass
+        run([
+            str(tools["generate_appcast"]), "--account", SPARKLE_ACCOUNT,
+            "--maximum-deltas", "1", "--maximum-versions", "0",
+            "--download-url-prefix", f"https://github.com/{args.repository}/releases/download/v{version}/",
+            "-o", str(feed_path), str(archive_dir),
+        ], repo)
+        run([
+            "python3", "Scripts/update-appcast-notes.py", "--changelog", "CHANGELOG.md",
+            "--appcast", str(feed_path), "--version", version, "--build", str(args.build_number),
+            "--revision", str(args.revision),
+        ], repo)
+        run([str(tools["sign_update"]), "--account", SPARKLE_ACCOUNT, str(feed_path)], repo)
+        run([str(tools["sign_update"]), "--account", SPARKLE_ACCOUNT, "--verify", str(feed_path)], repo)
+        shutil.copy2(feed_path, output / "appcast.xml")
+        for delta in archive_dir.glob("*.delta"):
+            shutil.copy2(delta, output / delta.name)
+        print(json.dumps({"appcast": str(output / "appcast.xml"), "deltas": [str(path) for path in output.glob("*.delta")]}, ensure_ascii=False))
+    finally:
+        shutil.rmtree(archive_dir, ignore_errors=True)
+
+
+def release_notes(repo: Path, version: str) -> Path:
+    changelog = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
+    match = re.search(rf"^## {re.escape(version)}\b.*?\n([\s\S]*?)(?=^## |\Z)", changelog, re.MULTILINE)
+    body = match.group(1).strip() if match else f"Release v{version}."
+    path = repo / f".build/release/{version}/release-notes.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body + "\n\n---\n- macOS 14 or later, Apple silicon and Intel Universal app\n- Windows x64 installer includes wdrop and its MCP helper.\n- Sparkle verifies the signed update feed and supports delta updates.\n- SHA-256 checksums are in SHA256SUMS.\n", encoding="utf-8")
+    return path
+
+
+def publish(args: argparse.Namespace) -> None:
+    repo = repo_path(args)
+    version = args.version or version_from_cargo(repo)
+    asset_dir = Path(args.asset_dir).expanduser().resolve()
+    assets = [Path(args.dmg).expanduser().resolve(), Path(args.windows).expanduser().resolve()]
+    assets.extend(sorted(asset_dir.glob("*.delta")))
+    if any(not path.is_file() for path in assets):
+        raise SystemExit("Every release asset must exist before publishing.")
+    checksum = asset_dir / "SHA256SUMS"
+    lines = []
+    for path in assets:
+        digest = run(["shasum", "-a", "256", str(path)], repo, capture=True).split()[0]
+        lines.append(f"{digest}  {path.name}\n")
+    checksum.write_text("".join(lines), encoding="utf-8")
+    assets.append(checksum)
+    notes = release_notes(repo, version)
+    tag = f"v{version}"
+    try:
+        run(["gh", "release", "view", tag, "-R", args.repository], repo)
+        run(["gh", "release", "upload", tag, *[str(path) for path in assets], "-R", args.repository, "--clobber"], repo)
+    except subprocess.CalledProcessError:
+        flags = ["--latest"] if args.publish else ["--draft"]
+        run(["gh", "release", "create", tag, *[str(path) for path in assets], "-R", args.repository, "--verify-tag", "--title", f"wdrop {version}", "--notes-file", str(notes), *flags], repo)
+    if args.publish:
+        run(["gh", "release", "edit", tag, "-R", args.repository, "--draft=false", "--prerelease=false", "--latest"], repo)
+    print(json.dumps({"tag": tag, "assets": [path.name for path in assets], "published": args.publish}, ensure_ascii=False))
+
+
+def publish_appcast(args: argparse.Namespace) -> None:
+    repo = repo_path(args)
+    path = Path(args.appcast).expanduser().resolve()
+    content = base64.b64encode(path.read_bytes()).decode("ascii")
+    endpoint = f"repos/{args.repository}/contents/appcast.xml"
+    sha = None
+    try:
+        sha = run(["gh", "api", f"{endpoint}?ref=gh-pages", "--jq", ".sha"], repo, capture=True)
+    except subprocess.CalledProcessError:
+        release_sha = run(["git", "rev-parse", f"v{args.version}^{{commit}}"], repo, capture=True)
+        try:
+            run(["gh", "api", "--method", "POST", f"repos/{args.repository}/git/refs", "-f", "ref=refs/heads/gh-pages", "-f", f"sha={release_sha}"], repo)
+        except subprocess.CalledProcessError:
+            pass
+    command = ["gh", "api", "--method", "PUT", endpoint, "-f", "message=release: update Sparkle appcast", "-f", "branch=gh-pages", "-f", f"content={content}"]
+    if sha:
+        command.extend(["-f", f"sha={sha}"])
+    run(command, repo)
+    print(path)
+
+
+def parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="wdrop local macOS release and Sparkle publishing helper")
+    parser.add_argument("--repo")
+    parser.add_argument("--repository", default=DEFAULT_REPOSITORY)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    preflight_parser = subparsers.add_parser("preflight")
+    preflight_parser.add_argument("--version")
+    preflight_parser.set_defaults(handler=preflight)
+
+    build_parser = subparsers.add_parser("build")
+    build_parser.add_argument("--version")
+    build_parser.add_argument("--build-number", type=int, required=True)
+    build_parser.add_argument("--revision", type=int, default=0)
+    build_parser.add_argument("--feed-url")
+    build_parser.add_argument("--public-key")
+    build_parser.add_argument("--sparkle-framework")
+    build_parser.set_defaults(handler=build)
+
+    download_parser = subparsers.add_parser("download-windows")
+    download_parser.add_argument("--sha", required=True)
+    download_parser.add_argument("--output", required=True)
+    download_parser.add_argument("--timeout", type=int, default=3600)
+    download_parser.add_argument("--poll-interval", type=int, default=15)
+    download_parser.set_defaults(handler=download_windows)
+
+    appcast_parser = subparsers.add_parser("appcast")
+    appcast_parser.add_argument("--version")
+    appcast_parser.add_argument("--build-number", type=int, required=True)
+    appcast_parser.add_argument("--revision", type=int, default=0)
+    appcast_parser.add_argument("--dmg", required=True)
+    appcast_parser.add_argument("--output", required=True)
+    appcast_parser.add_argument("--feed-url")
+    appcast_parser.set_defaults(handler=appcast)
+
+    publish_parser = subparsers.add_parser("publish")
+    publish_parser.add_argument("--version")
+    publish_parser.add_argument("--dmg", required=True)
+    publish_parser.add_argument("--windows", required=True)
+    publish_parser.add_argument("--asset-dir", required=True)
+    publish_parser.add_argument("--publish", action="store_true")
+    publish_parser.set_defaults(handler=publish)
+
+    appcast_publish_parser = subparsers.add_parser("publish-appcast")
+    appcast_publish_parser.add_argument("--version", required=True)
+    appcast_publish_parser.add_argument("--appcast", required=True)
+    appcast_publish_parser.set_defaults(handler=publish_appcast)
+    return parser
+
+
+if __name__ == "__main__":
+    arguments = parser().parse_args()
+    arguments.handler(arguments)

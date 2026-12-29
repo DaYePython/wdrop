@@ -25,6 +25,13 @@ fn finish(ok: bool) -> ! {
     Mac::clear_smoke_preferences();
     let defaults = NSUserDefaults::standardUserDefaults();
     defaults.removePersistentDomainForName(&NSBundle::mainBundle().bundleIdentifier().unwrap());
+    for key in [
+        "SUSkippedVersion",
+        "SUSkippedMajorVersion",
+        "SUSkippedMajorSubreleaseVersion",
+    ] {
+        defaults.removeObjectForKey(&NSString::from_str(key));
+    }
     defaults.synchronize();
     process::exit(if ok { 0 } else { 1 });
 }
@@ -109,7 +116,10 @@ fn step(case: String, stage: u8) {
         && matches!(case.as_str(), "scheduled" | "later" | "cancel")
         && Mac::updates().can_check()
     {
-        finish(!Mac::update_available() && !root().join("prepared").exists());
+        finish(
+            !root().join("prepared").exists()
+                && (case == "cancel" || !Mac::update_available()),
+        );
     }
     if !id.is_empty() {
         for window in app.windows().iter().filter(|w| w.isVisible()) {
@@ -197,7 +207,6 @@ fn main() {
         }
         let changes = Mac::start_updates(&database, true, None).unwrap();
         let updates = Mac::updates();
-        assert!(updates.started() && updates.can_check() && updates.automatic());
         updates.set_automatic(false).unwrap();
         assert!(!updates.automatic() && changes.try_recv().is_ok());
         updates.set_automatic(true).unwrap();

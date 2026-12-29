@@ -59,7 +59,13 @@ done
 plutil -insert SUFeedURL -string "$feed" "$plist"
 plutil -insert SUPublicEDKey -string "$key" "$plist"
 plutil -insert SUVerifyUpdateBeforeExtraction -bool true "$plist"
+plutil -insert SURequireSignedFeed -bool true "$plist"
 plutil -insert SUAllowsAutomaticUpdates -bool false "$plist"
-plutil -insert SUEnableAutomaticChecks -bool true "$plist"
+automatic_checks="${WDROP_SPARKLE_AUTOMATIC_CHECKS:-false}"
+if [[ "$automatic_checks" != true && "$automatic_checks" != false ]]; then
+    echo 'WDROP_SPARKLE_AUTOMATIC_CHECKS must be true or false' >&2
+    exit 1
+fi
+plutil -insert SUEnableAutomaticChecks -bool "$automatic_checks" "$plist"
 plutil -insert SUScheduledCheckInterval -integer 7200 "$plist"
 plutil -insert SUSendProfileInfo -bool false "$plist"

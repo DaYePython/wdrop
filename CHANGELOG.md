@@ -12,6 +12,7 @@
 - 只有一个新版本时直接显示更新内容。跨多个版本升级时，默认显示最新版，可切换标签逐版查看。长说明支持滚动阅读。
 - 可选择稍后提醒或跳过本次更新。即使正在阅读旧版本的说明，下载、安装和跳过操作也始终针对最新可用版本。
 - Windows 和 macOS 默认在启动时及之后每两小时检查更新。可在「关于」中关闭自动检查，随时手动检查。
+- macOS 使用 Sparkle 2 校验 Ed25519 签名的更新源，可在应用内下载完整 DMG 或差分更新并重启完成安装。
 
 ### English
 
@@ -21,6 +22,7 @@
 - A single update shows its notes directly. If you've missed several versions, the latest opens first. Switch tabs to read each version’s changes and scroll through longer notes.
 - Choose Remind Me Later or skip this update. Download, install, and skip always apply to the latest available version, even when you’re reading older notes.
 - On Windows and macOS, wdrop checks for updates at startup and every two hours by default. You can turn off automatic checks in About and check manually at any time.
+- macOS uses Sparkle 2 to verify the Ed25519-signed update feed, download a full DMG or delta update in the app, and restart to install it.
 
 ## 1.5.3 - 2026-12-28
 

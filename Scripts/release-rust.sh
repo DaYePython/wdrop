@@ -10,6 +10,10 @@ if [[ ! "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ || ! "$build_number" =~ ^[1-9][
     exit 1
 fi
 cd "$repo_root"
+rust_toolchain="${WDROP_RUST_TOOLCHAIN:-1.98.1}"
+rust_cargo="$(rustup which cargo --toolchain "$rust_toolchain")"
+export PATH="${rust_cargo%/*}:$PATH"
+export RUSTUP_TOOLCHAIN="$rust_toolchain"
 repository="${WDROP_UPDATE_REPOSITORY:-${GITHUB_REPOSITORY:?Set WDROP_UPDATE_REPOSITORY to owner/repo}}"
 sign_release="${WDROP_SIGN_RELEASE:-false}"
 if [[ "$sign_release" != true && "$sign_release" != false ]]; then
@@ -17,14 +21,14 @@ if [[ "$sign_release" != true && "$sign_release" != false ]]; then
     exit 1
 fi
 
-# An ad-hoc build uses the repository's Releases page instead of a Sparkle feed.
-feed=""
-public_key=""
+# Sparkle signing is independent from the optional Apple Developer ID signature.
+feed="${WDROP_UPDATE_FEED_URL:-}"
+public_key="${WDROP_UPDATE_PUBLIC_KEY:-}"
 sign_args=(--force --sign -)
 if [[ "$sign_release" == true ]]; then
     team="${APPLE_TEAM_ID:?Set APPLE_TEAM_ID to the Developer ID team}"
-    feed="${UPDATE_FEED_URL:?Set UPDATE_FEED_URL to the Sparkle appcast for this repository}"
-    public_key="${UPDATE_PUBLIC_KEY:?Set UPDATE_PUBLIC_KEY to the Sparkle Ed25519 public key}"
+    feed="${feed:-${UPDATE_FEED_URL:?Set UPDATE_FEED_URL to the Sparkle appcast for this repository}}"
+    public_key="${public_key:-${UPDATE_PUBLIC_KEY:?Set UPDATE_PUBLIC_KEY to the Sparkle Ed25519 public key}}"
     : "${WDROP_SPARKLE_FRAMEWORK:?Set WDROP_SPARKLE_FRAMEWORK to Sparkle.framework}"
     identity="$(security find-identity -v -p codesigning | awk -F'"' -v team="$team" '/Developer ID Application/ && index($2, "(" team ")") {print $2; exit}')"
     if [[ -z "$identity" ]]; then
@@ -32,6 +36,13 @@ if [[ "$sign_release" == true ]]; then
         exit 1
     fi
     sign_args=(--force --options runtime --timestamp --sign "$identity")
+fi
+if [[ -n "$feed" || -n "$public_key" ]]; then
+    : "${WDROP_SPARKLE_FRAMEWORK:?Set WDROP_SPARKLE_FRAMEWORK to Sparkle.framework}"
+    if [[ -z "$feed" || -z "$public_key" ]]; then
+        echo 'WDROP_UPDATE_FEED_URL and WDROP_UPDATE_PUBLIC_KEY must be provided together.' >&2
+        exit 1
+    fi
 fi
 
 output="$repo_root/.build/release/$version"
@@ -67,7 +78,7 @@ for executable in wdrop wdrop-mcp; do
         -output "$app/Contents/MacOS/$executable"
 done
 
-if [[ "$sign_release" == true ]]; then
+if [[ -n "$feed" ]]; then
     plugin="Contents/PlugIns/WdropUpdates.bundle/Contents/MacOS/WdropUpdates"
     lipo -create "$work/arm64/wdrop.app/$plugin" "$work/x86_64/wdrop.app/$plugin" -output "$app/$plugin"
 

@@ -93,6 +93,11 @@ final class WdropUpdater: NSObject, SPUUpdaterDelegate, @MainActor SPUStandardUs
             NSLog("Cannot start wdrop updates: %@", error.localizedDescription)
             return false
         }
+        let automaticChecks = Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool ?? false
+        if !automaticChecks {
+            updater.automaticallyChecksForUpdates = false
+            updater.checkForUpdateInformation()
+        }
         current = driver
         driver.observations = [
             updater.observe(\.canCheckForUpdates, options: [.new]) { _, _ in
