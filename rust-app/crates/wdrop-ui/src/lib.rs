@@ -42,6 +42,7 @@ mod symbol;
 #[cfg(test)]
 mod tests;
 mod text_input;
+mod text_prompt;
 mod theme;
 #[cfg(any(windows, target_os = "macos"))]
 mod updates;
@@ -292,6 +293,7 @@ struct SheetWindow {
     mutation_busy: bool,
     undo: Option<actions::CardUndo>,
     dialog_task: Option<Task<()>>,
+    collection_prompt: Option<actions::CollectionPrompt>,
     monitor: Option<wdrop_platform::ClipboardMonitor>,
     recorder: services::Recorder,
     capture_task: Option<Task<()>>,
@@ -407,6 +409,7 @@ impl SheetWindow {
             mutation_busy: false,
             undo: None,
             dialog_task: None,
+            collection_prompt: None,
             monitor: None,
             recorder: services::Recorder::default(),
             capture_task: None,
@@ -583,10 +586,32 @@ impl SheetWindow {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.shown || self.search_input.read(cx).is_composing() {
+        if !self.shown {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if let Some(prompt) = &self.collection_prompt {
+            let composing = prompt.prompt.input.read(cx).is_composing();
+            let handled = match key {
+                "escape" => {
+                    self.cancel_collection_prompt(window, cx);
+                    true
+                }
+                "enter" | "return" if !composing => {
+                    self.submit_collection_prompt(window, cx);
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.search_input.read(cx).is_composing() {
+            return;
+        }
         let mods = event.keystroke.modifiers;
         let focused = self.search_input.read(cx).focus_handle().is_focused(window);
         if self.popup.is_some() {

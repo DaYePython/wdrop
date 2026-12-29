@@ -119,7 +119,8 @@ type PromptCallback =
 struct TextPromptModal {
     title: String,
     subtitle: String,
-    primary_input: Entity<TextInput>,
+    confirm_title: String,
+    primary_input: text_prompt::State,
     focus_primary: bool,
     allow_read_only: bool,
     secondary: Option<(String, String, Entity<TextInput>)>,
@@ -757,7 +758,7 @@ impl Render for ManagementWindow {
         if let Some(prompt) = &mut self.text_prompt
             && std::mem::take(&mut prompt.focus_primary)
         {
-            window.focus(prompt.primary_input.read(cx).focus_handle());
+            window.focus(prompt.primary_input.input.read(cx).focus_handle());
         }
         let dark = matches!(
             window.appearance(),

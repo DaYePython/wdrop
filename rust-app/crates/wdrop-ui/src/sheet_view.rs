@@ -80,6 +80,7 @@ impl Render for SheetWindow {
                 .child(self.top_bar(focused, dark, window, cx))
                 .child(self.card_strip(dark, window, cx))
                 .children(self.popup_element(dark, cx))
+                .children(self.collection_prompt_overlay(dark, window, cx))
                 .when(!self.shown, |panel| {
                     panel.child(div().absolute().inset_0().occlude())
                 }),

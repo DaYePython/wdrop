@@ -27,17 +27,16 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN},
         WindowsAndMessaging::{
             AdjustWindowRectEx, BN_CLICKED, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, BringWindowToTop,
-            CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-            ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_PASSWORD, ES_WANTRETURN,
-            GWLP_USERDATA, GWLP_WNDPROC, GetForegroundWindow, GetMessageW, GetParent,
-            GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-            GetWindowTextW, HMENU, IDC_ARROW, IDCANCEL, IDOK, IsDialogMessageW, IsWindowVisible,
-            LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSCREEN,
-            SM_CYSCREEN, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
-            TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WM_SETFONT,
-            WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CONTROLPARENT,
-            WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-            WS_VSCROLL,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL,
+            ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_PASSWORD, ES_WANTRETURN, GWLP_USERDATA,
+            GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDCANCEL, IDOK,
+            IsDialogMessageW, IsWindowVisible, LoadCursorW, MSG, PostQuitMessage, RegisterClassExW,
+            SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SendMessageW, SetForegroundWindow,
+            SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY,
+            WM_KEYDOWN, WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
+            WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+            WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -84,10 +83,28 @@ struct DialogState {
     text_edit: HWND,
     name_value: String,
     text_value: String,
-    edits: Vec<(HWND, bool)>,
 }
 
 impl DialogState {
+    fn edit_command(&self, message: &MSG) -> Option<i32> {
+        if message.message != WM_KEYDOWN
+            || message.hwnd.is_null()
+            || (message.hwnd != self.name_edit && message.hwnd != self.text_edit)
+        {
+            return None;
+        }
+        let key = message.wParam as u16;
+        if key == VK_ESCAPE {
+            return Some(IDCANCEL);
+        }
+        if key == VK_RETURN
+            && (message.hwnd == self.name_edit || unsafe { GetKeyState(VK_CONTROL.into()) } < 0)
+        {
+            return Some(IDOK);
+        }
+        None
+    }
+
     unsafe fn capture(&mut self) {
         unsafe {
             if !self.name_edit.is_null() {
@@ -147,45 +164,6 @@ unsafe extern "system" fn dialog_proc(
             }
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
         }
-    }
-}
-
-/// Subclass for edit controls: Esc cancels, Enter confirms single-line fields
-/// and Ctrl+Enter confirms multi-line fields.
-unsafe extern "system" fn edit_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    unsafe {
-        if message == WM_KEYDOWN {
-            let key = wparam as u32;
-            let dialog = GetParent(hwnd);
-            let state = GetWindowLongPtrW(dialog, GWLP_USERDATA) as *const DialogState;
-            if !state.is_null() {
-                let state = &*state;
-                if key == VK_ESCAPE as u32 {
-                    PostMessageW(dialog, WM_COMMAND, IDCANCEL as usize, 0);
-                    return 0;
-                }
-                if key == VK_RETURN as u32 {
-                    let multiline = state
-                        .edits
-                        .iter()
-                        .find(|(handle, _)| *handle == hwnd)
-                        .is_some_and(|(_, multiline)| *multiline);
-                    let control_down = GetKeyState(VK_CONTROL as i32) < 0;
-                    if !multiline || control_down {
-                        PostMessageW(dialog, WM_COMMAND, IDOK as usize, 0);
-                        return 0;
-                    }
-                }
-            }
-        }
-        let original: WNDPROC =
-            std::mem::transmute(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize);
-        CallWindowProcW(original, hwnd, message, wparam, lparam)
     }
 }
 
@@ -258,7 +236,7 @@ fn run(spec: DialogSpec<'_>) -> Option<DialogResult> {
         let buttons_y = cursor_y;
         let client_height = buttons_y + button_height + pad;
 
-        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
         let exstyle = WS_EX_DLGMODALFRAME | WS_EX_TOPMOST | WS_EX_CONTROLPARENT;
         let mut rect = RECT {
             left: 0,
@@ -293,7 +271,6 @@ fn run(spec: DialogSpec<'_>) -> Option<DialogResult> {
             text_edit: null_mut(),
             name_value: String::new(),
             text_value: String::new(),
-            edits: Vec::new(),
         };
         let state_ptr: *mut DialogState = &mut state;
 
@@ -400,7 +377,7 @@ fn run(spec: DialogSpec<'_>) -> Option<DialogResult> {
             if spec.secure {
                 style |= ES_PASSWORD as u32;
             }
-            let edit = create(
+            state.name_edit = create(
                 "EDIT",
                 spec.name_initial,
                 style,
@@ -411,20 +388,9 @@ fn run(spec: DialogSpec<'_>) -> Option<DialogResult> {
                 edit_height,
                 0,
             );
-            if !edit.is_null() {
-                let original = SetWindowLongPtrW(
-                    edit,
-                    GWLP_WNDPROC,
-                    edit_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT
-                        as usize as isize,
-                );
-                let _ = original;
-                state.edits.push((edit, false));
-                state.name_edit = edit;
-            }
         }
         if let Some(text) = spec.text {
-            let edit = create(
+            state.text_edit = create(
                 "EDIT",
                 text,
                 edit_style
@@ -440,16 +406,6 @@ fn run(spec: DialogSpec<'_>) -> Option<DialogResult> {
                 text_height,
                 0,
             );
-            if !edit.is_null() {
-                SetWindowLongPtrW(
-                    edit,
-                    GWLP_WNDPROC,
-                    edit_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT
-                        as usize as isize,
-                );
-                state.edits.push((edit, true));
-                state.text_edit = edit;
-            }
         }
         if let Some(warning) = spec.warning {
             create(
@@ -503,7 +459,9 @@ fn run(spec: DialogSpec<'_>) -> Option<DialogResult> {
 
         let mut message: MSG = zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
-            if IsDialogMessageW(dialog, &message) == 0 {
+            if let Some(command) = state.edit_command(&message) {
+                SendMessageW(dialog, WM_COMMAND, command as WPARAM, 0);
+            } else if IsDialogMessageW(dialog, &message) == 0 {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }

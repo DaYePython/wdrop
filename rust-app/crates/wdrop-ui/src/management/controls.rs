@@ -9,6 +9,7 @@ impl ManagementWindow {
         initial: String,
         masked: bool,
         secondary: Option<(String, String, String)>,
+        confirm_title: String,
         on_submit: PromptCallback,
         cx: &mut Context<Self>,
     ) {
@@ -18,7 +19,9 @@ impl ManagementWindow {
             subtitle.clone()
         };
         let primary_input = cx.new(|cx| {
-            let mut input = TextInput::with_placeholder(cx, placeholder_str.into(), masked);
+            let mut input = TextInput::with_placeholder(cx, placeholder_str.into(), masked)
+                .with_tab_stop()
+                .with_ime_focus_parent(self.focus.clone());
             if !initial.is_empty() {
                 input.set_text(&initial, cx);
                 input.select_all_text(cx);
@@ -28,7 +31,9 @@ impl ManagementWindow {
         let secondary_state = secondary.map(|(sec_label, sec_hint, sec_init)| {
             let hint_clone = sec_hint.clone();
             let sec_input = cx.new(|cx| {
-                let mut input = TextInput::with_placeholder(cx, hint_clone.into(), masked);
+                let mut input = TextInput::with_placeholder(cx, hint_clone.into(), masked)
+                    .with_tab_stop()
+                    .with_ime_focus_parent(self.focus.clone());
                 if !sec_init.is_empty() {
                     input.set_text(&sec_init, cx);
                 }
@@ -39,7 +44,8 @@ impl ManagementWindow {
         self.text_prompt = Some(TextPromptModal {
             title,
             subtitle,
-            primary_input,
+            confirm_title,
+            primary_input: text_prompt::State::new(primary_input, false),
             focus_primary: masked,
             allow_read_only: false,
             secondary: secondary_state,
@@ -60,7 +66,7 @@ impl ManagementWindow {
                 value
             })
         };
-        let primary = finish(&modal.primary_input);
+        let primary = finish(&modal.primary_input.input);
         let secondary = modal
             .secondary
             .as_ref()
@@ -72,97 +78,38 @@ impl ManagementWindow {
     }
 
     pub(super) fn text_prompt_overlay(
-        &self,
+        &mut self,
         dark: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(prompt) = &self.text_prompt else {
+        let Some(prompt) = self.text_prompt.as_mut() else {
             return div().into_any_element();
         };
-        let input_box = |entity: Entity<TextInput>| {
-            let focused = entity.read(cx).focus_handle().is_focused(window);
-            motion::animate(
-                ("modal-focus", entity.entity_id()),
-                focused as u8 as f32,
-                motion::FADE,
-                move |amount| {
-                    div()
-                        .w_full()
-                        .h(px(30.))
-                        .px(px(9.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(motion::mix(card_border_color(dark), rgb(0x0a84ff), amount))
-                        .bg(rgb(if dark { 0x1e1e20 } else { 0xf7f7f9 }))
-                        .child(entity)
-                },
-            )
-        };
-        let mut card = div()
-            .w(px(420.))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(card_border_color(dark))
-            .bg(if dark { rgb(0x303034) } else { rgb(0xffffff) })
-            .p(px(18.))
-            .shadow_lg()
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(prompt.title.clone()),
-            );
-        if !prompt.subtitle.is_empty() {
-            card = card.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(secondary_text_color(dark))
-                    .child(prompt.subtitle.clone()),
-            );
-        }
-        card = card.child(input_box(prompt.primary_input.clone()));
-        if let Some((sec_title, sec_help, sec_input)) = &prompt.secondary {
-            card = card
-                .child(
-                    div()
-                        .pt(px(4.))
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(sec_title.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(secondary_text_color(dark))
-                        .child(sec_help.clone()),
-                )
-                .child(input_box(sec_input.clone()));
-        }
-        card = card.child(
-            div()
-                .pt(px(4.))
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(self.action_button(
-                    self.t("Cancel"),
-                    dark,
-                    cx.listener(|this, _, _, cx| this.resolve_text_prompt(false, cx)),
-                ))
-                .child(self.action_button(
-                    self.t("Save"),
-                    dark,
-                    cx.listener(|this, _, _, cx| this.resolve_text_prompt(true, cx)),
-                )),
-        );
-        modal("text-entry", 420., card)
+        let cancel = cx.listener(|this, _, window, cx| {
+            this.resolve_text_prompt(false, cx);
+            window.focus(&this.focus);
+        });
+        let confirm = cx.listener(|this, _, window, cx| {
+            this.resolve_text_prompt(true, cx);
+            window.focus(&this.focus);
+        });
+        let secondary = prompt
+            .secondary
+            .as_ref()
+            .map(|(label, hint, input)| (label.as_str(), hint.as_str(), input.clone()));
+        text_prompt::render(
+            &mut prompt.primary_input,
+            &prompt.title,
+            &prompt.subtitle,
+            &prompt.confirm_title,
+            secondary,
+            dark,
+            window,
+            cx,
+            cancel,
+            confirm,
+        )
     }
 
     pub(super) fn confirmation_overlay(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {

@@ -346,9 +346,7 @@ impl SheetWindow {
                         ));
                     }
                 }
-                if CAPABILITIES.native_dialogs.available() {
-                    entries.push(Entry::command(self.t("New Collection"), NewCollection));
-                }
+                entries.push(Entry::command(self.t("New Collection"), NewCollection));
                 return entries;
             }
             Menu::Categories => {
@@ -426,9 +424,7 @@ impl SheetWindow {
                     Change(Action::Pin),
                 ));
             }
-            if self.expanded.is_none()
-                && (CAPABILITIES.native_dialogs.available() || !self.collections.is_empty())
-            {
+            if self.expanded.is_none() {
                 entries.push(Entry::command(
                     self.t("Add to Collection"),
                     Submenu(Menu::Collections),
@@ -670,7 +666,7 @@ impl SheetWindow {
                 }
             }
             Command::Edit(rename) => self.edit_card(rename, window, cx),
-            Command::NewCollection => self.new_collection(window, cx),
+            Command::NewCollection => self.new_collection(cx),
             Command::Recategorize => self.recategorize_selected_cards(window, cx),
             Command::File(action) => self.storage_action(action, window, cx),
             Command::Open => self.open_card(false, window, cx),

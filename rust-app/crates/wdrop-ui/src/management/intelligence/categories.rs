@@ -143,6 +143,7 @@ fn edit(m: &mut ManagementWindow, key: Option<String>, cx: &mut Cx) {
             name,
             false,
             secondary,
+            m.t("Save"),
             Box::new(move |m, raw_name, raw_desc, cx| {
                 apply_category_edit(
                     m,

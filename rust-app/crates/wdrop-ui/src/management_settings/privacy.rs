@@ -131,6 +131,7 @@ impl Form<'_, '_> {
                         String::new(),
                         false,
                         None,
+                        manager.t("Save"),
                         Box::new(|manager, raw, _, cx| {
                             let val = raw.trim().to_owned();
                             if val.is_empty() {

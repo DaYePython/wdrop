@@ -233,6 +233,7 @@ impl ManagementWindow {
                 String::new(),
                 false,
                 None,
+                self.t("Save"),
                 Box::new(move |m, text, _, cx| {
                     if !text.trim().is_empty() {
                         m.write(cx, move |db| {
@@ -274,57 +275,37 @@ impl ManagementWindow {
             .and_then(|id| self.collection_colors.get(&id))
             .cloned()
             .unwrap_or_else(|| "blue".into());
-        if !CAPABILITIES.native_dialogs.available() {
-            let hint = self.t("Name");
-            self.open_text_prompt(
-                title,
-                hint,
-                initial,
-                false,
-                None,
-                Box::new(move |m, name, _, cx| {
-                    if name.trim().is_empty() {
-                        return;
+        let hint = self.t("Name");
+        let confirm = self.t(if id.is_some() { "Save" } else { "Create" });
+        self.open_text_prompt(
+            title,
+            hint,
+            initial,
+            false,
+            None,
+            confirm,
+            Box::new(move |m, name, _, cx| {
+                if name.trim().is_empty() {
+                    return;
+                }
+                if !ids.is_empty() {
+                    m.manage(ids, ManagementAction::AddToNewCollection(name), cx);
+                    return;
+                }
+                m.write(cx, move |db| {
+                    if let Some(id) = id {
+                        db.update_collection(id, name.trim(), &color)?;
+                        return Ok(None);
                     }
-                    if !ids.is_empty() {
-                        m.manage(ids, ManagementAction::AddToNewCollection(name), cx);
-                        return;
-                    }
-                    m.write(cx, move |db| {
-                        if let Some(id) = id {
-                            db.update_collection(id, name.trim(), &color)?;
-                            return Ok(None);
-                        }
-                        let id = db.create_collection(name.trim())?;
-                        Ok(Some(Section::Collection(id)))
-                    });
-                }),
-                cx,
-            );
-            return;
-        }
-        let chinese = self.chinese;
-        cx.spawn(async move |weak, cx| {
-            if let Some(name) = Platform::prompt_text(&title, &initial, false, chinese).await
-                && !name.trim().is_empty()
-            {
-                let _ = weak.update(cx, |m, cx| {
-                    if !ids.is_empty() {
-                        m.manage(ids, ManagementAction::AddToNewCollection(name), cx);
-                        return;
-                    }
-                    m.write(cx, move |db| {
-                        if let Some(id) = id {
-                            db.update_collection(id, name.trim(), &color)?;
-                            return Ok(None);
-                        }
-                        let id = db.create_collection(name.trim())?;
-                        Ok(Some(Section::Collection(id)))
-                    });
+                    let id = db.create_collection(name.trim())?;
+                    Ok(Some(Section::Collection(id)))
                 });
-            }
-        })
-        .detach();
+            }),
+            cx,
+        );
+        if let Some(prompt) = &mut self.text_prompt {
+            prompt.focus_primary = true;
+        }
     }
     pub(super) fn delete_collection(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.write(cx, move |db| db.delete_collection(id).map(|_| None));
@@ -557,6 +538,7 @@ impl ManagementWindow {
                         old,
                         false,
                         None,
+                        self.t("Rename"),
                         Box::new(move |m, value, _, cx| {
                             if !value.trim().is_empty() {
                                 m.manage(ids, ManagementAction::Rename(value), cx);

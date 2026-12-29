@@ -213,6 +213,7 @@ impl ManagementWindow {
             String::new(),
             true,
             confirm,
+            self.t("Save"),
             Box::new(move |manager, password, confirmation, cx| {
                 if password.is_empty() || export && confirmation.as_deref() != Some(&password) {
                     let message = manager.t(if export {
@@ -560,7 +561,7 @@ mod tests {
         view.read_with(cx, |manager, cx| {
             assert!(manager.confirmation.is_none());
             let prompt = manager.text_prompt.as_ref().unwrap();
-            assert!(prompt.primary_input.read(cx).text().is_empty());
+            assert!(prompt.primary_input.input.read(cx).text().is_empty());
             assert_eq!(
                 prompt.subtitle,
                 manager.t("Incorrect passphrase or damaged backup.")
@@ -596,10 +597,11 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |manager, cx| {
             let modal = manager.text_prompt.as_ref().unwrap();
-            let first = modal.primary_input.clone();
+            let first = modal.primary_input.input.clone();
             let second = modal.secondary.as_ref().unwrap().2.clone();
             modal
                 .primary_input
+                .input
                 .update(cx, |input, cx| input.set_text("one", cx));
             modal
                 .secondary
@@ -610,7 +612,13 @@ mod tests {
             manager.resolve_text_prompt(true, cx);
             assert!(first.read(cx).text().is_empty());
             assert!(second.read(cx).text().is_empty());
-            let retry = manager.text_prompt.as_ref().unwrap().primary_input.clone();
+            let retry = manager
+                .text_prompt
+                .as_ref()
+                .unwrap()
+                .primary_input
+                .input
+                .clone();
             assert!(retry.read(cx).text().is_empty());
             retry.update(cx, |input, cx| input.set_text("cancelled", cx));
             manager.resolve_text_prompt(false, cx);

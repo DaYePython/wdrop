@@ -823,6 +823,118 @@ fn card_shortcuts_pin_delete_and_undo_only_in_writable_sheet(cx: &mut TestAppCon
     view.read_with(cx, |sheet, _| assert_eq!(sheet.items().len(), 2));
 }
 
+#[gpui::test]
+fn collection_prompt_creates_a_collection_from_the_sheet(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("wdrop.sqlite");
+    let writer = wdrop_persistence::DatabaseWriter::open(&database).unwrap();
+    writer.save_clipboard_text("Existing", None, None).unwrap();
+    drop(writer);
+    cx.update(TextInput::bind_keys);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        SheetWindow::new(
+            database.clone(),
+            Zone::Clipboard,
+            SheetCardSize::Medium,
+            false,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1440.), px(316.)));
+    cx.run_until_parked();
+    view.update(cx, |sheet, cx| {
+        sheet.writable = true;
+        sheet.selection.select(0);
+        sheet.new_collection(cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("text-prompt-modal").is_some());
+    assert!(cx.debug_bounds("prompt-name").is_some());
+    let input_focus = view.read_with(cx, |sheet, cx| {
+        sheet
+            .collection_prompt
+            .as_ref()
+            .expect("collection prompt")
+            .prompt
+            .input
+            .read(cx)
+            .focus_handle()
+            .clone()
+    });
+    cx.update(|window, _| assert!(input_focus.is_focused(window)));
+    let input = view.read_with(cx, |sheet, _| {
+        sheet
+            .collection_prompt
+            .as_ref()
+            .expect("collection prompt")
+            .prompt
+            .input
+            .clone()
+    });
+    input.update(cx, |input, cx| input.set_text("Shared Collection", cx));
+    view.read_with(cx, |sheet, cx| {
+        assert_eq!(sheet.selected_cards().len(), 1);
+        let prompt = sheet.collection_prompt.as_ref().expect("collection prompt");
+        assert_eq!(prompt.prompt.input.read(cx).text(), "Shared Collection");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.run_until_parked();
+    let connection = Connection::open(&database).unwrap();
+    let name: String = connection
+        .query_row(
+            "SELECT name FROM itemCollection WHERE name = ?1",
+            ["Shared Collection"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Shared Collection");
+    let item_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM collectionItem AS ci JOIN itemCollection AS c ON c.rowID = ci.collectionRowID WHERE c.name = ?1",
+            [&name],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(item_count, 1);
+    view.update(cx, |sheet, cx| sheet.new_collection(cx));
+    cx.run_until_parked();
+    let input = view.read_with(cx, |sheet, _| {
+        sheet
+            .collection_prompt
+            .as_ref()
+            .expect("collection prompt")
+            .prompt
+            .input
+            .clone()
+    });
+    input.update(cx, |input, cx| input.set_text("Canceled Collection", cx));
+    view.read_with(cx, |sheet, cx| {
+        assert_eq!(
+            sheet
+                .collection_prompt
+                .as_ref()
+                .expect("collection prompt")
+                .prompt
+                .input
+                .read(cx)
+                .text(),
+            "Canceled Collection"
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let canceled_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM itemCollection WHERE name = ?1",
+            ["Canceled Collection"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(canceled_count, 0);
+}
+
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn escape_closes_quick_look_before_sheet(cx: &mut TestAppContext) {

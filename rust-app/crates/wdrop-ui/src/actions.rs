@@ -228,6 +228,11 @@ impl SheetWindow {
 
 use wdrop_persistence::{LibraryUndo, ManagementAction, PersistenceError};
 
+pub(super) struct CollectionPrompt {
+    pub(super) prompt: text_prompt::State,
+    items: Vec<ItemSummary>,
+}
+
 impl SheetWindow {
     pub(super) fn selected_cards(&self) -> Vec<ItemSummary> {
         self.selection
@@ -444,41 +449,73 @@ impl SheetWindow {
         }));
     }
 
-    pub(super) fn new_collection(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !CAPABILITIES.native_dialogs.available() {
-            self.show_notice("Unavailable", cx);
-            return;
-        }
+    pub(super) fn new_collection(&mut self, cx: &mut Context<Self>) {
         if self.dialog_task.is_some() || self.mutation_busy || !self.writable {
             return;
         }
+        let parent_focus = self.focus_handle.clone();
+        let placeholder = self.t("Name");
+        let input = cx.new(move |cx| {
+            TextInput::with_placeholder(cx, placeholder.into(), false)
+                .with_tab_stop()
+                .with_ime_focus_parent(parent_focus)
+        });
         let items = self.selected_cards();
-        let chinese = self.chinese;
-        self.dialog_task = Some(cx.spawn_in(window, async move |weak, cx| {
-            let t = |key| localized(key, chinese, false);
-            let reply = wdrop_platform::SheetDialog::edit(
-                t("New Collection"),
-                t("Create"),
-                t("Cancel"),
-                t("Name"),
-                "",
-                None,
-                None,
-            )
-            .await;
-            let _ = weak.update_in(cx, |s, w, cx| {
-                s.dialog_task = None;
-                if !s.shown {
-                    return;
-                }
-                s.present(w, true, cx);
-                if let Some((name, _)) = reply
-                    && !name.is_empty()
-                {
-                    s.change_targets(items, ManagementAction::AddToNewCollection(name), w, cx);
-                }
-            });
-        }));
+        self.collection_prompt = Some(CollectionPrompt {
+            prompt: text_prompt::State::new(input, true),
+            items,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn collection_prompt_overlay(
+        &mut self,
+        dark: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let title = self.t("New Collection");
+        let placeholder = self.t("Name");
+        let confirm_title = self.t("Create");
+        let cancel = cx.listener(|sheet, _, window, cx| sheet.cancel_collection_prompt(window, cx));
+        let confirm =
+            cx.listener(|sheet, _, window, cx| sheet.submit_collection_prompt(window, cx));
+        let prompt = self.collection_prompt.as_mut()?;
+        Some(text_prompt::render(
+            &mut prompt.prompt,
+            &title,
+            &placeholder,
+            confirm_title,
+            None,
+            dark,
+            window,
+            cx,
+            cancel,
+            confirm,
+        ))
+    }
+
+    pub(super) fn cancel_collection_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.collection_prompt = None;
+        window.focus(&self.focus_handle);
+        cx.notify();
+    }
+
+    pub(super) fn submit_collection_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.collection_prompt.take() else {
+            return;
+        };
+        let name = prompt.prompt.input.read(cx).text().trim().to_owned();
+        window.focus(&self.focus_handle);
+        cx.notify();
+        if !name.is_empty() {
+            self.change_targets(
+                prompt.items,
+                ManagementAction::AddToNewCollection(name),
+                window,
+                cx,
+            );
+        }
     }
 
     pub(super) fn undo_cards(&mut self, cx: &mut Context<Self>) {

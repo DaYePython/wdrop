@@ -31,7 +31,7 @@ impl ManagementWindow {
                     if let Some(prompt) = &self.text_prompt
                         && let Some((_, _, second)) = &prompt.secondary
                     {
-                        let first = prompt.primary_input.read(cx).focus_handle();
+                        let first = prompt.primary_input.input.read(cx).focus_handle();
                         let second = second.read(cx).focus_handle();
                         window.focus(if first.is_focused(window) {
                             second
@@ -47,7 +47,7 @@ impl ManagementWindow {
                 }
                 "enter" | "return" => {
                     let composing = self.text_prompt.as_ref().is_some_and(|p| {
-                        p.primary_input.read(cx).is_composing()
+                        p.primary_input.input.read(cx).is_composing()
                             || p.secondary
                                 .as_ref()
                                 .is_some_and(|(_, _, s)| s.read(cx).is_composing())
