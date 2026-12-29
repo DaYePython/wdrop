@@ -2,6 +2,22 @@
 
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
+## 1.5.6 - 2026-12-29
+
+### 简体中文
+
+#### 修复
+
+- 修复 Windows 输入框与集合弹窗，管理窗口的新建文本、集合管理、重命名、隐私密码和备份密码输入统一使用 GPUI 弹窗。
+- 改进弹窗文本输入的焦点、选区、撤销重做和多行编辑，支持 Enter 换行、Ctrl+Enter 确认以及滚动查看长文本。
+
+### English
+
+#### Fixed
+
+- Fixed Windows text fields and collection dialogs. Text creation, collection management, renaming, privacy passwords, and backup passphrases in the manager now use unified GPUI dialogs.
+- Improved focus, selection, undo and redo, and multiline editing in dialog text fields, with Enter for new lines, Ctrl+Enter to confirm, and scrolling for long text.
+
 ## 1.5.5 - 2026-12-29
 
 ### 简体中文
