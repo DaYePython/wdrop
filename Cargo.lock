@@ -7952,7 +7952,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "image",
  "wdrop-domain",
@@ -7962,7 +7962,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-agent"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "async-channel 2.5.0",
  "base64 0.22.1",
@@ -7987,7 +7987,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-agent-ipc"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "libc",
  "serde_json",
@@ -8001,7 +8001,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-agent-protocol"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -8012,7 +8012,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-domain"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "caseless",
  "serde",
@@ -8027,7 +8027,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-intelligence"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -8049,7 +8049,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-lan"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "async-channel 2.5.0",
  "hostname",
@@ -8065,7 +8065,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-mcp"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -8079,7 +8079,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-persistence"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "age",
  "base64 0.22.1",
@@ -8109,7 +8109,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-platform"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "arboard",
  "async-channel 2.5.0",
@@ -8128,7 +8128,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-platform-api"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "async-channel 2.5.0",
  "tempfile",
@@ -8138,7 +8138,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-platform-linux"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "arboard",
  "libc",
@@ -8151,7 +8151,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-platform-macos"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "async-channel 2.5.0",
  "block2",
@@ -8178,7 +8178,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-platform-windows"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "arboard",
  "async-channel 2.5.0",
@@ -8201,7 +8201,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-ui"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "async-channel 2.5.0",
  "base64 0.22.1",

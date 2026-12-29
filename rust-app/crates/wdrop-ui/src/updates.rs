@@ -100,6 +100,32 @@ impl Offer {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn sparkle_release_notes(display_version: &str) -> Option<ReleaseNotes> {
+    let version = display_version
+        .split_once(" (")
+        .map_or(display_version, |(version, _)| version);
+    let version = Version::parse(version).ok()?;
+    Some(ReleaseNotes {
+        mac_tag: Some(format!("v{version}")),
+        version,
+        body: String::new(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn sync_sparkle_status(cx: &mut App) {
+    let runtime = cx.global_mut::<UpdateRuntime>();
+    if let Some(version) = Platform::updates()
+        .available_version()
+        .and_then(|version| sparkle_release_notes(&version))
+    {
+        runtime.found(version);
+    } else if runtime.status == UpdateStatus::Checking {
+        runtime.set_status(UpdateStatus::UpToDate);
+    }
+}
+
 impl UpdateRuntime {
     fn new(
         repository: &'static str,
@@ -164,11 +190,20 @@ pub(crate) fn start(
     #[cfg(target_os = "macos")]
     let sparkle_feed = Platform::updates().has_feed();
     #[cfg(target_os = "macos")]
+    let mut sparkle_started = false;
+    #[cfg(target_os = "macos")]
     if sparkle_feed {
         if let Some(changes) = Platform::start_updates(database, true, status) {
+            sparkle_started = true;
             cx.spawn(async move |cx| {
                 while changes.recv().await.is_ok() {
-                    if cx.update(App::refresh_windows).is_err() {
+                    if cx
+                        .update(|cx| {
+                            sync_sparkle_status(cx);
+                            cx.refresh_windows();
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -195,7 +230,7 @@ pub(crate) fn start(
     ));
     schedule(cx);
     #[cfg(target_os = "macos")]
-    return if sparkle_feed {
+    return if sparkle_started {
         None
     } else {
         Platform::start_release_checks(status)
@@ -246,16 +281,29 @@ fn check(manual: bool, cx: &mut App) {
                 .spawn(async move { Catalog::fetch(repository, &current)?.for_mac() })
                 .await;
             let _ = cx.update(|cx| {
-                let runtime = cx.global_mut::<UpdateRuntime>();
                 match result {
                     Ok(Some((latest, catalog))) => {
+                        let runtime = cx.global_mut::<UpdateRuntime>();
                         runtime.found(latest);
                         if let Some(offer) = &mut runtime.offer {
                             offer.merge(catalog);
                         }
                     }
-                    Ok(None) => runtime.set_status(UpdateStatus::UpToDate),
-                    Err(error) => runtime.set_status(UpdateStatus::Errored(error.into())),
+                    Ok(None) => cx
+                        .global_mut::<UpdateRuntime>()
+                        .set_status(UpdateStatus::UpToDate),
+                    Err(error) => {
+                        #[cfg(target_os = "macos")]
+                        if Platform::updates().has_feed() && Platform::updates().started() {
+                            sync_sparkle_status(cx);
+                        } else {
+                            cx.global_mut::<UpdateRuntime>()
+                                .set_status(UpdateStatus::Errored(error.into()));
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        cx.global_mut::<UpdateRuntime>()
+                            .set_status(UpdateStatus::Errored(error.into()));
+                    }
                 }
                 cx.refresh_windows();
             });
