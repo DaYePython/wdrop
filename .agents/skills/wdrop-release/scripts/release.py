@@ -107,7 +107,7 @@ def verify_windows_workflow(repo: Path, repository: str) -> None:
     workflow = (repo / ".github/workflows/release.yml").read_text(encoding="utf-8")
     expected = f"WDROP_UPDATE_REPOSITORY: {repository}"
     if expected not in workflow:
-        raise SystemExit(f"Windows workflow must embed {expected} for update checks.")
+        raise SystemExit(f"Desktop release workflow must embed {expected} for update checks.")
 
 
 def preflight(args: argparse.Namespace) -> None:
@@ -164,7 +164,7 @@ def github_run_for_sha(repo: Path, repository: str, sha: str) -> str | None:
         if item["status"] == "completed" and item["conclusion"] == "success":
             return str(item["databaseId"])
         if item["status"] == "completed":
-            raise SystemExit(f"Windows release workflow failed: {item['conclusion']}")
+            raise SystemExit(f"Desktop release workflow failed: {item['conclusion']}")
     return None
 
 
@@ -183,8 +183,9 @@ def download_windows(args: argparse.Namespace) -> None:
             break
         time.sleep(args.poll_interval)
     if not run_id:
-        raise SystemExit("Timed out waiting for the Windows release workflow.")
+        raise SystemExit("Timed out waiting for the desktop release workflow.")
     run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-windows", "-D", str(output)], repo)
+    run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-linux-ocr", "-D", str(output)], repo)
     installers = list(output.glob("wdrop-*-windows-x64-setup.exe"))
     if len(installers) != 1:
         raise SystemExit(f"Expected one Windows installer in {output}, found {len(installers)}")
@@ -288,7 +289,7 @@ def release_notes(repo: Path, version: str) -> Path:
     body = match.group(1).strip() if match else f"Release v{version}."
     path = repo / f".build/release/{version}/release-notes.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(body + "\n\n---\n- macOS 14 or later, Apple silicon and Intel Universal app\n- Windows x64 installer includes wdrop and its MCP helper.\n- Sparkle verifies the signed update feed and supports delta updates.\n- SHA-256 checksums are in SHA256SUMS.\n", encoding="utf-8")
+    path.write_text(body + "\n\n---\n- macOS 14 or later, Apple silicon and Intel Universal app\n- Windows x64 installer includes wdrop and its MCP helper.\n- PP-OCRv6 medium is an optional offline image-recognition plugin.\n- Sparkle verifies the signed update feed and supports delta updates.\n- SHA-256 checksums are in SHA256SUMS.\n", encoding="utf-8")
     return path
 
 
@@ -297,6 +298,24 @@ def publish(args: argparse.Namespace) -> None:
     version = args.version or version_from_cargo(repo)
     asset_dir = Path(args.asset_dir).expanduser().resolve()
     assets = [Path(args.dmg).expanduser().resolve(), Path(args.windows).expanduser().resolve()]
+    plugin_assets = sorted(asset_dir.glob("wdrop-ppocrv6-medium-*.zip"))
+    expected_plugins = {
+        "wdrop-ppocrv6-medium-macos-arm64.zip",
+        "wdrop-ppocrv6-medium-windows-x86_64.zip",
+        "wdrop-ppocrv6-medium-linux-x86_64.zip",
+    }
+    if {path.name for path in plugin_assets} != expected_plugins:
+        raise SystemExit("The release requires PP-OCRv6 medium packages for Apple silicon Mac, Windows x64 and Linux x86_64.")
+    plugin_checksums = [Path(f"{path}.sha256") for path in plugin_assets]
+    for plugin, checksum_path in zip(plugin_assets, plugin_checksums, strict=True):
+        if not checksum_path.is_file():
+            raise SystemExit(f"Missing PP-OCRv6 checksum for {plugin.name}.")
+        fields = checksum_path.read_text(encoding="ascii").split()
+        actual = run(["shasum", "-a", "256", str(plugin)], repo, capture=True).split()[0]
+        if len(fields) < 2 or fields[0].lower() != actual.lower() or fields[-1].lstrip("*") != plugin.name:
+            raise SystemExit(f"PP-OCRv6 checksum failed for {plugin.name}.")
+    assets.extend(plugin_assets)
+    assets.extend(plugin_checksums)
     assets.extend(sorted(asset_dir.glob("*.delta")))
     if any(not path.is_file() for path in assets):
         raise SystemExit("Every release asset must exist before publishing.")

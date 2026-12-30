@@ -40,6 +40,7 @@ final class ImagePreviewCanvas: NSView {
     private let checkerboard = CheckerboardBackgroundView()
     private let zoomState = ImagePreviewControls.State()
     private var textSelection: ImageTextSelection { scrollView.imageView.textSelection }
+    private var pluginTextToggle: (() -> Bool)?
 
     init(image: NSImage) {
         super.init(frame: .zero)
@@ -94,8 +95,24 @@ final class ImagePreviewCanvas: NSView {
 
     /// D-111：整屏都是文字的图片没有空白处可拖，关掉文字选择后恢复拖动平移。
     func toggleTextSelection() {
+        if let pluginTextToggle {
+            zoomState.selectsText = pluginTextToggle()
+            return
+        }
         textSelection.isEnabled.toggle()
         zoomState.selectsText = textSelection.isEnabled
+    }
+
+    func setPluginTextSelection(toggle: @escaping () -> Bool) {
+        pluginTextToggle = toggle
+        zoomState.hasSelectableText = true
+        zoomState.selectsText = true
+    }
+
+    func clearPluginTextSelection() {
+        pluginTextToggle = nil
+        zoomState.hasSelectableText = false
+        zoomState.selectsText = false
     }
 
     @available(*, unavailable)

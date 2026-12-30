@@ -1,4 +1,9 @@
 pub use wdrop_platform_api::*;
+mod ocr;
+pub use ocr::{
+    SelectedTextRecognizer, install_pp_ocr_v6, parse_pp_ocr_checksum, pp_ocr_v6_installed,
+    pp_ocr_v6_supported, pp_ocr_v6_version, uninstall_pp_ocr_v6,
+};
 
 #[cfg(target_os = "linux")]
 use wdrop_platform_linux as backend;

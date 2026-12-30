@@ -1,3 +1,4 @@
+use super::controls::choice_button;
 use super::*;
 use chrono::Utc;
 use wdrop_platform::GuidedPermission::{self, Accessibility, FullDiskAccess};
@@ -21,6 +22,7 @@ impl Form<'_, '_> {
         if CAPABILITIES.permission_guide.available() {
             sections.push(self.permissions());
         }
+        sections.push(self.image_text_recognition());
         if crate::management::recognition_unavailable(self.cx) {
             let (title, message, retry) = if self.manager.chinese {
                 (
@@ -56,6 +58,136 @@ impl Form<'_, '_> {
             self.network(),
         ]);
         sections
+    }
+
+    fn image_text_recognition(&self) -> AnyElement {
+        let engine = crate::management::ocr_engine();
+        let version = crate::management::ocr_plugin_version();
+        let installing = crate::management::ocr_installing(self.manager);
+        let requeueing = crate::management::ocr_requeueing(self.manager);
+        let busy = installing || requeueing;
+        let can_write = self.manager.can_write();
+        let plugin_available = version.is_some() || wdrop_platform::pp_ocr_v6_supported();
+        let system = self.action(
+            choice_button(
+                "ocr-engine-system",
+                self.t("System OCR"),
+                engine == wdrop_platform::OcrEngine::System,
+                self.dark,
+            ),
+            can_write && !busy,
+            |manager, _, cx| {
+                crate::management::select_ocr_engine(
+                    manager,
+                    wdrop_platform::OcrEngine::System,
+                    cx,
+                );
+            },
+        );
+        let plugin = self.action(
+            choice_button(
+                "ocr-engine-ppocrv6",
+                "PP-OCRv6".to_owned(),
+                engine == wdrop_platform::OcrEngine::PpOcrV6,
+                self.dark,
+            ),
+            can_write && !busy && version.is_some(),
+            |manager, _, cx| {
+                crate::management::select_ocr_engine(
+                    manager,
+                    wdrop_platform::OcrEngine::PpOcrV6,
+                    cx,
+                );
+            },
+        );
+        let engine_choices = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(system)
+            .child(plugin);
+        let description = if !plugin_available {
+            self.t("PP-OCRv6 is not available on this processor")
+        } else if let Some(version) = &version {
+            format!("{} {version}", self.t("PP-OCRv6 medium is installed"))
+        } else {
+            self.t("PP-OCRv6 medium is not installed")
+        };
+        let plugin_action_label = if !plugin_available {
+            self.t("Not available")
+        } else if installing {
+            self.t("Installing PP-OCRv6…")
+        } else if version.is_some() {
+            self.t("Update or repair PP-OCRv6")
+        } else {
+            self.t("Install PP-OCRv6")
+        };
+        let install = self.action(
+            button("install-ppocrv6", plugin_action_label, self.dark),
+            can_write && !busy && plugin_available,
+            |manager, _, cx| crate::management::install_ocr_plugin(manager, cx),
+        );
+        let mut plugin_actions = div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(px(6.))
+            .child(install);
+        if version.is_some() {
+            let remove = self.action(
+                button("remove-ppocrv6", self.t("Remove PP-OCRv6"), self.dark),
+                can_write && !busy,
+                |manager, _, cx| crate::management::uninstall_ocr_plugin(manager, cx),
+            );
+            plugin_actions = plugin_actions.child(remove);
+        }
+        let engine_description =
+            self.t("The selected engine recognizes text for search and preview selection.");
+        let rows = vec![
+            self.labeled(
+                "text.viewfinder",
+                "Recognition engine",
+                Some(&engine_description),
+                engine_choices,
+            ),
+            self.labeled(
+                "shippingbox",
+                "PP-OCRv6 medium",
+                Some(&description),
+                plugin_actions,
+            ),
+        ];
+        let footer = if let Some(error) = crate::management::ocr_error(self.manager) {
+            let color = if self.dark { 0xff6961 } else { 0xd42d24 };
+            Some(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(6.))
+                    .child(symbol("exclamationmark.triangle.fill", color, 12.))
+                    .child(format!("{} {error}", self.t("OCR setup failed")))
+                    .into_any_element(),
+            )
+        } else if requeueing {
+            Some(
+                div()
+                    .child(self.t("Updating the OCR search index…"))
+                    .into_any_element(),
+            )
+        } else {
+            Some(
+                div()
+                    .child(self.t("PP-OCRv6 runs offline after its models are installed."))
+                    .into_any_element(),
+            )
+        };
+        group(
+            &self.t("Image text recognition"),
+            rows,
+            None,
+            footer,
+            self.dark,
+        )
     }
 
     fn permissions(&self) -> AnyElement {

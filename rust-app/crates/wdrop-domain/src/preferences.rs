@@ -59,6 +59,8 @@ impl PreferenceKey {
     pub const CLASSIFICATION_HAS_SHOWN_DISCLOSURE: &str = "classification.hasShownDisclosure";
     pub const CLASSIFICATION_THRESHOLD: &str = "classification.threshold";
     pub const CLASSIFICATION_EXCERPT_LENGTH: &str = "classification.excerptLength";
+    pub const OCR_ENGINE: &str = "ocr.engine";
+    pub const OCR_PLUGIN_VERSION: &str = "ocr.ppOcrV6Version";
 }
 
 pub const DEFAULT_IGNORED_APPS: [&str; 5] = [

@@ -13,9 +13,9 @@ Use this skill for a wdrop version release, a failed release continuation, or a 
 2. Prepare the version in `Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, `README.rust.md`, and `Scripts/wdrop.iss`. Keep both `### 简体中文` and `### English` sections. Validate them with `python3 Scripts/update-appcast-notes.py --check --changelog CHANGELOG.md --version VERSION`.
 3. Commit and push the prepared version on `dev`. Merge that commit into the `release` worktree, push `release`, and create `vVERSION` on the resulting `release` commit. Push the tag to `fork`.
 4. Build the macOS DMG from the tag commit. Use the local Sparkle keychain account `wdrop-release`, the feed `https://raw.githubusercontent.com/DaYePython/wdrop/gh-pages/appcast.xml`, and the public key returned by `generate_keys --account wdrop-release -p`.
-5. Wait for the tag-triggered `Release Windows` workflow and download the `wdrop-windows` artifact for the exact tag SHA.
+5. Wait for the tag-triggered release workflow and download the `wdrop-windows` and `wdrop-linux-ocr` artifacts for the exact tag SHA. They include the Windows x64 installer and Windows and Linux PP-OCRv6 medium plugin packages with their checksums.
 6. Generate and sign `appcast.xml` after the DMG exists. Include one delta when a previous signed Sparkle DMG is available. Keep the full DMG as the fallback update.
-7. Create or update a GitHub Release draft with the DMG, Windows installer, delta files, and `SHA256SUMS`. Verify every local checksum and every public asset URL.
+7. Create or update a GitHub Release draft with the DMG, Windows installer, the Apple silicon Mac, Windows x64 and Linux x86_64 PP-OCRv6 medium packages, their `.sha256` files, delta files, and `SHA256SUMS`. Verify every local checksum and every public asset URL.
 8. Publish the Release as Latest. Only after all public assets return successfully, update `gh-pages/appcast.xml` with the signed file.
 9. Fetch the public appcast and run `sign_update --verify` against the local copy. Report the tag SHA, workflow run, public Release, assets, and checksum results.
 

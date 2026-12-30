@@ -20,9 +20,10 @@ pub(super) use commands::folder_color;
 mod controls;
 mod intelligence;
 pub(crate) use intelligence::{
-    SelectionPlan, add_category_matches, category_name, classification_epoch,
-    is_enabled as classification_enabled, recategorize_selection, recognition_unavailable,
-    retry_recognition, selectable_categories,
+    SelectionPlan, add_category_matches, category_name, classification_epoch, install_ocr_plugin,
+    is_enabled as classification_enabled, ocr_engine, ocr_error, ocr_installing,
+    ocr_plugin_version, ocr_requeueing, recategorize_selection, recognition_unavailable,
+    retry_recognition, select_ocr_engine, selectable_categories, uninstall_ocr_plugin,
 };
 mod navigation;
 mod onboarding;

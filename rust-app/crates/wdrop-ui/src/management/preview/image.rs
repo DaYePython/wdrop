@@ -191,7 +191,7 @@ fn recognize(image: std::sync::Weak<gpui::RenderImage>) -> Option<Vec<ImageTextW
     let _guard = RUNNING.lock().ok()?;
     let image = image.upgrade()?;
     let size = image.size(0);
-    let recognizer = wdrop_platform::TextRecognizer::new()?;
+    let recognizer = wdrop_platform::SelectedTextRecognizer::new()?;
     // GPUI stores straight BGRA. Composite onto mid-gray to retain white and black text.
     let pixels = image
         .as_bytes(0)?

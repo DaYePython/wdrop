@@ -32,7 +32,7 @@ pub(crate) struct Bitmap(pub(crate) CFRetained<CGImage>);
 unsafe impl Send for Bitmap {}
 
 impl Bitmap {
-    pub(super) fn render(&self) -> Option<Arc<RenderImage>> {
+    pub(crate) fn render(&self) -> Option<Arc<RenderImage>> {
         rasterize(&self.0, LARGE)
     }
 }

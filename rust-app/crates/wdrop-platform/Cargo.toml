@@ -9,7 +9,13 @@ rust-version.workspace = true
 native-smoke = ["wdrop-platform-macos/native-smoke"]
 
 [dependencies]
+wdrop-domain = { path = "../wdrop-domain" }
 wdrop-platform-api = { path = "../wdrop-platform-api" }
+base64 = "0.22"
+sha2.workspace = true
+serde.workspace = true
+serde_json = "1"
+zip = { version = "=9.10.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 wdrop-platform-macos = { path = "../wdrop-platform-macos" }
@@ -23,11 +29,12 @@ wdrop-platform-linux = { path = "../wdrop-platform-linux" }
 gpui = { workspace = true, features = ["x11", "wayland"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-wdrop-domain = { path = "../wdrop-domain" }
 arboard = "3"
 async-channel = "2"
 dirs = "6"
 open = "5"
-serde_json = "1"
 sys-locale = "0.3"
 url = "2"
+
+[dev-dependencies]
+tempfile = "3"

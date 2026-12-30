@@ -21,6 +21,10 @@ mod db;
 mod models;
 mod queue;
 mod recognition;
+pub(crate) use recognition::{
+    install_ocr_plugin, ocr_engine, ocr_error, ocr_installing, ocr_plugin_version, ocr_requeueing,
+    select_ocr_engine, uninstall_ocr_plugin,
+};
 pub(crate) use recognition::{recognition_unavailable, retry_recognition};
 mod suggestions;
 
@@ -50,6 +54,9 @@ pub(crate) struct Intelligence {
     error: Option<String>,
     usage: Option<(i64, i64, i64)>,
     revision: u64,
+    ocr_installing: bool,
+    ocr_requeueing: bool,
+    ocr_error: Option<String>,
 }
 
 impl ManagementWindow {

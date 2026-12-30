@@ -235,7 +235,7 @@ fn emit_sparkle_snapshot(events: &DriverEvents, snapshot: UpdateSnapshot) {
         };
         let repository = option_env!("WDROP_UPDATE_REPOSITORY")
             .filter(|repository| repository.contains('/'))
-            .unwrap_or("yepyeel/wdrop");
+            .unwrap_or("DaYePython/wdrop");
         let url = format!(
             "https://github.com/{repository}/releases/download/v{version}/wdrop-{version}.dmg"
         );

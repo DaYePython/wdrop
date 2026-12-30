@@ -7952,7 +7952,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "image",
  "wdrop-domain",
@@ -7962,7 +7962,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-agent"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "async-channel 2.5.0",
  "base64 0.22.1",
@@ -7987,7 +7987,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-agent-ipc"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "libc",
  "serde_json",
@@ -8001,7 +8001,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-agent-protocol"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -8012,7 +8012,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-domain"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "caseless",
  "serde",
@@ -8027,7 +8027,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-intelligence"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -8049,7 +8049,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-lan"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "async-channel 2.5.0",
  "hostname",
@@ -8065,7 +8065,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-mcp"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -8079,7 +8079,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-persistence"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "age",
  "base64 0.22.1",
@@ -8109,28 +8109,34 @@ dependencies = [
 
 [[package]]
 name = "wdrop-platform"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "arboard",
  "async-channel 2.5.0",
+ "base64 0.22.1",
  "dirs 6.0.0",
  "gpui",
  "open",
+ "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sys-locale",
+ "tempfile",
  "url",
  "wdrop-domain",
  "wdrop-platform-api",
  "wdrop-platform-linux",
  "wdrop-platform-macos",
  "wdrop-platform-windows",
+ "zip",
 ]
 
 [[package]]
 name = "wdrop-platform-api"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "async-channel 2.5.0",
+ "serde",
  "tempfile",
  "thiserror 2.0.21",
  "wdrop-domain",
@@ -8138,7 +8144,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-platform-linux"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "arboard",
  "libc",
@@ -8151,7 +8157,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-platform-macos"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "async-channel 2.5.0",
  "block2",
@@ -8178,7 +8184,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-platform-windows"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "arboard",
  "async-channel 2.5.0",
@@ -8201,7 +8207,7 @@ dependencies = [
 
 [[package]]
 name = "wdrop-ui"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "async-channel 2.5.0",
  "base64 0.22.1",
@@ -9427,6 +9433,7 @@ dependencies = [
  "typed-path",
  "windows-sys 0.101.0",
  "zeroize",
+ "zopfli",
 ]
 
 [[package]]
@@ -9440,6 +9447,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zopfli"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f05cd8797d63865425ff89b5c4a48804f35ba0ce8d125800027ad6017d2b5249"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-core"

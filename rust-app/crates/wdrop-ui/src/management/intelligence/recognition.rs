@@ -1,14 +1,20 @@
-use gpui::{App, AppContext, Global};
+use super::ManagementWindow;
+use gpui::{App, AppContext, Context, Global};
 use std::{
     fs::File,
-    io::Read,
+    io::{Read, copy},
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
+use wdrop_domain::PreferenceKey as Pref;
 use wdrop_persistence::{DatabaseWriter, LocalTextRecognizer};
-use wdrop_platform::{CAPABILITIES, TextRecognizer};
+use wdrop_platform::{CAPABILITIES, OcrEngine, Platform, SelectedTextRecognizer};
 
-struct LocalEngine(TextRecognizer);
+static RECOGNITION_LOCK: Mutex<()> = Mutex::new(());
+const DEFAULT_RELEASE_REPOSITORY: &str = "DaYePython/wdrop";
+
+struct LocalEngine(SelectedTextRecognizer);
 
 struct Unavailable(Option<PathBuf>);
 impl Global for Unavailable {}
@@ -24,6 +30,34 @@ pub(crate) fn retry_recognition(cx: &mut App) {
     {
         start(path, cx);
     }
+}
+
+pub(crate) fn ocr_engine() -> OcrEngine {
+    let stored = OcrEngine::from_preference(&Platform::preference_string(
+        Pref::OCR_ENGINE,
+        OcrEngine::System.preference_value(),
+    ));
+    if stored == OcrEngine::PpOcrV6 && !wdrop_platform::pp_ocr_v6_installed() {
+        OcrEngine::System
+    } else {
+        stored
+    }
+}
+
+pub(crate) fn ocr_plugin_version() -> Option<String> {
+    wdrop_platform::pp_ocr_v6_version()
+}
+
+pub(crate) fn ocr_installing(manager: &ManagementWindow) -> bool {
+    manager.intelligence.ocr_installing
+}
+
+pub(crate) fn ocr_requeueing(manager: &ManagementWindow) -> bool {
+    manager.intelligence.ocr_requeueing
+}
+
+pub(crate) fn ocr_error(manager: &ManagementWindow) -> Option<String> {
+    manager.intelligence.ocr_error.clone()
 }
 
 impl LocalTextRecognizer for LocalEngine {
@@ -50,27 +84,46 @@ pub(super) fn start(database: PathBuf, cx: &mut App) {
         return;
     }
     cx.spawn(async move |cx| {
-        let Some(mut engine) = cx
-            .background_spawn(async { TextRecognizer::new().map(LocalEngine) })
-            .await
-        else {
-            let _ = cx.update(|app| {
-                app.set_global(Unavailable(Some(database)));
-                app.refresh_windows();
-            });
-            return;
-        };
+        let mut selected = String::new();
+        let mut engine = None;
         loop {
+            let previous_selection = std::mem::take(&mut selected);
+            let previous_engine = engine.take();
             let path = database.clone();
-            let (returned, processed) = cx
+            let (next, returned, processed) = cx
                 .background_spawn(async move {
-                    let count = DatabaseWriter::open(&path)
-                        .and_then(|writer| writer.process_recognition_batch(&engine, 10));
-                    (engine, count)
+                    let _guard = RECOGNITION_LOCK.lock().expect("OCR state lock is poisoned");
+                    let next = format!(
+                        "{}:{}",
+                        Platform::preference_string(
+                            Pref::OCR_ENGINE,
+                            OcrEngine::System.preference_value(),
+                        ),
+                        Platform::preference_string(Pref::OCR_PLUGIN_VERSION, ""),
+                    );
+                    let engine = if previous_selection == next {
+                        previous_engine
+                    } else {
+                        SelectedTextRecognizer::new().map(LocalEngine)
+                    };
+                    let processed = engine.as_ref().map(|engine| {
+                        DatabaseWriter::open(&path)
+                            .and_then(|writer| writer.process_recognition_batch(engine, 10))
+                    });
+                    (next, engine, processed)
                 })
                 .await;
+            selected = next;
             engine = returned;
-            let delay = match processed {
+            let Some(current_engine) = engine.take() else {
+                let _ = cx.update(|app| {
+                    app.set_global(Unavailable(Some(database)));
+                    app.refresh_windows();
+                });
+                return;
+            };
+            engine = Some(current_engine);
+            let delay = match processed.expect("an available OCR engine returns a result") {
                 Ok(0) => Duration::from_secs(4),
                 Ok(_) => {
                     let _ = cx.update(App::refresh_windows);
@@ -82,4 +135,267 @@ pub(super) fn start(database: PathBuf, cx: &mut App) {
         }
     })
     .detach();
+}
+
+pub(crate) fn select_ocr_engine(
+    manager: &mut ManagementWindow,
+    engine: OcrEngine,
+    cx: &mut Context<ManagementWindow>,
+) {
+    let previous = OcrEngine::from_preference(&Platform::preference_string(
+        Pref::OCR_ENGINE,
+        OcrEngine::System.preference_value(),
+    ));
+    if !manager.writable
+        || (engine == OcrEngine::PpOcrV6 && !wdrop_platform::pp_ocr_v6_installed())
+        || manager.intelligence.ocr_requeueing
+        || previous == engine
+    {
+        return;
+    }
+    manager.intelligence.ocr_requeueing = true;
+    manager.intelligence.ocr_error = None;
+    let database = manager.database.clone();
+    cx.notify();
+    cx.spawn(async move |weak, cx| {
+        let result = cx
+            .background_spawn(async move {
+                let _guard = RECOGNITION_LOCK
+                    .lock()
+                    .map_err(|_| "OCR state lock is poisoned".to_owned())?;
+                Platform::set_preference_string(Pref::OCR_ENGINE, engine.preference_value());
+                let result = DatabaseWriter::open(&database)
+                    .and_then(|writer| writer.requeue_image_recognition())
+                    .map_err(|error| error.to_string());
+                if result.is_err() {
+                    Platform::set_preference_string(Pref::OCR_ENGINE, previous.preference_value());
+                }
+                result
+            })
+            .await;
+        let _ = weak.update(cx, |manager, cx| {
+            manager.intelligence.ocr_requeueing = false;
+            if let Err(error) = result {
+                manager.intelligence.ocr_error = Some(error);
+            }
+            retry_recognition(cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn install_ocr_plugin(
+    manager: &mut ManagementWindow,
+    cx: &mut Context<ManagementWindow>,
+) {
+    if !manager.writable
+        || manager.intelligence.ocr_installing
+        || manager.intelligence.ocr_requeueing
+    {
+        return;
+    }
+    manager.intelligence.ocr_installing = true;
+    manager.intelligence.ocr_error = None;
+    let weak = cx.entity().downgrade();
+    cx.notify();
+    cx.spawn(async move |_, cx| {
+        let result = cx
+            .background_spawn(async { download_and_install_pp_ocr_v6() })
+            .await;
+        let _ = weak.update(cx, |manager, cx| {
+            manager.intelligence.ocr_installing = false;
+            match result {
+                Ok(_) => {
+                    Platform::set_preference_string(
+                        Pref::OCR_ENGINE,
+                        OcrEngine::System.preference_value(),
+                    );
+                    select_ocr_engine(manager, OcrEngine::PpOcrV6, cx);
+                }
+                Err(error) => manager.intelligence.ocr_error = Some(error),
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn uninstall_ocr_plugin(
+    manager: &mut ManagementWindow,
+    cx: &mut Context<ManagementWindow>,
+) {
+    if !manager.writable
+        || manager.intelligence.ocr_installing
+        || manager.intelligence.ocr_requeueing
+        || !wdrop_platform::pp_ocr_v6_installed()
+    {
+        return;
+    }
+    if ocr_engine() == OcrEngine::PpOcrV6 {
+        select_ocr_engine(manager, OcrEngine::System, cx);
+    }
+    manager.intelligence.ocr_installing = true;
+    manager.intelligence.ocr_error = None;
+    let weak = cx.entity().downgrade();
+    cx.notify();
+    cx.spawn(async move |_, cx| {
+        let result = cx
+            .background_spawn(async {
+                let _guard = RECOGNITION_LOCK
+                    .lock()
+                    .map_err(|_| "OCR state lock is poisoned".to_owned())?;
+                wdrop_platform::uninstall_pp_ocr_v6()
+            })
+            .await;
+        let _ = weak.update(cx, |manager, cx| {
+            manager.intelligence.ocr_installing = false;
+            if let Err(error) = result {
+                manager.intelligence.ocr_error = Some(error);
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn download_and_install_pp_ocr_v6() -> Result<String, String> {
+    let repository = option_env!("WDROP_UPDATE_REPOSITORY").unwrap_or(DEFAULT_RELEASE_REPOSITORY);
+    let (owner, name) = repository
+        .split_once('/')
+        .ok_or_else(|| "The OCR plugin release repository is invalid".to_owned())?;
+    if owner.is_empty() || name.is_empty() || name.contains('/') {
+        return Err("The OCR plugin release repository is invalid".to_owned());
+    }
+    let version = option_env!("WDROP_UPDATE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    if !version
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
+    {
+        return Err("The OCR plugin release version is invalid".to_owned());
+    }
+    let target = plugin_target()?;
+    let asset = format!("wdrop-ppocrv6-medium-{target}.zip");
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(600)))
+        .https_only(true)
+        .build()
+        .into();
+    let checksum_url =
+        format!("https://api.github.com/repos/{repository}/releases/tags/v{version}");
+    let mut checksum_response = agent
+        .get(&checksum_url)
+        .header("User-Agent", concat!("wdrop/", env!("CARGO_PKG_VERSION")))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|error| release_download_error(error, repository, &version))?;
+    let release: serde_json::Value = checksum_response
+        .body_mut()
+        .read_json()
+        .map_err(|error| error.to_string())?;
+    let assets = release["assets"]
+        .as_array()
+        .ok_or_else(|| format!("PP-OCRv6 离线插件 Release v{version} 没有可用的资产列表"))?;
+    let release_asset_url = |name: &str| {
+        assets
+            .iter()
+            .find(|candidate| candidate["name"].as_str() == Some(name))
+            .and_then(|candidate| candidate["browser_download_url"].as_str())
+    };
+    let checksum_asset = release_asset_url("SHA256SUMS").ok_or_else(|| {
+        format!("PP-OCRv6 离线插件 Release v{version} 缺少 SHA256SUMS，请重新发布插件资产")
+    })?;
+    let asset_url = release_asset_url(&asset).ok_or_else(|| {
+        format!("PP-OCRv6 离线插件资产 {asset} 尚未发布到 v{version}，请重新发布插件资产")
+    })?;
+    let mut checksum_response = agent
+        .get(checksum_asset)
+        .header("User-Agent", concat!("wdrop/", env!("CARGO_PKG_VERSION")))
+        .call()
+        .map_err(|error| release_download_error(error, repository, &version))?;
+    let checksum_text = checksum_response
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| error.to_string())?;
+    let expected = wdrop_platform::parse_pp_ocr_checksum(&checksum_text, &asset)?;
+    let archive = download_plugin_archive(&agent, asset_url, repository, &version)?;
+    wdrop_platform::install_pp_ocr_v6(archive.path(), &expected)
+        .map_err(|error| format!("PP-OCRv6 插件包解包或校验失败：{error}"))
+}
+
+fn download_plugin_archive(
+    agent: &ureq::Agent,
+    asset_url: &str,
+    repository: &str,
+    version: &str,
+) -> Result<tempfile::NamedTempFile, String> {
+    const MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    const DOWNLOAD_ATTEMPTS: usize = 3;
+    let mut last_error = String::new();
+    for attempt in 1..=DOWNLOAD_ATTEMPTS {
+        let mut response = agent
+            .get(asset_url)
+            .header("User-Agent", concat!("wdrop/", env!("CARGO_PKG_VERSION")))
+            .call()
+            .map_err(|error| release_download_error(error, repository, version))?;
+        let mut archive = tempfile::NamedTempFile::new()
+            .map_err(|error| format!("无法创建 PP-OCRv6 下载暂存文件：{error}"))?;
+        let mut reader = response.body_mut().as_reader().take(MAX_DOWNLOAD_BYTES + 1);
+        match copy(&mut reader, archive.as_file_mut()) {
+            Ok(downloaded) if downloaded <= MAX_DOWNLOAD_BYTES => return Ok(archive),
+            Ok(_) => return Err("PP-OCRv6 插件包超过 2 GiB 限制".to_owned()),
+            Err(error) => {
+                last_error = format!("下载 PP-OCRv6 插件包时网络流中断：{error}");
+                if attempt < DOWNLOAD_ATTEMPTS {
+                    std::thread::sleep(Duration::from_secs(attempt as u64));
+                }
+            }
+        }
+    }
+    Err(format!(
+        "PP-OCRv6 插件包下载重试 {DOWNLOAD_ATTEMPTS} 次后仍失败：{last_error}"
+    ))
+}
+
+fn release_download_error(error: ureq::Error, repository: &str, version: &str) -> String {
+    match error {
+        ureq::Error::StatusCode(404) => format!(
+            "PP-OCRv6 离线插件在 {repository} 的 v{version} Release 中不存在，请发布对应插件资产后重试"
+        ),
+        error => error.to_string(),
+    }
+}
+
+fn plugin_target() -> Result<String, String> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok("macos-arm64".to_owned()),
+        ("windows", "x86_64") => Ok("windows-x86_64".to_owned()),
+        ("linux", "x86_64") => Ok("linux-x86_64".to_owned()),
+        ("macos" | "windows" | "linux", _) => {
+            Err("PP-OCRv6 is unavailable for this processor".to_owned())
+        }
+        _ => Err("PP-OCRv6 is unavailable for this platform".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ocr_release_defaults_to_the_published_repository() {
+        assert_eq!(DEFAULT_RELEASE_REPOSITORY, "DaYePython/wdrop");
+    }
+
+    #[test]
+    fn missing_ocr_release_is_explained_without_raw_http_status() {
+        let message = release_download_error(
+            ureq::Error::StatusCode(404),
+            DEFAULT_RELEASE_REPOSITORY,
+            "1.5.7",
+        );
+        assert!(message.contains("PP-OCRv6"));
+        assert!(message.contains("不存在"));
+        assert!(!message.contains("http status"));
+    }
 }

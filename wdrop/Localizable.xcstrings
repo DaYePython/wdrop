@@ -3370,6 +3370,156 @@
         }
       }
     },
+    "Image text recognition": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片文字识别"
+          }
+        }
+      }
+    },
+    "System OCR": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统 OCR"
+          }
+        }
+      }
+    },
+    "Recognition engine": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "识别引擎"
+          }
+        }
+      }
+    },
+    "The selected engine recognizes text for search and preview selection.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选定的引擎会识别图片文字，用于搜索和预览中的文字选择。"
+          }
+        }
+      }
+    },
+    "PP-OCRv6 runs offline after its models are installed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PP-OCRv6 模型安装后即可离线运行。"
+          }
+        }
+      }
+    },
+    "PP-OCRv6 medium is installed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PP-OCRv6 medium 已安装"
+          }
+        }
+      }
+    },
+    "PP-OCRv6 medium is not installed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未安装"
+          }
+        }
+      }
+    },
+    "PP-OCRv6 is not available on this processor": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此处理器暂不支持 PP-OCRv6"
+          }
+        }
+      }
+    },
+    "Not available": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不可用"
+          }
+        }
+      }
+    },
+    "Installing PP-OCRv6…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在安装 PP-OCRv6…"
+          }
+        }
+      }
+    },
+    "Update or repair PP-OCRv6": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新或修复 PP-OCRv6"
+          }
+        }
+      }
+    },
+    "Install PP-OCRv6": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装 PP-OCRv6"
+          }
+        }
+      }
+    },
+    "OCR setup failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OCR 设置失败"
+          }
+        }
+      }
+    },
+    "Updating the OCR search index…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新 OCR 搜索索引…"
+          }
+        }
+      }
+    },
+    "Remove PP-OCRv6": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 PP-OCRv6"
+          }
+        }
+      }
+    },
     "Settings": {
       "localizations": {
         "zh-Hans": {

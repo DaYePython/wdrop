@@ -8,5 +8,6 @@ rust-version.workspace = true
 [dependencies]
 wdrop-domain = { path = "../wdrop-domain" }
 async-channel = "2"
+serde.workspace = true
 tempfile = "3"
 thiserror.workspace = true

@@ -308,6 +308,32 @@ mod tests {
     }
 
     #[test]
+    fn requeueing_keeps_previous_text_until_a_new_result_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();
+        let row = insert_image(&writer);
+        let snapshot = writer.images_needing_recognition(1).unwrap().remove(0);
+        assert!(
+            writer
+                .save_recognition(&snapshot, Some("previous result"))
+                .unwrap()
+        );
+
+        assert_eq!(writer.requeue_image_recognition().unwrap(), 1);
+        assert_eq!(writer.images_needing_recognition(1).unwrap().len(), 1);
+        let stored: (Option<String>, Option<String>) = writer
+            .connection
+            .query_row(
+                "SELECT recognizedText, recognizedAt FROM item WHERE rowID=?",
+                [row],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored.0.as_deref(), Some("previous result"));
+        assert_eq!(stored.1, None);
+    }
+
+    #[test]
     fn recognized_cjk_text_ignores_ocr_spaces_and_keeps_line_breaks() {
         let dir = tempfile::tempdir().unwrap();
         let writer = DatabaseWriter::open(&dir.path().join("wdrop.sqlite")).unwrap();

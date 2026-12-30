@@ -443,6 +443,16 @@ impl DatabaseWriter {
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
+
+    pub fn requeue_image_recognition(&self) -> Result<usize, PersistenceError> {
+        self.connection
+            .execute(
+                "UPDATE item SET recognizedAt=NULL
+                 WHERE kind='image' AND isStack=0 AND deletedAt IS NULL AND recognizedAt IS NOT NULL",
+                [],
+            )
+            .map_err(Into::into)
+    }
 }
 
 mod document;

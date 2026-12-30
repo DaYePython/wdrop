@@ -5,6 +5,8 @@ use gpui::{
     StyledText, TextLayout,
 };
 use std::ops::Range;
+#[cfg(all(target_os = "macos", not(test)))]
+use std::time::Duration;
 use wdrop_persistence::{PersistenceError, Representation};
 use wdrop_platform::PasteRequest;
 
@@ -902,7 +904,35 @@ impl Preview {
         let native = Platform::window(window)
             .map_err(|error| eprintln!("Image preview: {error}"))
             .ok()?;
-        ImageCanvas::new(&native, poster, None, cx)
+        let mut canvas = ImageCanvas::new(&native, poster, None, cx)?;
+        let source = canvas.take_plugin_source();
+        let row_id = data.item.row_id;
+        let id = data.item.id;
+        if let Some(source) = source {
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let words = cx
+                    .background_spawn(async move { ImageCanvas::recognize_plugin_source(source) })
+                    .await;
+                let _ = weak.update(cx, |view, cx| {
+                    if view.data.item.row_id != row_id || view.data.item.id != id {
+                        return;
+                    }
+                    if let Some(canvas) = &view.image {
+                        if let Some(words) = words.filter(|words| !words.is_empty()) {
+                            canvas.set_plugin_words(&words);
+                        } else {
+                            canvas.enable_system_text_selection();
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        Some(canvas)
     }
 
     fn selectable_text(

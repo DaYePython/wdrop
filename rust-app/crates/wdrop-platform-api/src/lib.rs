@@ -11,6 +11,55 @@ pub enum CapabilitySupport {
     Unsupported,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum OcrEngine {
+    #[default]
+    System,
+    PpOcrV6,
+}
+
+impl OcrEngine {
+    pub fn preference_value(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::PpOcrV6 => "ppOcrV6",
+        }
+    }
+
+    pub fn from_preference(value: &str) -> Self {
+        match value {
+            "ppOcrV6" => Self::PpOcrV6,
+            _ => Self::System,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct OcrResult {
+    pub text: String,
+    pub words: Vec<ImageTextWord>,
+}
+
+#[cfg(test)]
+mod ocr_tests {
+    use super::OcrEngine;
+
+    #[test]
+    fn system_ocr_is_the_default_engine() {
+        assert_eq!(OcrEngine::default(), OcrEngine::System);
+        assert_eq!(OcrEngine::from_preference(""), OcrEngine::System);
+        assert_eq!(OcrEngine::from_preference("unknown"), OcrEngine::System);
+    }
+
+    #[test]
+    fn ppocr_engine_preference_round_trips() {
+        assert_eq!(
+            OcrEngine::from_preference(OcrEngine::PpOcrV6.preference_value()),
+            OcrEngine::PpOcrV6
+        );
+    }
+}
+
 impl CapabilitySupport {
     pub const fn available(self) -> bool {
         !matches!(self, Self::Unsupported)
@@ -58,7 +107,7 @@ pub type DropCollection = ([u8; 16], String, String);
 
 /// A word in reading order on the current preview. Coordinates are fractions of
 /// the decoded image, measured from its top left, independent of viewport zoom.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct ImageTextWord {
     pub text: String,
     pub line: usize,

@@ -17,7 +17,7 @@ The default history limits are 30 days, 5,000 entries, and 2,048 MB. Sensitive e
 
 ## Release the Rust app
 
-The local [wdrop release skill](.agents/skills/wdrop-release/SKILL.md) packages the macOS universal DMG, waits for the Windows x64 installer from [Release Windows](.github/workflows/release.yml), generates `SHA256SUMS`, and publishes the GitHub Release. The [Inno Setup installer](Scripts/wdrop.iss) installs `wdrop.exe` and `wdrop-mcp.exe` together for the current user. Windows updates verify the installer and run it to upgrade both files. macOS updates use Sparkle 2 with an Ed25519-signed appcast and support delta packages.
+The local [wdrop release skill](.agents/skills/wdrop-release/SKILL.md) packages the macOS universal DMG, waits for the Windows x64 installer and Windows and Linux x86_64 PP-OCRv6 medium plugins from the release workflow, generates `SHA256SUMS`, and publishes the GitHub Release. The Mac release script produces the Apple silicon PP-OCRv6 plugin package. Set `WDROP_PPOCR_PYTHON` to Python 3.11 when it is not available as `python3.11`. The [Inno Setup installer](Scripts/wdrop.iss) installs `wdrop.exe` and `wdrop-mcp.exe` together for the current user. Windows updates verify the installer and run it to upgrade both files. macOS updates use Sparkle 2 with an Ed25519-signed appcast and support delta packages.
 
 Use `main` to sync the Swift upstream. Prepare Rust releases on `release` and keep `Cargo.toml`, `Cargo.lock` and both languages in `CHANGELOG.md` in sync. Run `$wdrop-release` from the release commit. The skill builds the Mac DMG locally, waits for the tag-triggered Windows workflow, creates a draft with all assets, publishes it after verification, and updates `gh-pages/appcast.xml` last.
 
@@ -41,6 +41,8 @@ Signed stable releases publish the Sparkle feed to `gh-pages` after uploading th
 Choose **Manager & Settings** from the status item menu to open the management window. The Sheet also opens General Settings with `⌘,`. The manager contains Library, Recently Deleted, collection, category, and Clipboard History routes. Use the area picker to switch between content and the ten settings pages.
 
 The manager and settings window are read-only when you launch the app with a copied data directory. Preference controls and destructive actions are disabled for that store.
+
+**Settings → Privacy → Image text recognition** uses system OCR by default. Install PP-OCRv6 medium to run text detection and recognition locally for image search and preview selection. The release package includes its model files, so recognition does not download models at runtime.
 
 ## Move or back up your library
 

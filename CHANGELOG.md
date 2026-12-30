@@ -1,5 +1,29 @@
 # 更新日志 / Changelog
 
+## 1.5.8 - 2026-12-30
+
+### 简体中文
+
+#### 新增
+
+- 可在「设置 → 隐私与权限 → 图片文字识别」安装 PP-OCRv6 medium 离线插件，默认仍使用系统 OCR。Apple silicon Mac、Windows x64 和 Linux x86_64 可选用本地模型进行图片搜索及预览文字选择。
+
+#### 改进
+
+- 优化 OCR 设置卡片布局，补充识别引擎和插件图标，跟随 macOS 设置行的分组和说明层级。
+- 大型离线插件下载在网络流中断时自动重试，并显示对应下载或解包错误。
+
+### English
+
+#### Added
+
+- Install the optional PP-OCRv6 medium offline plugin from Settings → Privacy & Permissions → Image Text Recognition. System OCR remains the default. Apple silicon Mac, Windows x64, and Linux x86_64 can use local models for image search and preview text selection.
+
+#### Improved
+
+- Refined the OCR settings card with engine and plugin icons, following the grouping and description hierarchy of macOS settings rows.
+- Large offline plugin downloads retry after interrupted network transfers and report download or extraction errors.
+
 这里的内容会显示在 App 的更新窗口和 GitHub Releases。
 
 ## 1.5.7 - 2026-12-29
