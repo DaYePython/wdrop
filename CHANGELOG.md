@@ -1,5 +1,21 @@
 # 更新日志 / Changelog
 
+## 1.5.9 - 2026-12-30
+
+### 简体中文
+
+#### 改进
+
+- 将 PP-OCRv6 离线插件发布为一个跨平台安装包，共用一份模型并按系统选择运行组件。
+- 合并图片识别期间的搜索结果刷新，减少底部栏卡片列表重绘，同时保持 OCR 搜索结果更新。
+
+### English
+
+#### Improved
+
+- Package the PP-OCRv6 offline plugin for Apple silicon Mac, Windows x64, and Linux x86_64 in one archive with a shared model set.
+- Coalesce search-result refreshes during image recognition to reduce Sheet card-list redraws while keeping OCR search results current.
+
 ## 1.5.8 - 2026-12-30
 
 ### 简体中文

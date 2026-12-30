@@ -1,11 +1,11 @@
 use super::ManagementWindow;
-use gpui::{App, AppContext, Context, Global};
+use gpui::{App, AppContext, AsyncApp, Context, Global};
 use std::{
     fs::File,
     io::{Read, copy},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use wdrop_domain::PreferenceKey as Pref;
 use wdrop_persistence::{DatabaseWriter, LocalTextRecognizer};
@@ -13,11 +13,61 @@ use wdrop_platform::{CAPABILITIES, OcrEngine, Platform, SelectedTextRecognizer};
 
 static RECOGNITION_LOCK: Mutex<()> = Mutex::new(());
 const DEFAULT_RELEASE_REPOSITORY: &str = "DaYePython/wdrop";
+const PP_OCR_V6_ASSET: &str = "wdrop-ppocrv6-medium-universal.zip";
+const OCR_UI_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 struct LocalEngine(SelectedTextRecognizer);
 
 struct Unavailable(Option<PathBuf>);
 impl Global for Unavailable {}
+
+#[derive(Default)]
+struct RecognitionUiRefresh {
+    last_refresh: Option<Instant>,
+    pending: bool,
+}
+
+impl RecognitionUiRefresh {
+    fn batch_completed(&mut self, now: Instant) -> bool {
+        self.pending = true;
+        if self
+            .last_refresh
+            .is_some_and(|last| now.saturating_duration_since(last) < OCR_UI_REFRESH_INTERVAL)
+        {
+            return false;
+        }
+        self.last_refresh = Some(now);
+        self.pending = false;
+        true
+    }
+
+    fn queue_idle_delay(&self, now: Instant) -> Option<Duration> {
+        self.pending.then(|| {
+            self.last_refresh.map_or(Duration::ZERO, |last| {
+                OCR_UI_REFRESH_INTERVAL.saturating_sub(now.saturating_duration_since(last))
+            })
+        })
+    }
+
+    fn flush_idle(&mut self, now: Instant) -> bool {
+        if !self.pending
+            || self
+                .last_refresh
+                .is_some_and(|last| now.saturating_duration_since(last) < OCR_UI_REFRESH_INTERVAL)
+        {
+            return false;
+        }
+        self.last_refresh = Some(now);
+        self.pending = false;
+        true
+    }
+}
+
+fn refresh_ocr_search_results(cx: &mut AsyncApp) {
+    if let Err(error) = cx.update(crate::refresh_ocr_search_results) {
+        eprintln!("Failed to refresh OCR search results: {error}");
+    }
+}
 
 pub(crate) fn recognition_unavailable(cx: &App) -> bool {
     cx.try_global::<Unavailable>()
@@ -84,6 +134,7 @@ pub(super) fn start(database: PathBuf, cx: &mut App) {
         return;
     }
     cx.spawn(async move |cx| {
+        let mut ui_refresh = RecognitionUiRefresh::default();
         let mut selected = String::new();
         let mut engine = None;
         loop {
@@ -123,10 +174,21 @@ pub(super) fn start(database: PathBuf, cx: &mut App) {
                 return;
             };
             engine = Some(current_engine);
-            let delay = match processed.expect("an available OCR engine returns a result") {
-                Ok(0) => Duration::from_secs(4),
+            let processed = processed.expect("an available OCR engine returns a result");
+            let delay = match processed {
+                Ok(0) => {
+                    if let Some(delay) = ui_refresh.queue_idle_delay(Instant::now()) {
+                        cx.background_executor().timer(delay).await;
+                        if ui_refresh.flush_idle(Instant::now()) {
+                            refresh_ocr_search_results(cx);
+                        }
+                    }
+                    Duration::from_secs(4)
+                }
                 Ok(_) => {
-                    let _ = cx.update(App::refresh_windows);
+                    if ui_refresh.batch_completed(Instant::now()) {
+                        refresh_ocr_search_results(cx);
+                    }
                     Duration::from_millis(250)
                 }
                 Err(_) => Duration::from_secs(30),
@@ -274,8 +336,9 @@ fn download_and_install_pp_ocr_v6() -> Result<String, String> {
     {
         return Err("The OCR plugin release version is invalid".to_owned());
     }
-    let target = plugin_target()?;
-    let asset = format!("wdrop-ppocrv6-medium-{target}.zip");
+    if !wdrop_platform::pp_ocr_v6_supported() {
+        return Err("PP-OCRv6 is unavailable for this platform".to_owned());
+    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(600)))
         .https_only(true)
@@ -305,9 +368,18 @@ fn download_and_install_pp_ocr_v6() -> Result<String, String> {
     let checksum_asset = release_asset_url("SHA256SUMS").ok_or_else(|| {
         format!("PP-OCRv6 离线插件 Release v{version} 缺少 SHA256SUMS，请重新发布插件资产")
     })?;
-    let asset_url = release_asset_url(&asset).ok_or_else(|| {
-        format!("PP-OCRv6 离线插件资产 {asset} 尚未发布到 v{version}，请重新发布插件资产")
-    })?;
+    let (asset_name, asset_url) = if let Some(url) = release_asset_url(PP_OCR_V6_ASSET) {
+        (PP_OCR_V6_ASSET, url)
+    } else {
+        let legacy_asset = legacy_plugin_asset()
+            .ok_or_else(|| "PP-OCRv6 is unavailable for this platform".to_owned())?;
+        let url = release_asset_url(legacy_asset).ok_or_else(|| {
+            format!(
+                "PP-OCRv6 离线插件资产 {PP_OCR_V6_ASSET} 尚未发布到 v{version}，请重新发布插件资产"
+            )
+        })?;
+        (legacy_asset, url)
+    };
     let mut checksum_response = agent
         .get(checksum_asset)
         .header("User-Agent", concat!("wdrop/", env!("CARGO_PKG_VERSION")))
@@ -317,7 +389,7 @@ fn download_and_install_pp_ocr_v6() -> Result<String, String> {
         .body_mut()
         .read_to_string()
         .map_err(|error| error.to_string())?;
-    let expected = wdrop_platform::parse_pp_ocr_checksum(&checksum_text, &asset)?;
+    let expected = wdrop_platform::parse_pp_ocr_checksum(&checksum_text, asset_name)?;
     let archive = download_plugin_archive(&agent, asset_url, repository, &version)?;
     wdrop_platform::install_pp_ocr_v6(archive.path(), &expected)
         .map_err(|error| format!("PP-OCRv6 插件包解包或校验失败：{error}"))
@@ -366,15 +438,12 @@ fn release_download_error(error: ureq::Error, repository: &str, version: &str) -
     }
 }
 
-fn plugin_target() -> Result<String, String> {
+fn legacy_plugin_asset() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Ok("macos-arm64".to_owned()),
-        ("windows", "x86_64") => Ok("windows-x86_64".to_owned()),
-        ("linux", "x86_64") => Ok("linux-x86_64".to_owned()),
-        ("macos" | "windows" | "linux", _) => {
-            Err("PP-OCRv6 is unavailable for this processor".to_owned())
-        }
-        _ => Err("PP-OCRv6 is unavailable for this platform".to_owned()),
+        ("macos", "aarch64") => Some("wdrop-ppocrv6-medium-macos-arm64.zip"),
+        ("windows", "x86_64") => Some("wdrop-ppocrv6-medium-windows-x86_64.zip"),
+        ("linux", "x86_64") => Some("wdrop-ppocrv6-medium-linux-x86_64.zip"),
+        _ => None,
     }
 }
 
@@ -397,5 +466,22 @@ mod tests {
         assert!(message.contains("PP-OCRv6"));
         assert!(message.contains("不存在"));
         assert!(!message.contains("http status"));
+    }
+
+    #[test]
+    fn recognition_search_refreshes_are_throttled_and_flushed_when_idle() {
+        let start = Instant::now();
+        let mut refresh = RecognitionUiRefresh::default();
+        assert!(refresh.batch_completed(start));
+        assert!(!refresh.batch_completed(start + Duration::from_millis(500)));
+        assert!(refresh.batch_completed(start + Duration::from_secs(1)));
+        assert!(!refresh.batch_completed(start + Duration::from_millis(1_250)));
+        assert_eq!(
+            refresh.queue_idle_delay(start + Duration::from_millis(1_500)),
+            Some(Duration::from_millis(500))
+        );
+        assert!(!refresh.flush_idle(start + Duration::from_millis(1_999)));
+        assert!(refresh.flush_idle(start + Duration::from_secs(2)));
+        assert!(!refresh.flush_idle(start + Duration::from_secs(3)));
     }
 }

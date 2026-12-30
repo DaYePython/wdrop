@@ -56,6 +56,19 @@ include!(concat!(env!("OUT_DIR"), "/strings.rs"));
 struct Runtime(gpui::WindowHandle<SheetWindow>);
 impl Global for Runtime {}
 
+pub(crate) fn refresh_ocr_search_results(cx: &mut App) {
+    let Some(handle) = cx.try_global::<Runtime>().map(|runtime| runtime.0.clone()) else {
+        return;
+    };
+    if let Err(error) = handle.update(cx, |sheet, _, cx| {
+        if !sheet.query.trim().is_empty() {
+            sheet.refresh(true, cx);
+        }
+    }) {
+        eprintln!("Failed to refresh OCR search results: {error}");
+    }
+}
+
 #[derive(Clone, Debug)]
 struct DropSession {
     hover: Hover,

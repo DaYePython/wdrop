@@ -2,6 +2,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Write as IoWrite},
     path::{Component, Path, PathBuf},
@@ -30,7 +31,10 @@ struct PluginManifest {
     model: String,
     version: String,
     protocol_version: u32,
-    executable: String,
+    #[serde(default)]
+    executable: Option<String>,
+    #[serde(default)]
+    executables: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -113,10 +117,7 @@ pub fn pp_ocr_v6_installed() -> bool {
 }
 
 pub fn pp_ocr_v6_supported() -> bool {
-    matches!(
-        (std::env::consts::OS, std::env::consts::ARCH),
-        ("macos", "aarch64") | ("windows", "x86_64") | ("linux", "x86_64")
-    )
+    plugin_target().is_some()
 }
 
 pub fn pp_ocr_v6_version() -> Option<String> {
@@ -375,7 +376,23 @@ fn read_manifest(root: &Path) -> Result<PluginManifest, String> {
 }
 
 fn executable_path(root: &Path, manifest: &PluginManifest) -> Result<PathBuf, String> {
-    let relative = Path::new(&manifest.executable);
+    let target =
+        plugin_target().ok_or_else(|| "PP-OCRv6 is not supported on this platform".to_owned())?;
+    executable_path_for_target(root, manifest, target)
+}
+
+fn executable_path_for_target(
+    root: &Path,
+    manifest: &PluginManifest,
+    target: &str,
+) -> Result<PathBuf, String> {
+    let executable = if manifest.executables.is_empty() {
+        manifest.executable.as_deref()
+    } else {
+        manifest.executables.get(target).map(String::as_str)
+    }
+    .ok_or_else(|| format!("PP-OCRv6 package has no runtime for {target}"))?;
+    let relative = Path::new(executable);
     if relative
         .components()
         .any(|component| !matches!(component, Component::Normal(_)))
@@ -383,6 +400,15 @@ fn executable_path(root: &Path, manifest: &PluginManifest) -> Result<PathBuf, St
         return Err("PP-OCRv6 executable path is invalid".to_owned());
     }
     Ok(root.join(relative))
+}
+
+fn plugin_target() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Some("macos-arm64"),
+        ("windows", "x86_64") => Some("windows-x86_64"),
+        ("linux", "x86_64") => Some("linux-x86_64"),
+        _ => None,
+    }
 }
 
 fn plugin_root() -> Option<PathBuf> {
@@ -534,6 +560,68 @@ mod tests {
     }
 
     #[test]
+    fn universal_manifest_selects_the_requested_platform_helper() {
+        let manifest = PluginManifest {
+            engine: "ppOcrV6".to_owned(),
+            model: "medium".to_owned(),
+            version: "1.5.8".to_owned(),
+            protocol_version: PLUGIN_PROTOCOL,
+            executable: None,
+            executables: BTreeMap::from([
+                (
+                    "macos-arm64".to_owned(),
+                    "bin/macos-arm64/wdrop-ppocrv6/wdrop-ppocrv6".to_owned(),
+                ),
+                (
+                    "windows-x86_64".to_owned(),
+                    "bin/windows-x86_64/wdrop-ppocrv6/wdrop-ppocrv6.exe".to_owned(),
+                ),
+            ]),
+        };
+        let root = Path::new("/plugins/1.5.8");
+        assert_eq!(
+            executable_path_for_target(root, &manifest, "windows-x86_64").unwrap(),
+            root.join("bin/windows-x86_64/wdrop-ppocrv6/wdrop-ppocrv6.exe")
+        );
+        assert!(executable_path_for_target(root, &manifest, "linux-x86_64").is_err());
+    }
+
+    #[test]
+    fn legacy_manifest_uses_its_single_platform_helper() {
+        let manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+            "engine": "ppOcrV6",
+            "model": "medium",
+            "version": "1.5.8",
+            "protocolVersion": PLUGIN_PROTOCOL,
+            "executable": "bin/wdrop-ppocrv6/wdrop-ppocrv6"
+        }))
+        .unwrap();
+        assert_eq!(
+            executable_path_for_target(Path::new("/plugins/1.5.8"), &manifest, "macos-arm64")
+                .unwrap(),
+            Path::new("/plugins/1.5.8/bin/wdrop-ppocrv6/wdrop-ppocrv6")
+        );
+    }
+
+    #[test]
+    fn universal_manifest_rejects_parent_directory_executable_paths() {
+        let manifest = PluginManifest {
+            engine: "ppOcrV6".to_owned(),
+            model: "medium".to_owned(),
+            version: "1.5.8".to_owned(),
+            protocol_version: PLUGIN_PROTOCOL,
+            executable: None,
+            executables: BTreeMap::from([(
+                "linux-x86_64".to_owned(),
+                "bin/../../escaped".to_owned(),
+            )]),
+        };
+        assert!(
+            executable_path_for_target(Path::new("/plugins"), &manifest, "linux-x86_64").is_err()
+        );
+    }
+
+    #[test]
     fn archive_extraction_rejects_parent_directory_paths() {
         use std::io::Write;
         use zip::write::SimpleFileOptions;
@@ -558,10 +646,10 @@ mod tests {
     fn checksum_reader_selects_the_requested_asset_entry() {
         let checksums = concat!(
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  unrelated.zip\n",
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *wdrop-ppocrv6-medium-macos-arm64.zip\n",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *wdrop-ppocrv6-medium-universal.zip\n",
         );
         assert_eq!(
-            parse_pp_ocr_checksum(checksums, "wdrop-ppocrv6-medium-macos-arm64.zip").unwrap(),
+            parse_pp_ocr_checksum(checksums, "wdrop-ppocrv6-medium-universal.zip").unwrap(),
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         );
         assert!(parse_pp_ocr_checksum(checksums, "missing.zip").is_err());

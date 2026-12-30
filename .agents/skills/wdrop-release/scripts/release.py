@@ -14,6 +14,7 @@ import tempfile
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 
 
 RELEASE_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
@@ -185,7 +186,7 @@ def download_windows(args: argparse.Namespace) -> None:
     if not run_id:
         raise SystemExit("Timed out waiting for the desktop release workflow.")
     run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-windows", "-D", str(output)], repo)
-    run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-linux-ocr", "-D", str(output)], repo)
+    run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-ppocrv6", "-D", str(output)], repo)
     installers = list(output.glob("wdrop-*-windows-x64-setup.exe"))
     if len(installers) != 1:
         raise SystemExit(f"Expected one Windows installer in {output}, found {len(installers)}")
@@ -298,24 +299,46 @@ def publish(args: argparse.Namespace) -> None:
     version = args.version or version_from_cargo(repo)
     asset_dir = Path(args.asset_dir).expanduser().resolve()
     assets = [Path(args.dmg).expanduser().resolve(), Path(args.windows).expanduser().resolve()]
-    plugin_assets = sorted(asset_dir.glob("wdrop-ppocrv6-medium-*.zip"))
-    expected_plugins = {
-        "wdrop-ppocrv6-medium-macos-arm64.zip",
-        "wdrop-ppocrv6-medium-windows-x86_64.zip",
-        "wdrop-ppocrv6-medium-linux-x86_64.zip",
-    }
-    if {path.name for path in plugin_assets} != expected_plugins:
-        raise SystemExit("The release requires PP-OCRv6 medium packages for Apple silicon Mac, Windows x64 and Linux x86_64.")
-    plugin_checksums = [Path(f"{path}.sha256") for path in plugin_assets]
-    for plugin, checksum_path in zip(plugin_assets, plugin_checksums, strict=True):
-        if not checksum_path.is_file():
-            raise SystemExit(f"Missing PP-OCRv6 checksum for {plugin.name}.")
-        fields = checksum_path.read_text(encoding="ascii").split()
-        actual = run(["shasum", "-a", "256", str(plugin)], repo, capture=True).split()[0]
-        if len(fields) < 2 or fields[0].lower() != actual.lower() or fields[-1].lstrip("*") != plugin.name:
-            raise SystemExit(f"PP-OCRv6 checksum failed for {plugin.name}.")
-    assets.extend(plugin_assets)
-    assets.extend(plugin_checksums)
+    universal_plugin = asset_dir / "wdrop-ppocrv6-medium-universal.zip"
+    if not universal_plugin.is_file():
+        raise SystemExit("The release is missing the universal PP-OCRv6 medium plugin package.")
+    universal_checksum = Path(f"{universal_plugin}.sha256")
+    fields = universal_checksum.read_text(encoding="ascii").split() if universal_checksum.is_file() else []
+    actual = run(["shasum", "-a", "256", str(universal_plugin)], repo, capture=True).split()[0]
+    if len(fields) < 2 or fields[0].lower() != actual.lower() or fields[-1].lstrip("*") != universal_plugin.name:
+        raise SystemExit("PP-OCRv6 universal package checksum failed.")
+    targets = {"macos-arm64", "windows-x86_64", "linux-x86_64"}
+    try:
+        with zipfile.ZipFile(universal_plugin) as archive:
+            if archive.testzip() is not None:
+                raise SystemExit("PP-OCRv6 universal package failed its ZIP integrity check.")
+            manifest = json.loads(archive.read("manifest.json"))
+            members = set(archive.namelist())
+            if not isinstance(manifest, dict):
+                raise SystemExit("PP-OCRv6 universal package manifest is invalid.")
+            executables = manifest.get("executables")
+            model_paths = {
+                path for path in members
+                if path.startswith("models/") and not path.endswith("/")
+            }
+            model_roots = {
+                path.split("/")[1] for path in model_paths
+                if len(path.split("/")) > 2
+            }
+            if (
+                manifest.get("engine") != "ppOcrV6"
+                or manifest.get("model") != "medium"
+                or manifest.get("version") != version
+                or manifest.get("protocolVersion") != 1
+                or not isinstance(executables, dict)
+                or set(executables) != targets
+                or any(not isinstance(path, str) or path not in members for path in executables.values())
+                or model_roots != {"PP-OCRv6_medium_det", "PP-OCRv6_medium_rec"}
+            ):
+                raise SystemExit("PP-OCRv6 universal package manifest or contents are invalid.")
+    except (OSError, zipfile.BadZipFile, KeyError, json.JSONDecodeError) as error:
+        raise SystemExit(f"PP-OCRv6 universal package validation failed: {error}") from error
+    assets.extend([universal_plugin, universal_checksum])
     assets.extend(sorted(asset_dir.glob("*.delta")))
     if any(not path.is_file() for path in assets):
         raise SystemExit("Every release asset must exist before publishing.")

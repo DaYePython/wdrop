@@ -15,6 +15,38 @@ env:
   WDROP_SIGN_RELEASE: ${{ vars.WDROP_SIGN_RELEASE || 'false' }}
 
 jobs:
+  macos-ocr:
+    if: github.ref_type == 'tag'
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PP-OCRv6 package dependencies
+        run: python -m pip install --disable-pip-version-check -r Scripts/requirements-ppocrv6.txt
+
+      - name: Build the Apple silicon PP-OCRv6 medium plugin package
+        run: python Scripts/build-ppocrv6-plugin.py --version ${{ steps.meta.outputs.version }} --output-dir target/release
+
+      - name: Upload the Mac OCR runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: wdrop-macos-ocr
+          path: |
+            target/release/wdrop-ppocrv6-medium-macos-arm64.zip
+            target/release/wdrop-ppocrv6-medium-macos-arm64.zip.sha256
+          if-no-files-found: error
+
   linux-ocr:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-22.04
@@ -201,4 +233,54 @@ jobs:
             target/release/wdrop-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
             target/release/wdrop-ppocrv6-medium-windows-x86_64.zip
             target/release/wdrop-ppocrv6-medium-windows-x86_64.zip.sha256
+          if-no-files-found: error
+
+  universal-ocr:
+    if: github.ref_type == 'tag'
+    needs: [macos-ocr, linux-ocr, windows]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download the Apple silicon Mac OCR runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: wdrop-macos-ocr
+          path: target/ocr
+
+      - name: Download the Windows OCR runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: wdrop-windows
+          path: target/ocr
+
+      - name: Download the Linux OCR runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: wdrop-linux-ocr
+          path: target/ocr
+
+      - name: Test PP-OCRv6 package assembly
+        run: python3 Scripts/test-build-ppocrv6-plugin.py
+
+      - name: Assemble one universal PP-OCRv6 package
+        run: >-
+          python3 Scripts/assemble-ppocrv6-plugin.py
+          --version "${{ steps.meta.outputs.version }}"
+          --input-dir target/ocr
+          --output-dir target/release
+
+      - name: Upload the universal OCR plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: wdrop-ppocrv6
+          path: |
+            target/release/wdrop-ppocrv6-medium-universal.zip
+            target/release/wdrop-ppocrv6-medium-universal.zip.sha256
           if-no-files-found: error
