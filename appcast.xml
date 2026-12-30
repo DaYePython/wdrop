@@ -4,15 +4,26 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>wdrop</title>
         <item>
+            <title>wdrop 1.5.9</title>
+            <pubDate>Wed, 30 Dec 2026 22:13:09 +0800</pubDate>
+            <sparkle:version>44</sparkle:version>
+            <sparkle:shortVersionString>1.5.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description xml:lang="zh-Hans">&lt;h3&gt;改进&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;将 PP-OCRv6 离线插件发布为一个跨平台安装包，共用一份模型并按系统选择运行组件。&lt;/li&gt;&lt;li&gt;合并图片识别期间的搜索结果刷新，减少底部栏卡片列表重绘，同时保持 OCR 搜索结果更新。&lt;/li&gt;&lt;/ul&gt;</description>
+            <description xml:lang="en">&lt;h3&gt;Improved&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;Package the PP-OCRv6 offline plugin for Apple silicon Mac, Windows x64, and Linux x86_64 in one archive with a shared model set.&lt;/li&gt;&lt;li&gt;Coalesce search-result refreshes during image recognition to reduce Sheet card-list redraws while keeping OCR search results current.&lt;/li&gt;&lt;/ul&gt;</description>
+            <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.9/wdrop-1.5.9.dmg" length="34369464" type="application/octet-stream" sparkle:edSignature="A5frpLR5GjhqNAsRVOBulh6Swc48sHQPwC0ojSIZmbrYICkNc65iPL3NMOX3dl+47bFGHf6bfYLTomJpAqzZBw=="></enclosure>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.9/wdrop44-43.delta" sparkle:deltaFrom="43" length="3211226" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="941872" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="qlabBYEn5HaivxJgTJkIAZAPqFi9h4gegB6TKSOWYVFmAxRz/zPH8r0xL7/tc+a45yPbCsQ4m6Kt1pRKkf/4BA=="></enclosure>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>wdrop 1.5.8</title>
             <pubDate>Wed, 30 Dec 2026 17:17:46 +0800</pubDate>
             <sparkle:version>43</sparkle:version>
             <sparkle:shortVersionString>1.5.8</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <description xml:lang="zh-Hans">&lt;h3&gt;新增&lt;/h3&gt;
-&lt;ul&gt;&lt;li&gt;可在「设置 → 隐私与权限 → 图片文字识别」安装 PP-OCRv6 medium 离线插件，默认仍使用系统 OCR。Apple silicon Mac、Windows x64 和 Linux x86_64 可选用本地模型进行图片搜索及预览文字选择。&lt;/li&gt;&lt;/ul&gt;
-&lt;h3&gt;改进&lt;/h3&gt;
-&lt;ul&gt;&lt;li&gt;优化 OCR 设置卡片布局，补充识别引擎和插件图标，跟随 macOS 设置行的分组和说明层级。&lt;/li&gt;&lt;li&gt;大型离线插件下载在网络流中断时自动重试，并显示对应下载或解包错误。&lt;/li&gt;&lt;/ul&gt;</description>
             <description xml:lang="en">&lt;h3&gt;Added&lt;/h3&gt;
 &lt;ul&gt;&lt;li&gt;Install the optional PP-OCRv6 medium offline plugin from Settings → Privacy &amp;amp; Permissions → Image Text Recognition. System OCR remains the default. Apple silicon Mac, Windows x64, and Linux x86_64 can use local models for image search and preview text selection.&lt;/li&gt;&lt;/ul&gt;
 &lt;h3&gt;Improved&lt;/h3&gt;
@@ -73,6 +84,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 6KcK2lA5oyeAag5VSoZ4KXaR/GfMZrUcCssdPS5ZGAVfm2HQwZHTNPyXNHAhpLEcmqkKOVYAqdV5W0zx7TDhDA==
-length: 9179
+edSignature: VxD/5lUdUof2SDknhQ95nbs0waHNv4A3eu5hhHHyv+El6WDhfQDA9zQo2qqRoo4xR4ccLE5m297mx7SxW2I9Cg==
+length: 10380
 -->
