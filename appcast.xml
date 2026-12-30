@@ -4,13 +4,30 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>wdrop</title>
         <item>
+            <title>wdrop 1.5.8</title>
+            <pubDate>Wed, 30 Dec 2026 17:17:46 +0800</pubDate>
+            <sparkle:version>43</sparkle:version>
+            <sparkle:shortVersionString>1.5.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description xml:lang="zh-Hans">&lt;h3&gt;新增&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;可在「设置 → 隐私与权限 → 图片文字识别」安装 PP-OCRv6 medium 离线插件，默认仍使用系统 OCR。Apple silicon Mac、Windows x64 和 Linux x86_64 可选用本地模型进行图片搜索及预览文字选择。&lt;/li&gt;&lt;/ul&gt;
+&lt;h3&gt;改进&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;优化 OCR 设置卡片布局，补充识别引擎和插件图标，跟随 macOS 设置行的分组和说明层级。&lt;/li&gt;&lt;li&gt;大型离线插件下载在网络流中断时自动重试，并显示对应下载或解包错误。&lt;/li&gt;&lt;/ul&gt;</description>
+            <description xml:lang="en">&lt;h3&gt;Added&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;Install the optional PP-OCRv6 medium offline plugin from Settings → Privacy &amp;amp; Permissions → Image Text Recognition. System OCR remains the default. Apple silicon Mac, Windows x64, and Linux x86_64 can use local models for image search and preview text selection.&lt;/li&gt;&lt;/ul&gt;
+&lt;h3&gt;Improved&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;Refined the OCR settings card with engine and plugin icons, following the grouping and description hierarchy of macOS settings rows.&lt;/li&gt;&lt;li&gt;Large offline plugin downloads retry after interrupted network transfers and report download or extraction errors.&lt;/li&gt;&lt;/ul&gt;</description>
+            <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.8/wdrop-1.5.8.dmg" length="34335841" type="application/octet-stream" sparkle:edSignature="RynBZiSMfgz69d3UMgKNgjsAFKOQXcKtKIB6HYhLKdYMzZ6r1FTlGvxMWPEm0qQTPVavOu8tIFtOjphKAuz9Aw=="></enclosure>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.8/wdrop43-42.delta" sparkle:deltaFrom="42" length="4980214" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="941872" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="LZzewiA/Zqlv2aR5lfas79kKwAopiRSNJpTII1UWSgt0l0lmzZMUE4Gc6gmfeGGzF1VGay4miWxqoIEEPXJlDg=="></enclosure>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>wdrop 1.5.7</title>
             <pubDate>Tue, 29 Dec 2026 22:56:14 +0800</pubDate>
             <sparkle:version>42</sparkle:version>
             <sparkle:shortVersionString>1.5.7</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <description xml:lang="zh-Hans">&lt;h3&gt;改进&lt;/h3&gt;
-&lt;ul&gt;&lt;li&gt;统一管理窗口和底部栏的名称、内容、分类、隐私及备份口令输入弹窗，跨端复用 GPUI 输入组件。&lt;/li&gt;&lt;li&gt;按 Apple 和 Swift 的交互方式完善默认焦点、取消和确认操作、必填校验、密码遮罩及长文本滚动。&lt;/li&gt;&lt;/ul&gt;</description>
             <description xml:lang="en">&lt;h3&gt;Improved&lt;/h3&gt;
 &lt;ul&gt;&lt;li&gt;Unified name, content, category, privacy, and backup passphrase dialogs across the manager and Sheet with a shared GPUI input component.&lt;/li&gt;&lt;li&gt;Refined default focus, cancel and confirm actions, required-field validation, secure masking, and long-text scrolling to follow Apple and Swift interaction patterns.&lt;/li&gt;&lt;/ul&gt;</description>
             <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.7/wdrop-1.5.7.dmg" length="33824451" type="application/octet-stream" sparkle:edSignature="EuhmnUncpLn3nCxkpsGF96sBbBk/WoVtm/Bf+WA4bV34YAbaqA4eDRH6M8Q/PCUvXOrT/l0vQLY+LF9bCrMtAQ=="></enclosure>
@@ -56,6 +73,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 7yyPnwo0IcNr6csHJqrQ25LizEh5pOGrNDhHqwTAW/gIf4CC9EUIxGsI/oNKdOHO2kbavOeNx8GUXSVB5sZmAw==
-length: 7088
+edSignature: 6KcK2lA5oyeAag5VSoZ4KXaR/GfMZrUcCssdPS5ZGAVfm2HQwZHTNPyXNHAhpLEcmqkKOVYAqdV5W0zx7TDhDA==
+length: 9179
 -->
