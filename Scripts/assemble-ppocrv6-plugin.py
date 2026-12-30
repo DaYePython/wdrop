@@ -65,7 +65,9 @@ def inspect_package(path, target, version):
             raise ValueError(f"Invalid helper path for {target} in {path.name}")
 
         model_files = {
-            name: info for name, info in files.items() if name.startswith("models/")
+            name: info
+            for name, info in files.items()
+            if name.startswith("models/") and "/.cache/" not in name
         }
         for model_name in MODEL_NAMES:
             if not any(name.startswith(f"models/{model_name}/") for name in model_files):
@@ -154,7 +156,11 @@ def assemble_universal_package(input_dir, output_dir, version):
             first_package = packages[TARGETS[0]][0]
             with zipfile.ZipFile(first_package) as source:
                 for info in sorted(source.infolist(), key=lambda item: item.filename):
-                    if not info.is_dir() and info.filename.startswith("models/"):
+                    if (
+                        not info.is_dir()
+                        and info.filename.startswith("models/")
+                        and "/.cache/" not in info.filename
+                    ):
                         copy_member(source, info, universal, info.filename)
 
             for target, (package_path, _, runtime_names) in packages.items():

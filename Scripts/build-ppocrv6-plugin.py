@@ -137,6 +137,7 @@ def write_package(stage, output, version, target, model_root, executable_directo
         shutil.copytree(
             model_directory(model_root, model_name),
             package_root / "models" / model_name,
+            ignore=shutil.ignore_patterns(".cache"),
         )
     manifest = {
         "engine": "ppOcrV6",

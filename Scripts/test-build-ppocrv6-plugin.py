@@ -29,12 +29,15 @@ class PluginPackageTests(unittest.TestCase):
                 if target == different_model_target and model_name == BUILDER.MODEL_NAMES[0]:
                     contents += b"-different"
                 (model_directory / "inference.onnx").write_bytes(contents)
+                cache_directory = model_directory / ".cache/huggingface"
+                cache_directory.mkdir(parents=True)
+                (cache_directory / "marker").write_bytes(target.encode())
             executable_directory.mkdir(parents=True)
             executable_name = (
                 "wdrop-ppocrv6.exe" if target.startswith("windows-") else "wdrop-ppocrv6"
             )
             (executable_directory / executable_name).write_bytes(target.encode())
-            BUILDER.write_package(
+            package_path = BUILDER.write_package(
                 stage,
                 input_dir,
                 "1.5.8",
@@ -43,6 +46,12 @@ class PluginPackageTests(unittest.TestCase):
                 executable_directory,
                 executable_name,
             )
+            with zipfile.ZipFile(package_path, "a") as package:
+                for model_name in BUILDER.MODEL_NAMES:
+                    package.writestr(
+                        f"models/{model_name}/.cache/huggingface/legacy-marker",
+                        target.encode(),
+                    )
 
     def test_package_contains_the_offline_models_and_matching_protocol_manifest(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -55,6 +64,9 @@ class PluginPackageTests(unittest.TestCase):
                 model_directory = model_root / model_name
                 model_directory.mkdir(parents=True)
                 (model_directory / "inference.onnx").write_bytes(model_name.encode())
+                cache_directory = model_directory / ".cache/huggingface"
+                cache_directory.mkdir(parents=True)
+                (cache_directory / "marker").write_text("cache metadata")
             executable_directory.mkdir(parents=True)
             executable = executable_directory / "wdrop-ppocrv6"
             executable.write_bytes(b"helper")
@@ -74,6 +86,7 @@ class PluginPackageTests(unittest.TestCase):
                         archive.read(f"models/{model_name}/inference.onnx"),
                         model_name.encode(),
                     )
+                self.assertFalse(any("/.cache/" in name for name in archive.namelist()))
 
             checksum = Path(f"{archive_path}.sha256").read_text(encoding="ascii").split()
             self.assertEqual(checksum[0], hashlib.sha256(archive_path.read_bytes()).hexdigest())
@@ -99,6 +112,7 @@ class PluginPackageTests(unittest.TestCase):
                     self.assertEqual(archive.read(executable), target.encode())
                 model_files = [name for name in archive.namelist() if name.startswith("models/")]
                 self.assertEqual(len(model_files), len(BUILDER.MODEL_NAMES))
+                self.assertFalse(any("/.cache/" in name for name in model_files))
 
             checksum = Path(f"{archive_path}.sha256").read_text(encoding="ascii").split()
             self.assertEqual(checksum[0], hashlib.sha256(archive_path.read_bytes()).hexdigest())
