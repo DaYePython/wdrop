@@ -186,7 +186,7 @@ def download_windows(args: argparse.Namespace) -> None:
     if not run_id:
         raise SystemExit("Timed out waiting for the desktop release workflow.")
     run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-windows", "-D", str(output)], repo)
-    run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-ppocrv6", "-D", str(output)], repo)
+    run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-linux-ocr", "-D", str(output)], repo)
     installers = list(output.glob("wdrop-*-windows-x64-setup.exe"))
     if len(installers) != 1:
         raise SystemExit(f"Expected one Windows installer in {output}, found {len(installers)}")
@@ -299,6 +299,23 @@ def publish(args: argparse.Namespace) -> None:
     version = args.version or version_from_cargo(repo)
     asset_dir = Path(args.asset_dir).expanduser().resolve()
     assets = [Path(args.dmg).expanduser().resolve(), Path(args.windows).expanduser().resolve()]
+    platform_plugins = [
+        asset_dir / "wdrop-ppocrv6-medium-macos-arm64.zip",
+        asset_dir / "wdrop-ppocrv6-medium-windows-x86_64.zip",
+        asset_dir / "wdrop-ppocrv6-medium-linux-x86_64.zip",
+    ]
+    for plugin in platform_plugins:
+        if not plugin.is_file():
+            raise SystemExit(f"Missing PP-OCRv6 platform package {plugin.name}.")
+        checksum_path = Path(f"{plugin}.sha256")
+        fields = checksum_path.read_text(encoding="ascii").split() if checksum_path.is_file() else []
+        actual = run(["shasum", "-a", "256", str(plugin)], repo, capture=True).split()[0]
+        if len(fields) < 2 or fields[0].lower() != actual.lower() or fields[-1].lstrip("*") != plugin.name:
+            raise SystemExit(f"PP-OCRv6 platform package checksum failed for {plugin.name}.")
+    run([
+        "python3", "Scripts/assemble-ppocrv6-plugin.py",
+        "--version", version, "--input-dir", str(asset_dir), "--output-dir", str(asset_dir),
+    ], repo)
     universal_plugin = asset_dir / "wdrop-ppocrv6-medium-universal.zip"
     if not universal_plugin.is_file():
         raise SystemExit("The release is missing the universal PP-OCRv6 medium plugin package.")
