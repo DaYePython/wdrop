@@ -19,7 +19,6 @@ if [[ "$sign_release" != true && "$sign_release" != false ]]; then
     exit 1
 fi
 
-sign_args=()
 if [[ "$sign_release" == true ]]; then
     team="${APPLE_TEAM_ID:?Set APPLE_TEAM_ID to the Developer ID team}"
     identity="$(security find-identity -v -p codesigning | awk -F'"' -v team="$team" '/Developer ID Application/ && index($2, "(" team ")") {print $2; exit}')"
@@ -27,7 +26,6 @@ if [[ "$sign_release" == true ]]; then
         echo 'No Developer ID Application identity matches APPLE_TEAM_ID.' >&2
         exit 1
     fi
-    sign_args+=(--sign-identity "$identity")
 fi
 
 plugin_python="${WDROP_PPOCR_PYTHON:-python3.11}"
@@ -39,10 +37,14 @@ mkdir -p "$output" "$work"
 arch -arm64 "$plugin_python" -m venv "$plugin_environment"
 arch -arm64 "$plugin_environment/bin/python" -m pip install \
     --disable-pip-version-check -r Scripts/requirements-ppocrv6.txt
-arch -arm64 "$plugin_environment/bin/python" \
-    Scripts/build-ppocrv6-plugin.py \
-    --version "$version" \
-    --output-dir "$output" \
-    "${sign_args[@]}"
+plugin_command=(
+    Scripts/build-ppocrv6-plugin.py
+    --version "$version"
+    --output-dir "$output"
+)
+if [[ "$sign_release" == true ]]; then
+    plugin_command+=(--sign-identity "$identity")
+fi
+arch -arm64 "$plugin_environment/bin/python" "${plugin_command[@]}"
 
 echo "Built PP-OCRv6 $version for macOS arm64 in $output"
