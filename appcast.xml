@@ -4,13 +4,26 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>wdrop</title>
         <item>
+            <title>wdrop 1.5.11</title>
+            <pubDate>Thu, 31 Dec 2026 20:53:15 +0800</pubDate>
+            <sparkle:version>46</sparkle:version>
+            <sparkle:shortVersionString>1.5.11</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description xml:lang="zh-Hans">&lt;h3&gt;新增&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;PP-OCRv6 现在独立发布版本，安装或更新插件时会获取最新稳定版本。&lt;/li&gt;&lt;/ul&gt;</description>
+            <description xml:lang="en">&lt;h3&gt;Added&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;PP-OCRv6 now has independent versioned releases. Installing or updating the plugin fetches the latest stable version.&lt;/li&gt;&lt;/ul&gt;</description>
+            <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.11/wdrop-1.5.11.dmg" length="34377114" type="application/octet-stream" sparkle:edSignature="ATzotYzgvJnGtwLcHZnxy2v3Pn8MqDp6GNwVDiixQHext51DG1S8+NH+xuXkmvWIRKXh7wFqTznwJ9BO3Y+mBA=="></enclosure>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.11/wdrop46-45.delta" sparkle:deltaFrom="45" length="2812026" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="941872" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="/CFcd5BJaE2+gs/HsEaaIBqEOn/1he3LYy75KCc5OnWG6C/83ZI9ytOrEm7AFNE8Kdicj4TePNKZmuQ5khBdBw=="></enclosure>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>wdrop 1.5.10</title>
             <pubDate>Thu, 31 Dec 2026 17:03:33 +0800</pubDate>
             <sparkle:version>45</sparkle:version>
             <sparkle:shortVersionString>1.5.10</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <description xml:lang="zh-Hans">&lt;h3&gt;改进&lt;/h3&gt;
-&lt;ul&gt;&lt;li&gt;完成常规维护更新，进一步提升应用稳定性。&lt;/li&gt;&lt;/ul&gt;</description>
             <description xml:lang="en">&lt;h3&gt;Improved&lt;/h3&gt;
 &lt;ul&gt;&lt;li&gt;Applied routine maintenance updates to further improve application stability.&lt;/li&gt;&lt;/ul&gt;</description>
             <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.10/wdrop-1.5.10.dmg" length="34361664" type="application/octet-stream" sparkle:edSignature="zXMo6YcYdEWtQfYzKcL+8on+QAjIer6eamTjT9gQHfWaMYBBfQbBFwgUB/SVxhiNHFqlcL9F/jR99NoM555DCg=="></enclosure>
@@ -97,6 +110,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: QUOGbP3u5ITRdl6STWNKeQinONw82Tb1PS9XXavoWVWKfCBN153NkVp5j5X1rSsBnyuCnvkxJlabONR3bSy6CQ==
-length: 11478
+edSignature: vctbILAS7H9RFBwNsesNQKSykp8X39aANnUbPWZq+GHSkDpGjIUSqEAaKJ8W3/hGpHUlaTZ0S1F7hb3yfjzTDQ==
+length: 12838
 -->
