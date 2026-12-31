@@ -1,4 +1,4 @@
-; ISCC /DReleaseVersion=1.5.9 Scripts\wdrop.iss
+; ISCC /DReleaseVersion=1.5.10 Scripts\wdrop.iss
 [Setup]
 AppId=com.yepyeel.wdrop
 AppName=wdrop

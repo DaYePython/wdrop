@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 1.5.10 - 2026-12-31
+
+### 简体中文
+
+#### 改进
+
+- 完成常规维护更新，进一步提升应用稳定性。
+
+### English
+
+#### Improved
+
+- Applied routine maintenance updates to further improve application stability.
+
 ## 1.5.9 - 2026-12-30
 
 ### 简体中文
