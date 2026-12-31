@@ -154,18 +154,24 @@ def build(args: argparse.Namespace) -> None:
     print(repo / f".build/release/{version}/wdrop-{version}.dmg")
 
 
-def github_run_for_sha(repo: Path, repository: str, sha: str) -> str | None:
-    output = run([
-        "gh", "run", "list", "-R", repository, "--workflow", "release.yml", "--limit", "30",
-        "--json", "databaseId,headSha,status,conclusion,event",
-    ], repo, capture=True)
+def github_run_for_sha(
+    repo: Path, repository: str, sha: str, workflow: str, label: str
+) -> str | None:
+    output = run(
+        [
+            "gh", "run", "list", "-R", repository, "--workflow", workflow, "--limit", "30",
+            "--json", "databaseId,headSha,status,conclusion,event",
+        ],
+        repo,
+        capture=True,
+    )
     for item in json.loads(output):
         if item["headSha"] != sha or item["event"] != "push":
             continue
         if item["status"] == "completed" and item["conclusion"] == "success":
             return str(item["databaseId"])
         if item["status"] == "completed":
-            raise SystemExit(f"Desktop release workflow failed: {item['conclusion']}")
+            raise SystemExit(f"{label} release workflow failed: {item['conclusion']}")
     return None
 
 
@@ -177,7 +183,9 @@ def download_windows(args: argparse.Namespace) -> None:
     run_id = None
     while time.monotonic() < deadline:
         try:
-            run_id = github_run_for_sha(repo, args.repository, args.sha)
+            run_id = github_run_for_sha(
+                repo, args.repository, args.sha, "release.yml", "Desktop"
+            )
         except (subprocess.CalledProcessError, json.JSONDecodeError):
             run_id = None
         if run_id:
@@ -185,12 +193,66 @@ def download_windows(args: argparse.Namespace) -> None:
         time.sleep(args.poll_interval)
     if not run_id:
         raise SystemExit("Timed out waiting for the desktop release workflow.")
-    run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-windows", "-D", str(output)], repo)
-    run(["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-linux-ocr", "-D", str(output)], repo)
+    run(
+        ["gh", "run", "download", run_id, "-R", args.repository, "-n", "wdrop-windows", "-D", str(output)],
+        repo,
+    )
     installers = list(output.glob("wdrop-*-windows-x64-setup.exe"))
     if len(installers) != 1:
         raise SystemExit(f"Expected one Windows installer in {output}, found {len(installers)}")
     print(installers[0])
+
+
+def build_ocr(args: argparse.Namespace) -> None:
+    repo = repo_path(args)
+    if not RELEASE_RE.fullmatch(args.version):
+        raise SystemExit(f"Invalid OCR release version: {args.version}")
+    tag = f"ocr-v{args.version}"
+    tag_sha = run(["git", "rev-parse", f"{tag}^{{commit}}"], repo, capture=True)
+    head_sha = current_sha(repo)
+    if tag_sha != head_sha:
+        raise SystemExit(f"Check out {tag} before building its macOS OCR runtime.")
+    try:
+        run(["git", "merge-base", "--is-ancestor", tag, "release"], repo)
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"OCR tag {tag} must point to a commit on the release branch.") from error
+    dirty = run(["git", "status", "--porcelain", "--untracked-files=no"], repo, capture=True)
+    if dirty:
+        raise SystemExit("The OCR tag worktree has tracked changes. Use a clean release checkout.")
+    environment = os.environ.copy()
+    environment.setdefault("WDROP_SIGN_RELEASE", "false")
+    subprocess.run(["Scripts/release-ocr.sh", args.version], cwd=repo, env=environment, check=True)
+    print(repo / f".build/release/ocr-{args.version}")
+
+
+def download_ocr(args: argparse.Namespace) -> None:
+    repo = repo_path(args)
+    output = Path(args.output).expanduser().resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + args.timeout
+    run_id = None
+    while time.monotonic() < deadline:
+        try:
+            run_id = github_run_for_sha(
+                repo, args.repository, args.sha, "ocr-release.yml", "PP-OCRv6"
+            )
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            run_id = None
+        if run_id:
+            break
+        time.sleep(args.poll_interval)
+    if not run_id:
+        raise SystemExit("Timed out waiting for the PP-OCRv6 release workflow.")
+    for artifact in ("wdrop-windows-ocr", "wdrop-linux-ocr"):
+        run(
+            ["gh", "run", "download", run_id, "-R", args.repository, "-n", artifact, "-D", str(output)],
+            repo,
+        )
+    for target in ("windows-x86_64", "linux-x86_64"):
+        package = output / f"wdrop-ppocrv6-medium-{target}.zip"
+        if not package.is_file():
+            raise SystemExit(f"OCR workflow did not provide {package.name}.")
+    print(output)
 
 
 def previous_release(repo: Path, repository: str, version: str) -> str | None:
@@ -290,15 +352,19 @@ def release_notes(repo: Path, version: str) -> Path:
     body = match.group(1).strip() if match else f"Release v{version}."
     path = repo / f".build/release/{version}/release-notes.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(body + "\n\n---\n- macOS 14 or later, Apple silicon and Intel Universal app\n- Windows x64 installer includes wdrop and its MCP helper.\n- PP-OCRv6 medium is an optional offline image-recognition plugin.\n- Sparkle verifies the signed update feed and supports delta updates.\n- SHA-256 checksums are in SHA256SUMS.\n", encoding="utf-8")
+    footer = (
+        "\n\n---\n"
+        "- macOS 14 or later, Apple silicon and Intel Universal app\n"
+        "- Windows x64 installer includes wdrop and its MCP helper.\n"
+        "- PP-OCRv6 medium is an optional offline image-recognition plugin published separately.\n"
+        "- Sparkle verifies the signed update feed and supports delta updates.\n"
+        "- SHA-256 checksums are in SHA256SUMS.\n"
+    )
+    path.write_text(body + footer, encoding="utf-8")
     return path
 
 
-def publish(args: argparse.Namespace) -> None:
-    repo = repo_path(args)
-    version = args.version or version_from_cargo(repo)
-    asset_dir = Path(args.asset_dir).expanduser().resolve()
-    assets = [Path(args.dmg).expanduser().resolve(), Path(args.windows).expanduser().resolve()]
+def validate_ocr_packages(repo: Path, asset_dir: Path, version: str) -> tuple[Path, Path]:
     platform_plugins = [
         asset_dir / "wdrop-ppocrv6-medium-macos-arm64.zip",
         asset_dir / "wdrop-ppocrv6-medium-windows-x86_64.zip",
@@ -355,7 +421,14 @@ def publish(args: argparse.Namespace) -> None:
                 raise SystemExit("PP-OCRv6 universal package manifest or contents are invalid.")
     except (OSError, zipfile.BadZipFile, KeyError, json.JSONDecodeError) as error:
         raise SystemExit(f"PP-OCRv6 universal package validation failed: {error}") from error
-    assets.extend([universal_plugin, universal_checksum])
+    return universal_plugin, universal_checksum
+
+
+def publish(args: argparse.Namespace) -> None:
+    repo = repo_path(args)
+    version = args.version or version_from_cargo(repo)
+    asset_dir = Path(args.asset_dir).expanduser().resolve()
+    assets = [Path(args.dmg).expanduser().resolve(), Path(args.windows).expanduser().resolve()]
     assets.extend(sorted(asset_dir.glob("*.delta")))
     if any(not path.is_file() for path in assets):
         raise SystemExit("Every release asset must exist before publishing.")
@@ -376,6 +449,43 @@ def publish(args: argparse.Namespace) -> None:
         run(["gh", "release", "create", tag, *[str(path) for path in assets], "-R", args.repository, "--verify-tag", "--title", f"wdrop {version}", "--notes-file", str(notes), *flags], repo)
     if args.publish:
         run(["gh", "release", "edit", tag, "-R", args.repository, "--draft=false", "--prerelease=false", "--latest"], repo)
+    print(json.dumps({"tag": tag, "assets": [path.name for path in assets], "published": args.publish}, ensure_ascii=False))
+
+
+def publish_ocr(args: argparse.Namespace) -> None:
+    repo = repo_path(args)
+    version = args.version
+    if not RELEASE_RE.fullmatch(version):
+        raise SystemExit(f"Invalid OCR release version: {version}")
+    asset_dir = Path(args.asset_dir).expanduser().resolve()
+    universal_plugin, universal_checksum = validate_ocr_packages(repo, asset_dir, version)
+    assets = [universal_plugin, universal_checksum]
+    checksum = asset_dir / "SHA256SUMS"
+    lines = []
+    for path in assets:
+        digest = run(["shasum", "-a", "256", str(path)], repo, capture=True).split()[0]
+        lines.append(f"{digest}  {path.name}\n")
+    checksum.write_text("".join(lines), encoding="utf-8")
+    assets.append(checksum)
+
+    notes = asset_dir / "release-notes.md"
+    notes.write_text(
+        f"PP-OCRv6 medium {version}.\n\n"
+        "Optional offline image text recognition plugin for wdrop.\n",
+        encoding="utf-8",
+    )
+    tag = f"ocr-v{version}"
+    try:
+        run(["gh", "release", "view", tag, "-R", args.repository], repo)
+        run(["gh", "release", "upload", tag, *[str(path) for path in assets], "-R", args.repository, "--clobber"], repo)
+    except subprocess.CalledProcessError:
+        flags = ["--latest=false"] if args.publish else ["--draft", "--latest=false"]
+        run([
+            "gh", "release", "create", tag, *[str(path) for path in assets], "-R", args.repository,
+            "--verify-tag", "--title", f"PP-OCRv6 medium {version}", "--notes-file", str(notes), *flags,
+        ], repo)
+    if args.publish:
+        run(["gh", "release", "edit", tag, "-R", args.repository, "--draft=false", "--prerelease=false"], repo)
     print(json.dumps({"tag": tag, "assets": [path.name for path in assets], "published": args.publish}, ensure_ascii=False))
 
 
@@ -401,7 +511,9 @@ def publish_appcast(args: argparse.Namespace) -> None:
 
 
 def parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="wdrop local macOS release and Sparkle publishing helper")
+    parser = argparse.ArgumentParser(
+        description="wdrop app and OCR release publishing helper"
+    )
     parser.add_argument("--repo")
     parser.add_argument("--repository", default=DEFAULT_REPOSITORY)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -419,12 +531,23 @@ def parser() -> argparse.ArgumentParser:
     build_parser.add_argument("--sparkle-framework")
     build_parser.set_defaults(handler=build)
 
+    build_ocr_parser = subparsers.add_parser("build-ocr")
+    build_ocr_parser.add_argument("--version", required=True)
+    build_ocr_parser.set_defaults(handler=build_ocr)
+
     download_parser = subparsers.add_parser("download-windows")
     download_parser.add_argument("--sha", required=True)
     download_parser.add_argument("--output", required=True)
     download_parser.add_argument("--timeout", type=int, default=3600)
     download_parser.add_argument("--poll-interval", type=int, default=15)
     download_parser.set_defaults(handler=download_windows)
+
+    download_ocr_parser = subparsers.add_parser("download-ocr")
+    download_ocr_parser.add_argument("--sha", required=True)
+    download_ocr_parser.add_argument("--output", required=True)
+    download_ocr_parser.add_argument("--timeout", type=int, default=3600)
+    download_ocr_parser.add_argument("--poll-interval", type=int, default=15)
+    download_ocr_parser.set_defaults(handler=download_ocr)
 
     appcast_parser = subparsers.add_parser("appcast")
     appcast_parser.add_argument("--version")
@@ -442,6 +565,12 @@ def parser() -> argparse.ArgumentParser:
     publish_parser.add_argument("--asset-dir", required=True)
     publish_parser.add_argument("--publish", action="store_true")
     publish_parser.set_defaults(handler=publish)
+
+    publish_ocr_parser = subparsers.add_parser("publish-ocr")
+    publish_ocr_parser.add_argument("--version", required=True)
+    publish_ocr_parser.add_argument("--asset-dir", required=True)
+    publish_ocr_parser.add_argument("--publish", action="store_true")
+    publish_ocr_parser.set_defaults(handler=publish_ocr)
 
     appcast_publish_parser = subparsers.add_parser("publish-appcast")
     appcast_publish_parser.add_argument("--version", required=True)

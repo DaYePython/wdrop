@@ -1,5 +1,7 @@
 use super::ManagementWindow;
 use gpui::{App, AppContext, AsyncApp, Context, Global};
+use gpui_updater::{Version, parse_tag};
+use serde::Deserialize;
 use std::{
     fs::File,
     io::{Read, copy},
@@ -14,7 +16,24 @@ use wdrop_platform::{CAPABILITIES, OcrEngine, Platform, SelectedTextRecognizer};
 static RECOGNITION_LOCK: Mutex<()> = Mutex::new(());
 const DEFAULT_RELEASE_REPOSITORY: &str = "DaYePython/wdrop";
 const PP_OCR_V6_ASSET: &str = "wdrop-ppocrv6-medium-universal.zip";
+const OCR_RELEASE_TAG_PREFIX: &str = "ocr-v";
+const RELEASE_PAGE_SIZE: usize = 100;
 const OCR_UI_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Deserialize)]
+struct GitHubOcrRelease {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GitHubOcrReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubOcrReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
 
 struct LocalEngine(SelectedTextRecognizer);
 
@@ -321,6 +340,63 @@ pub(crate) fn uninstall_ocr_plugin(
     .detach();
 }
 
+fn ocr_release_version(tag: &str) -> Option<Version> {
+    let version = tag.strip_prefix(OCR_RELEASE_TAG_PREFIX)?;
+    parse_tag(&format!("v{version}")).ok()
+}
+
+fn latest_ocr_release(
+    mut read_page: impl FnMut(usize) -> Result<Vec<GitHubOcrRelease>, String>,
+) -> Result<(Version, GitHubOcrRelease), String> {
+    let mut latest: Option<(Version, GitHubOcrRelease)> = None;
+    for page in 1.. {
+        let releases = read_page(page)?;
+        let last_page = releases.len() < RELEASE_PAGE_SIZE;
+        for release in releases {
+            if release.draft || release.prerelease {
+                continue;
+            }
+            let Some(version) = ocr_release_version(&release.tag_name) else {
+                continue;
+            };
+            if !version.pre.is_empty() {
+                continue;
+            }
+            let is_newer = latest
+                .as_ref()
+                .is_none_or(|(current, _)| version.cmp_precedence(current).is_gt());
+            if is_newer {
+                latest = Some((version, release));
+            }
+        }
+        if last_page {
+            break;
+        }
+    }
+    latest.ok_or_else(|| "仓库没有已发布的稳定 PP-OCRv6 版本".to_owned())
+}
+
+fn fetch_latest_ocr_release(
+    agent: &ureq::Agent,
+    repository: &str,
+) -> Result<(Version, GitHubOcrRelease), String> {
+    latest_ocr_release(|page| {
+        let url = format!(
+            "https://api.github.com/repos/{repository}/releases?per_page={RELEASE_PAGE_SIZE}&page={page}"
+        );
+        let mut response = agent
+            .get(&url)
+            .header("User-Agent", concat!("wdrop/", env!("CARGO_PKG_VERSION")))
+            .header("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(|error| error.to_string())?;
+        response
+            .body_mut()
+            .read_json()
+            .map_err(|error| error.to_string())
+    })
+}
+
 fn download_and_install_pp_ocr_v6() -> Result<String, String> {
     let repository = option_env!("WDROP_UPDATE_REPOSITORY").unwrap_or(DEFAULT_RELEASE_REPOSITORY);
     let (owner, name) = repository
@@ -328,13 +404,6 @@ fn download_and_install_pp_ocr_v6() -> Result<String, String> {
         .ok_or_else(|| "The OCR plugin release repository is invalid".to_owned())?;
     if owner.is_empty() || name.is_empty() || name.contains('/') {
         return Err("The OCR plugin release repository is invalid".to_owned());
-    }
-    let version = option_env!("WDROP_UPDATE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
-    if !version
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
-    {
-        return Err("The OCR plugin release version is invalid".to_owned());
     }
     if !wdrop_platform::pp_ocr_v6_supported() {
         return Err("PP-OCRv6 is unavailable for this platform".to_owned());
@@ -344,29 +413,17 @@ fn download_and_install_pp_ocr_v6() -> Result<String, String> {
         .https_only(true)
         .build()
         .into();
-    let checksum_url =
-        format!("https://api.github.com/repos/{repository}/releases/tags/v{version}");
-    let mut checksum_response = agent
-        .get(&checksum_url)
-        .header("User-Agent", concat!("wdrop/", env!("CARGO_PKG_VERSION")))
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|error| release_download_error(error, repository, &version))?;
-    let release: serde_json::Value = checksum_response
-        .body_mut()
-        .read_json()
-        .map_err(|error| error.to_string())?;
-    let assets = release["assets"]
-        .as_array()
-        .ok_or_else(|| format!("PP-OCRv6 离线插件 Release v{version} 没有可用的资产列表"))?;
+    let (_, release) = fetch_latest_ocr_release(&agent, repository)?;
+    let release_tag = release.tag_name;
     let release_asset_url = |name: &str| {
-        assets
+        release
+            .assets
             .iter()
-            .find(|candidate| candidate["name"].as_str() == Some(name))
-            .and_then(|candidate| candidate["browser_download_url"].as_str())
+            .find(|candidate| candidate.name == name)
+            .map(|candidate| candidate.browser_download_url.as_str())
     };
     let checksum_asset = release_asset_url("SHA256SUMS").ok_or_else(|| {
-        format!("PP-OCRv6 离线插件 Release v{version} 缺少 SHA256SUMS，请重新发布插件资产")
+        format!("PP-OCRv6 Release {release_tag} 缺少 SHA256SUMS，请重新发布插件资产")
     })?;
     let (asset_name, asset_url) = if let Some(url) = release_asset_url(PP_OCR_V6_ASSET) {
         (PP_OCR_V6_ASSET, url)
@@ -375,7 +432,7 @@ fn download_and_install_pp_ocr_v6() -> Result<String, String> {
             .ok_or_else(|| "PP-OCRv6 is unavailable for this platform".to_owned())?;
         let url = release_asset_url(legacy_asset).ok_or_else(|| {
             format!(
-                "PP-OCRv6 离线插件资产 {PP_OCR_V6_ASSET} 尚未发布到 v{version}，请重新发布插件资产"
+                "PP-OCRv6 离线插件资产 {PP_OCR_V6_ASSET} 尚未发布到 {release_tag}，请重新发布插件资产"
             )
         })?;
         (legacy_asset, url)
@@ -384,13 +441,13 @@ fn download_and_install_pp_ocr_v6() -> Result<String, String> {
         .get(checksum_asset)
         .header("User-Agent", concat!("wdrop/", env!("CARGO_PKG_VERSION")))
         .call()
-        .map_err(|error| release_download_error(error, repository, &version))?;
+        .map_err(|error| release_download_error(error, repository, &release_tag))?;
     let checksum_text = checksum_response
         .body_mut()
         .read_to_string()
         .map_err(|error| error.to_string())?;
     let expected = wdrop_platform::parse_pp_ocr_checksum(&checksum_text, asset_name)?;
-    let archive = download_plugin_archive(&agent, asset_url, repository, &version)?;
+    let archive = download_plugin_archive(&agent, asset_url, repository, &release_tag)?;
     wdrop_platform::install_pp_ocr_v6(archive.path(), &expected)
         .map_err(|error| format!("PP-OCRv6 插件包解包或校验失败：{error}"))
 }
@@ -399,7 +456,7 @@ fn download_plugin_archive(
     agent: &ureq::Agent,
     asset_url: &str,
     repository: &str,
-    version: &str,
+    release_tag: &str,
 ) -> Result<tempfile::NamedTempFile, String> {
     const MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
     const DOWNLOAD_ATTEMPTS: usize = 3;
@@ -409,7 +466,7 @@ fn download_plugin_archive(
             .get(asset_url)
             .header("User-Agent", concat!("wdrop/", env!("CARGO_PKG_VERSION")))
             .call()
-            .map_err(|error| release_download_error(error, repository, version))?;
+            .map_err(|error| release_download_error(error, repository, release_tag))?;
         let mut archive = tempfile::NamedTempFile::new()
             .map_err(|error| format!("无法创建 PP-OCRv6 下载暂存文件：{error}"))?;
         let mut reader = response.body_mut().as_reader().take(MAX_DOWNLOAD_BYTES + 1);
@@ -429,10 +486,10 @@ fn download_plugin_archive(
     ))
 }
 
-fn release_download_error(error: ureq::Error, repository: &str, version: &str) -> String {
+fn release_download_error(error: ureq::Error, repository: &str, release_tag: &str) -> String {
     match error {
         ureq::Error::StatusCode(404) => format!(
-            "PP-OCRv6 离线插件在 {repository} 的 v{version} Release 中不存在，请发布对应插件资产后重试"
+            "PP-OCRv6 离线插件在 {repository} 的 {release_tag} Release 中不存在，请发布对应插件资产后重试"
         ),
         error => error.to_string(),
     }
@@ -451,6 +508,15 @@ fn legacy_plugin_asset() -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    fn ocr_release(tag: &str) -> GitHubOcrRelease {
+        GitHubOcrRelease {
+            tag_name: tag.to_owned(),
+            draft: false,
+            prerelease: false,
+            assets: Vec::new(),
+        }
+    }
+
     #[test]
     fn ocr_release_defaults_to_the_published_repository() {
         assert_eq!(DEFAULT_RELEASE_REPOSITORY, "DaYePython/wdrop");
@@ -461,11 +527,52 @@ mod tests {
         let message = release_download_error(
             ureq::Error::StatusCode(404),
             DEFAULT_RELEASE_REPOSITORY,
-            "1.5.7",
+            "ocr-v1.5.7",
         );
         assert!(message.contains("PP-OCRv6"));
         assert!(message.contains("不存在"));
         assert!(!message.contains("http status"));
+    }
+
+    #[test]
+    fn latest_ocr_release_ignores_app_drafts_and_prereleases_across_pages() {
+        let mut draft = ocr_release("ocr-v4.0.0");
+        draft.draft = true;
+        let mut prerelease = ocr_release("ocr-v3.0.0-beta.1");
+        prerelease.prerelease = true;
+        let mut first_page = vec![
+            ocr_release("v9.0.0"),
+            ocr_release("ocr-v2.0.0-beta.1"),
+            draft,
+            prerelease,
+            ocr_release("ocr-v1.2.0"),
+        ];
+        first_page.resize_with(RELEASE_PAGE_SIZE, || ocr_release("v1.5.8"));
+        let second_page = vec![ocr_release("ocr-v1.0.0"), ocr_release("ocr-v1.4.0")];
+        let mut pages = [first_page, second_page].into_iter();
+
+        let (version, release) =
+            latest_ocr_release(|_| Ok(pages.next().expect("test page is available"))).unwrap();
+
+        assert_eq!(version.to_string(), "1.4.0");
+        assert_eq!(release.tag_name, "ocr-v1.4.0");
+    }
+
+    #[test]
+    fn latest_ocr_release_requires_a_stable_ocr_tag() {
+        let error = latest_ocr_release(|_| {
+            let mut draft = ocr_release("ocr-v2.0.0");
+            draft.draft = true;
+            Ok(vec![
+                ocr_release("v9.0.0"),
+                ocr_release("ocr-v3.0.0-preview.1"),
+                draft,
+                ocr_release("ocr-invalid"),
+            ])
+        })
+        .unwrap_err();
+
+        assert!(error.contains("稳定 PP-OCRv6"));
     }
 
     #[test]

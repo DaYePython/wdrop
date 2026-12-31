@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 1.5.11 - 2026-12-31
+
+### 简体中文
+
+#### 新增
+
+- PP-OCRv6 现在独立发布版本，安装或更新插件时会获取最新稳定版本。
+
+### English
+
+#### Added
+
+- PP-OCRv6 now has independent versioned releases. Installing or updating the plugin fetches the latest stable version.
+
 ## 1.5.10 - 2026-12-31
 
 ### 简体中文

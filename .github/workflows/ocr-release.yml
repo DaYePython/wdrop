@@ -1,0 +1,98 @@
+name: Release PP-OCRv6
+
+on:
+  push:
+    tags: ["ocr-v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-ocr-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate OCR release tag
+        id: meta
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#ocr-v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo '::error::Expected an OCR version tag such as ocr-v1.0.0'
+            exit 1
+          fi
+          git fetch origin release:refs/remotes/origin/release
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/release; then
+            echo '::error::OCR releases must use a commit on the release branch.'
+            exit 1
+          fi
+          TAG_SHA="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
+          if [[ "$TAG_SHA" != "$GITHUB_SHA" ]]; then
+            echo '::error::The OCR version tag does not point at the workflow commit.'
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PP-OCRv6 package dependencies
+        run: python -m pip install --disable-pip-version-check -r Scripts/requirements-ppocrv6.txt
+
+      - name: Build the Linux PP-OCRv6 medium plugin package
+        run: python Scripts/build-ppocrv6-plugin.py --version ${{ needs.prepare.outputs.version }} --output-dir target/release
+
+      - name: Upload the Linux OCR plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: wdrop-linux-ocr
+          path: |
+            target/release/wdrop-ppocrv6-medium-linux-x86_64.zip
+            target/release/wdrop-ppocrv6-medium-linux-x86_64.zip.sha256
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PP-OCRv6 package dependencies
+        run: python -m pip install --disable-pip-version-check -r Scripts/requirements-ppocrv6.txt
+
+      - name: Build the Windows PP-OCRv6 medium plugin package
+        run: python Scripts/build-ppocrv6-plugin.py --version ${{ needs.prepare.outputs.version }} --output-dir target/release
+
+      - name: Upload the Windows OCR plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: wdrop-windows-ocr
+          path: |
+            target/release/wdrop-ppocrv6-medium-windows-x86_64.zip
+            target/release/wdrop-ppocrv6-medium-windows-x86_64.zip.sha256
+          if-no-files-found: error

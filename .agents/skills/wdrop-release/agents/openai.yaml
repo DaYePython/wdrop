@@ -1,4 +1,4 @@
 interface:
-  display_name: "wdrop 本地发布"
-  short_description: "本地编译 Mac、等待 Windows 并发布签名更新"
-  default_prompt: "使用 $wdrop-release 按 release 分支和版本标签发布 wdrop，生成签名 Sparkle 更新源并验证附件。"
+  display_name: "wdrop 独立发布"
+  short_description: "分别发布 app 和 OCR"
+  default_prompt: "使用 $wdrop-release 按 release 分支独立发布 app 或 PP-OCRv6，并验证标签、校验和及更新元数据。"

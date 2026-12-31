@@ -189,6 +189,7 @@ mod tests {
         let mut windows_only = release("v2.0.1");
         windows_only.assets.clear();
         let mut first = vec![
+            release("ocr-v99.0.0"),
             release("v1.5.10"),
             release("1.5.9"),
             release("v1.5.8"),

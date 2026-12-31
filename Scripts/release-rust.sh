@@ -112,16 +112,4 @@ if [[ "$sign_release" == true && "${SKIP_NOTARIZATION:-0}" != 1 ]]; then
     fi
     xcrun stapler staple "$dmg"
 fi
-plugin_python="${WDROP_PPOCR_PYTHON:-python3.11}"
-plugin_arch=arm64
-plugin_environment="$work/ppocrv6-$plugin_arch"
-arch "-$plugin_arch" "$plugin_python" -m venv "$plugin_environment"
-arch "-$plugin_arch" "$plugin_environment/bin/python" -m pip install \
-    --disable-pip-version-check -r Scripts/requirements-ppocrv6.txt
-plugin_args=(--version "$version" --output-dir "$output")
-if [[ "$sign_release" == true ]]; then
-    plugin_args+=(--sign-identity "$identity")
-fi
-arch "-$plugin_arch" "$plugin_environment/bin/python" \
-    Scripts/build-ppocrv6-plugin.py "${plugin_args[@]}"
 echo "Built $dmg"
