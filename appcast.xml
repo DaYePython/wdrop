@@ -4,13 +4,26 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>wdrop</title>
         <item>
+            <title>wdrop 1.5.10</title>
+            <pubDate>Thu, 31 Dec 2026 17:03:33 +0800</pubDate>
+            <sparkle:version>45</sparkle:version>
+            <sparkle:shortVersionString>1.5.10</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description xml:lang="zh-Hans">&lt;h3&gt;改进&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;完成常规维护更新，进一步提升应用稳定性。&lt;/li&gt;&lt;/ul&gt;</description>
+            <description xml:lang="en">&lt;h3&gt;Improved&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;Applied routine maintenance updates to further improve application stability.&lt;/li&gt;&lt;/ul&gt;</description>
+            <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.10/wdrop-1.5.10.dmg" length="34361664" type="application/octet-stream" sparkle:edSignature="zXMo6YcYdEWtQfYzKcL+8on+QAjIer6eamTjT9gQHfWaMYBBfQbBFwgUB/SVxhiNHFqlcL9F/jR99NoM555DCg=="></enclosure>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.10/wdrop45-44.delta" sparkle:deltaFrom="44" length="2135082" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="941872" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="urJljwwZEwgbvQMftl7j7EUtSDRZm0Ydo6oPLWW3jzDqFODmoNGr8NnqwJ4J8YGXagFzo79ep+lOq5Za514+Dg=="></enclosure>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>wdrop 1.5.9</title>
             <pubDate>Wed, 30 Dec 2026 22:13:09 +0800</pubDate>
             <sparkle:version>44</sparkle:version>
             <sparkle:shortVersionString>1.5.9</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <description xml:lang="zh-Hans">&lt;h3&gt;改进&lt;/h3&gt;
-&lt;ul&gt;&lt;li&gt;将 PP-OCRv6 离线插件发布为一个跨平台安装包，共用一份模型并按系统选择运行组件。&lt;/li&gt;&lt;li&gt;合并图片识别期间的搜索结果刷新，减少底部栏卡片列表重绘，同时保持 OCR 搜索结果更新。&lt;/li&gt;&lt;/ul&gt;</description>
             <description xml:lang="en">&lt;h3&gt;Improved&lt;/h3&gt;
 &lt;ul&gt;&lt;li&gt;Package the PP-OCRv6 offline plugin for Apple silicon Mac, Windows x64, and Linux x86_64 in one archive with a shared model set.&lt;/li&gt;&lt;li&gt;Coalesce search-result refreshes during image recognition to reduce Sheet card-list redraws while keeping OCR search results current.&lt;/li&gt;&lt;/ul&gt;</description>
             <enclosure url="https://github.com/DaYePython/wdrop/releases/download/v1.5.9/wdrop-1.5.9.dmg" length="34369464" type="application/octet-stream" sparkle:edSignature="A5frpLR5GjhqNAsRVOBulh6Swc48sHQPwC0ojSIZmbrYICkNc65iPL3NMOX3dl+47bFGHf6bfYLTomJpAqzZBw=="></enclosure>
@@ -84,6 +97,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: VxD/5lUdUof2SDknhQ95nbs0waHNv4A3eu5hhHHyv+El6WDhfQDA9zQo2qqRoo4xR4ccLE5m297mx7SxW2I9Cg==
-length: 10380
+edSignature: QUOGbP3u5ITRdl6STWNKeQinONw82Tb1PS9XXavoWVWKfCBN153NkVp5j5X1rSsBnyuCnvkxJlabONR3bSy6CQ==
+length: 11478
 -->
